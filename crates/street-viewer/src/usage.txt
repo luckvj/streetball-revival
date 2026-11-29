@@ -2,7 +2,7 @@ usage: street-viewer [--iso <path>] [--court <ID>] [--list]
                      [--view <yaw>,<pitch>,<distance>] [--focus <x>,<y>,<z>]
                      [--screenshot <out.png>] [--hide <model>,...]
                      [--player <n>] [--home] [--body <model>] [--head <model>]
-                     [--anim <name>] [--hires <dir>]
+                     [--anim <name>] [--hires <dir>] [--at <secs>]
 
   --iso         the original game (USA) disc image. Default: $STREET_ISO, or
                 "the original game (USA).iso" in this folder or a parent.
@@ -24,5 +24,8 @@ usage: street-viewer [--iso <path>] [--court <ID>] [--list]
   --hires       a Dolphin texture pack for the GameCube Vol. 2 (a Textures/GNZE69 folder,
                 e.g. the Legendary Edition's): its HD faces, jerseys, shoes and logos
                 stand in for the disc's images.
+  --at          when the frame is captured, in seconds (default 10). The
+                animation loops, so this picks the moment in the clip the shot
+                lands on.
 
 mouse: drag to orbit, wheel to zoom.  keys: WASD/arrows move, Q/E down/up, Esc quits.

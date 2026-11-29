@@ -35,6 +35,9 @@ struct Args {
     player: Option<Choice>,
     anim: Option<String>,
     hires: Option<PathBuf>,
+    /// When the frame is captured, in seconds. The animation loops, so this
+    /// picks the moment in the clip the shot lands on.
+    at: f32,
 }
 
 /// The player options as given; turned into a [`Choice`] once all are read.
@@ -83,6 +86,7 @@ fn parse_args() -> Result<Args, String> {
         player: None,
         anim: None,
         hires: None,
+        at: 10.0,
     };
     let floats = |s: String| -> Result<Vec<f32>, String> {
         s.split(',')
@@ -111,6 +115,9 @@ fn parse_args() -> Result<Args, String> {
             "--anim" => {
                 player.anim = true;
                 args.anim = Some(value()?);
+            }
+            "--at" => {
+                args.at = value()?.parse().map_err(|e| format!("--at: {e}"))?;
             }
             "--view" => {
                 let [yaw, pitch, dist] = floats(value()?)?[..] else {
@@ -244,7 +251,7 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         Some(path) => {
             app.add_plugins(ScreenshotPlugin {
                 path,
-                delay_secs: 10.0,
+                delay_secs: args.at,
             });
         }
         None => {

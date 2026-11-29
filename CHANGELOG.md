@@ -5,6 +5,42 @@ its version's part.
 
 ## Unreleased
 
+## v0.1.9-beta
+
+New OpenGL fallback for older GPUs, true exclusive full-screen mode with
+keyboard shortcuts, and another big jump in PS2 accuracy — the third demo
+match now plays move for move with the PS2 through update 1338. Online,
+everyone in a match needs this version (protocol 27).
+
+- **OpenGL / GLES fallback renderer.** Older GPUs without full Vulkan
+  support (such as Intel HD 4000 on Linux) can now run the game via OpenGL
+  by launching with `WGPU_BACKEND=gl`, or automatically when no hardware
+  Vulkan/DX12/Metal adapter is available.
+- **True exclusive full-screen mode & hotkeys.** **Options → Adjust Screen
+  (PC Settings) → Display** now cycles **Window / Borderless / Full Screen**
+  (true exclusive full screen), saved across launches. Press **`Alt+Enter`**
+  or **`F11`** anywhere in the game to toggle full screen, or launch with
+  `--fullscreen`, `--borderless`, or `--windowed`.
+- **Rebounds, jumps, and mid-air passes as on the PS2.** Rebound jumpers
+  gather, take off, and show their jump frames on the PS2's timing; passing
+  out of a rebound or block jump keeps the jump's motion and picks the pass
+  from the body's shown facing; jump-shot landings play out before running
+  off; and rim inner-edge bounces settle only at the PS2's shallow angle.
+- **Animation, ball, and stride precision.** Root motion and knock-back
+  drift use the PS2's exact rounding, looping animations slerp cleanly
+  between last and first frames, facing angles use the PS2's arctangent,
+  and dribbling walks start on the PS2's live-hand frame.
+- **Computer play & defence.** Loose-ball scrambles track the nearest side
+  each update, defenders box out toward the attacking rim, swipes blend and
+  play from the shown pose, and receivers keep their steered stride pace.
+- **Viewer tool:** `street-viewer` adds `--at <secs>` to pick the frame
+  captured by `--screenshot`.
+
+<details><summary>Every change in detail</summary>
+
+- OpenGL/GLES fallback renderer via `bevy_render`'s `gles` feature and `FallbackRenderPlugin` (passes winit's display handle for EGL presentation and applies GL-safe compute/storage limits for older Mesa/Intel drivers; activates on `WGPU_BACKEND=gl` or automatically when no hardware primary adapter is found).
+- PC Settings' Display option now cycles Window, Borderless, and Full Screen (exclusive `WindowMode::Fullscreen`), with backward-compatible save files, global `Alt+Enter` / `F11` hotkeys, and `--fullscreen` / `--borderless` / `--windowed` CLI flags.
+- `street-viewer` accepts `--at <secs>` to set the screenshot capture time.
 - A rebound jumper's first moments off the floor follow his animation as the PS2's do (his legs' push lifts him a little higher as he leaves the ground).
 - A pass pressed out of a jump lines its animation up with the body the jump showed, as on the PS2 (it lined up with his stride underneath and kept his facing).
 - A rebound jumper's body shows his jump's frame on the PS2's update (it ran a frame ahead), and a jumper who passes in the air chooses his throw from the body his jump showed, as on the PS2.
@@ -38,6 +74,8 @@ its version's part.
 - A swipe now plays as on the PS2 from its first frame: the defender blends into it from the pose he was showing (he used to blend from the stride he was about to take, his legs a step out), his body shows the swipe on the PS2's frame (it ran a frame ahead), and the stance he settles into after it blends from the swipe's last pose. The computer's defence also waits after a pass from the moment it leaves the passer's hands, as on the PS2 (it started waiting as he wound up, so a defender left his man to help a moment early).
 - The held ball follows the PS2 through more of a dribble: where it eases toward the hands it keeps its place in the frame the player faces as the change begins, a dribble starting mid-bounce out of another move bounces at the height the PS2's does, and a swipe is chosen by the height of the swiper's body as it was shown (a defender crouching out of his stance took a different swipe).
 - A ball handler who stops and passes in the same moment now turns, plants and passes as on the PS2: the stance his stop begins matches his facing to its first frame before the pass takes over (he turned a little less), the pass measures his planted foot and his body's facing from the pose he really showed, and the ball rises out of its bounce into his hands over the pass's blend instead of jumping straight there. A dribbler's ball eases into a change of stride from where it was, as on the PS2 (it skipped to the new stride's hand on the first frame of the change).
+
+</details>
 
 ## v0.1.8-beta
 
