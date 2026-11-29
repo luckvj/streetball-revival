@@ -3489,6 +3489,7 @@ fn put_back_options(
     opts.0 = street_sim::records::Settings {
         vibration: opts.0.vibration,
         full_screen: opts.0.full_screen,
+        display_mode: opts.0.display_mode,
         wide: opts.0.wide,
         ..before
     };

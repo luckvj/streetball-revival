@@ -732,8 +732,12 @@ pub struct Settings {
     /// Visual Effects: the in-game effects (ball sparks and trails, the
     /// move glow, hoop fire, the courts' drifting leaves and steam).
     pub visual_effects: bool,
-    /// Adjust Screen, on a PC: full screen rather than a window.
+    /// Adjust Screen, on a PC: full screen rather than a window (legacy flag,
+    /// kept in sync with [`Self::display_mode`]).
     pub full_screen: bool,
+    /// The rewrite's Display mode (PC Settings): [`DISPLAY_WINDOW`],
+    /// [`DISPLAY_BORDERLESS`] or [`DISPLAY_FULLSCREEN`] (exclusive full screen).
+    pub display_mode: u8,
     /// The rewrite's Smooth Motion (PC Settings): the court drawn between
     /// the game's 60 updates a second on faster screens.
     pub smooth: bool,
@@ -761,6 +765,11 @@ pub struct Settings {
 pub const PROMPTS_AUTO: u8 = 0;
 pub const PROMPTS_PLAYSTATION: u8 = 1;
 pub const PROMPTS_XBOX: u8 = 2;
+
+/// [`Settings::display_mode`]'s choices.
+pub const DISPLAY_WINDOW: u8 = 0;
+pub const DISPLAY_BORDERLESS: u8 = 1;
+pub const DISPLAY_FULLSCREEN: u8 = 2;
 
 /// The league profiles' section tag; the beta's first saves wrote
 /// [`LEGACY_LEAGUE_USERS`], which is still read.
@@ -831,6 +840,7 @@ impl Default for Settings {
             wide: false,
             visual_effects: true,
             full_screen: false,
+            display_mode: DISPLAY_WINDOW,
             smooth: true,
             prompts: PROMPTS_AUTO,
             layouts: [0; 4],
@@ -859,12 +869,31 @@ impl Settings {
         self.wide = picture == Picture::Wide;
     }
 
+    /// Effective display mode: [`DISPLAY_WINDOW`], [`DISPLAY_BORDERLESS`], or
+    /// [`DISPLAY_FULLSCREEN`]. Respects legacy `full_screen = true` if
+    /// `display_mode` was left at `DISPLAY_WINDOW`.
+    pub fn display_mode(&self) -> u8 {
+        if self.display_mode != DISPLAY_WINDOW {
+            self.display_mode.min(DISPLAY_FULLSCREEN)
+        } else if self.full_screen {
+            DISPLAY_BORDERLESS
+        } else {
+            DISPLAY_WINDOW
+        }
+    }
+
+    pub fn set_display_mode(&mut self, mode: u8) {
+        self.display_mode = mode.min(DISPLAY_FULLSCREEN);
+        self.full_screen = self.display_mode != DISPLAY_WINDOW;
+    }
+
     pub fn encode(&self) -> Vec<u8> {
+        let display_mode = self.display_mode();
         let flags = u8::from(self.help)
             | u8::from(self.autosave) << 1
             | u8::from(self.widescreen) << 2
             | u8::from(self.visual_effects) << 3
-            | u8::from(self.full_screen) << 4
+            | u8::from(display_mode != DISPLAY_WINDOW) << 4
             | u8::from(self.sequential) << 5
             | u8::from(self.track_info) << 6
             | u8::from(self.wide) << 7;
@@ -884,6 +913,7 @@ impl Settings {
         out.push(u8::from(self.interactive));
         out.push(u8::from(self.smooth));
         out.push(self.prompts);
+        out.push(display_mode);
         out
     }
 
@@ -908,6 +938,11 @@ impl Settings {
             s.widescreen = flags & 4 != 0;
             s.visual_effects = flags & 8 != 0;
             s.full_screen = flags & 16 != 0;
+            s.display_mode = if s.full_screen {
+                DISPLAY_BORDERLESS
+            } else {
+                DISPLAY_WINDOW
+            };
             s.sequential = flags & 32 != 0;
             s.track_info = flags & 64 != 0;
             s.wide = flags & 128 != 0;
@@ -926,6 +961,9 @@ impl Settings {
             }
             if let Some(&prompts) = bytes.get(19) {
                 s.prompts = prompts.min(PROMPTS_XBOX);
+            }
+            if let Some(&display_mode) = bytes.get(20) {
+                s.set_display_mode(display_mode);
             }
         }
         Some(s)
@@ -1200,6 +1238,20 @@ mod tests {
             off.set_picture(picture);
             assert_eq!(off.picture(), picture);
         }
+        // Display modes round-trip and stay backward-compatible with older saves.
+        for mode in [DISPLAY_WINDOW, DISPLAY_BORDERLESS, DISPLAY_FULLSCREEN] {
+            let mut d = Settings::default();
+            d.set_display_mode(mode);
+            let decoded = Settings::decode(&d.encode()).unwrap();
+            assert_eq!(decoded.display_mode(), mode);
+            assert_eq!(decoded.full_screen, mode != DISPLAY_WINDOW);
+        }
+        let mut legacy = Settings::default();
+        legacy.set_display_mode(DISPLAY_FULLSCREEN);
+        let legacy_bytes = &legacy.encode()[..20];
+        let legacy_decoded = Settings::decode(legacy_bytes).unwrap();
+        assert_eq!(legacy_decoded.display_mode(), DISPLAY_BORDERLESS);
+        assert!(legacy_decoded.full_screen);
         assert_eq!(Records::decode(&[1, 0]), None);
     }
 }

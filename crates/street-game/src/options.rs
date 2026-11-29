@@ -10,11 +10,11 @@
 use bevy::{
     camera::Viewport,
     prelude::*,
-    window::{MonitorSelection, PrimaryWindow, WindowMode},
+    window::{MonitorSelection, PrimaryWindow, VideoModeSelection, WindowMode},
 };
 use street_sim::{
     Difficulty, button,
-    records::{Picture, Settings},
+    records::{DISPLAY_BORDERLESS, DISPLAY_FULLSCREEN, DISPLAY_WINDOW, Picture, Settings},
 };
 
 use crate::{audio::AudioSettings, pads::PadSettings};
@@ -27,6 +27,37 @@ pub struct Options(pub Settings);
 /// option (for checking the three pictures; nothing is saved).
 #[derive(Resource, Clone, Copy)]
 pub struct PictureOverride(pub Picture);
+
+/// `--fullscreen` / `--borderless` / `--windowed`: the display mode for this
+/// run, over the saved option, until the user toggles it.
+#[derive(Resource, Clone, Copy)]
+pub struct DisplayOverride(pub u8);
+
+pub fn display_mode_name(mode: u8) -> &'static str {
+    match mode {
+        DISPLAY_BORDERLESS => "Borderless",
+        DISPLAY_FULLSCREEN => "Full Screen",
+        _ => "Window",
+    }
+}
+
+pub fn next_display_mode(mode: u8) -> u8 {
+    match mode {
+        DISPLAY_WINDOW => DISPLAY_BORDERLESS,
+        DISPLAY_BORDERLESS => DISPLAY_FULLSCREEN,
+        _ => DISPLAY_WINDOW,
+    }
+}
+
+pub fn window_mode_for(display_mode: u8) -> WindowMode {
+    match display_mode {
+        DISPLAY_BORDERLESS => WindowMode::BorderlessFullscreen(MonitorSelection::Current),
+        DISPLAY_FULLSCREEN => {
+            WindowMode::Fullscreen(MonitorSelection::Current, VideoModeSelection::Current)
+        }
+        _ => WindowMode::Windowed,
+    }
+}
 
 /// The picture to draw: the run's override, else the saved option's.
 pub fn picture(o: Option<&Options>, over: Option<&PictureOverride>) -> Picture {
@@ -353,14 +384,7 @@ pub const NOTICE_X: f32 = 305.0;
 /// The rewrite's settings page's rows.
 pub fn pc_items(o: &Settings, pads: &PadSettings, unlock: UnlockRow) -> Vec<String> {
     vec![
-        format!(
-            "Display  < {} >",
-            if o.full_screen {
-                "Full Screen"
-            } else {
-                "Window"
-            }
-        ),
+        format!("Display  < {} >", display_mode_name(o.display_mode())),
         format!("Wide Picture  < {} >", on(o.wide)),
         format!("Vibration  < {} >", on(pads.vibration)),
         format!("Smooth Motion  < {} >", on(o.smooth)),
@@ -384,7 +408,7 @@ pub fn pc_items(o: &Settings, pads: &PadSettings, unlock: UnlockRow) -> Vec<Stri
 /// The rewrite's settings page's help lines.
 pub fn pc_help(at: usize) -> &'static str {
     match at {
-        pc::DISPLAY => "Play in a window or full screen.",
+        pc::DISPLAY => "Window, borderless, or exclusive full screen (Alt+Enter / F11).",
         pc::WIDE => "With Widescreen on, show the whole 4:3 picture and more at the sides.",
         pc::VIBRATION => "Turn controller vibration on or off.",
         pc::SMOOTH => "On screens over 60 Hz, draw the court between the game's updates.",
@@ -402,13 +426,13 @@ pub fn pc_help(at: usize) -> &'static str {
 /// original's.
 pub fn pc_changed(before: &Settings, now: &Settings) -> bool {
     (
-        before.full_screen,
+        before.display_mode(),
         before.wide,
         before.vibration,
         before.smooth,
         before.prompts,
     ) != (
-        now.full_screen,
+        now.display_mode(),
         now.wide,
         now.vibration,
         now.smooth,
@@ -419,7 +443,7 @@ pub fn pc_changed(before: &Settings, now: &Settings) -> bool {
 /// Left, right or a press on the rewrite's settings page.
 pub fn pc_step(at: usize, o: &mut Settings, pads: &mut PadSettings) {
     match at {
-        pc::DISPLAY => o.full_screen = !o.full_screen,
+        pc::DISPLAY => o.set_display_mode(next_display_mode(o.display_mode())),
         pc::WIDE => o.wide = !o.wide,
         pc::VIBRATION => pads.vibration = !pads.vibration,
         pc::SMOOTH => o.smooth = !o.smooth,
@@ -530,6 +554,12 @@ impl Plugin for OptionsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Options>()
             .add_systems(Startup, spawn_bars)
+            .add_systems(
+                PreUpdate,
+                toggle_fullscreen_hotkey
+                    .after(bevy::input::InputSystems)
+                    .before(crate::transition::queue_presses),
+            )
             .add_systems(Update, (apply, letterbox));
     }
 }
@@ -550,23 +580,54 @@ fn spawn_bars(mut commands: Commands) {
     ));
 }
 
+/// Global hotkey (`F11` or `Alt+Enter`) to toggle between windowed and true
+/// exclusive full screen from anywhere in the game.
+fn toggle_fullscreen_hotkey(
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut o: ResMut<Options>,
+    over: Option<Res<DisplayOverride>>,
+    mut commands: Commands,
+) {
+    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+    let alt_enter = alt && keys.just_pressed(KeyCode::Enter);
+    let f11 = keys.just_pressed(KeyCode::F11);
+    if !alt_enter && !f11 {
+        return;
+    }
+    if alt_enter {
+        // Don't also confirm a menu item or pause screen on the same frame.
+        keys.clear_just_pressed(KeyCode::Enter);
+    }
+    let current = over.as_ref().map_or_else(|| o.0.display_mode(), |d| d.0);
+    let next = if current == DISPLAY_WINDOW {
+        DISPLAY_FULLSCREEN
+    } else {
+        DISPLAY_WINDOW
+    };
+    if over.is_some() {
+        commands.remove_resource::<DisplayOverride>();
+    }
+    o.0.set_display_mode(next);
+}
+
 /// Full screen or a window, and mono, as the options change.
 fn apply(
     o: Res<Options>,
+    over: Option<Res<DisplayOverride>>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     mut sounds: ResMut<crate::audio::Sounds>,
 ) {
-    if !o.is_changed() {
+    let override_changed = over.as_ref().is_some_and(|d| d.is_changed());
+    if !o.is_changed() && !override_changed {
         return;
     }
-    crate::audio::MONO.store(o.0.audio == 0, std::sync::atomic::Ordering::Relaxed);
-    sounds.trax(o.0.songs_off, o.0.sequential, o.0.interactive);
+    if o.is_changed() {
+        crate::audio::MONO.store(o.0.audio == 0, std::sync::atomic::Ordering::Relaxed);
+        sounds.trax(o.0.songs_off, o.0.sequential, o.0.interactive);
+    }
     if let Ok(mut w) = windows.single_mut() {
-        let mode = if o.0.full_screen {
-            WindowMode::BorderlessFullscreen(MonitorSelection::Current)
-        } else {
-            WindowMode::Windowed
-        };
+        let display_mode = over.as_ref().map_or_else(|| o.0.display_mode(), |d| d.0);
+        let mode = window_mode_for(display_mode);
         if w.mode != mode {
             w.mode = mode;
         }
@@ -777,6 +838,35 @@ mod tests {
         pc_step(pc::PROMPTS, &mut o, &mut pads);
         assert_eq!(o.prompts, street_sim::records::PROMPTS_PLAYSTATION);
         assert!(pc_changed(&kept, &o));
+        // Display cycles Window -> Borderless -> Full Screen -> Window.
+        let mut d = Settings::default();
+        assert_eq!(
+            pc_items(&d, &pads, UnlockRow::Offer)[pc::DISPLAY],
+            "Display  < Window >"
+        );
+        assert_eq!(window_mode_for(d.display_mode()), WindowMode::Windowed);
+        pc_step(pc::DISPLAY, &mut d, &mut pads);
+        assert_eq!(d.display_mode(), DISPLAY_BORDERLESS);
+        assert_eq!(
+            pc_items(&d, &pads, UnlockRow::Offer)[pc::DISPLAY],
+            "Display  < Borderless >"
+        );
+        assert_eq!(
+            window_mode_for(d.display_mode()),
+            WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+        );
+        pc_step(pc::DISPLAY, &mut d, &mut pads);
+        assert_eq!(d.display_mode(), DISPLAY_FULLSCREEN);
+        assert_eq!(
+            pc_items(&d, &pads, UnlockRow::Offer)[pc::DISPLAY],
+            "Display  < Full Screen >"
+        );
+        assert_eq!(
+            window_mode_for(d.display_mode()),
+            WindowMode::Fullscreen(MonitorSelection::Current, VideoModeSelection::Current)
+        );
+        pc_step(pc::DISPLAY, &mut d, &mut pads);
+        assert_eq!(d.display_mode(), DISPLAY_WINDOW);
     }
 
     /// The original's rows in the screen's order, each with its label and

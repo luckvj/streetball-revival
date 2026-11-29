@@ -186,6 +186,8 @@ struct Args {
     difficulty_given: bool,
     /// `--widescreen off|on|wide`: the picture for this run.
     widescreen: Option<street_sim::records::Picture>,
+    /// `--fullscreen` / `--borderless` / `--windowed`: the display mode for this run.
+    display_mode: Option<u8>,
     /// `--host` / `--join`: play online.
     online: Option<online::OnlineArgs>,
     /// `--full-meters` (Level 2) / `--level1`: the home team starts with a
@@ -234,6 +236,7 @@ fn parse_args() -> Result<Args, String> {
         intro: None,
         difficulty_given: false,
         widescreen: None,
+        display_mode: None,
         online: None,
         full_meters: None,
         level2_at: None,
@@ -329,6 +332,9 @@ fn parse_args() -> Result<Args, String> {
                     }
                 });
             }
+            "--fullscreen" => args.display_mode = Some(street_sim::records::DISPLAY_FULLSCREEN),
+            "--borderless" => args.display_mode = Some(street_sim::records::DISPLAY_BORDERLESS),
+            "--windowed" => args.display_mode = Some(street_sim::records::DISPLAY_WINDOW),
             "--unlimited-turbo" => args.rules.unlimited_turbo = true,
             "--full-meters" => args.full_meters = Some(true),
             "--level1" => args.full_meters = Some(false),
@@ -669,7 +675,8 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     app.add_plugins((
         DefaultPlugins
             .set(app::window_plugin("Streetball Revival".to_string()))
-            .set(render_plugin()),
+            .disable::<bevy::render::RenderPlugin>()
+            .add_after::<bevy::winit::WinitPlugin>(FallbackRenderPlugin),
         StreetRenderPlugin,
     ))
     .insert_resource(ClearColor(Color::srgb(0.53, 0.70, 0.86)))
@@ -751,6 +758,9 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(picture) = args.widescreen {
         app.insert_resource(options::PictureOverride(picture));
     }
+    if let Some(mode) = args.display_mode {
+        app.insert_resource(options::DisplayOverride(mode));
+    }
     app.insert_resource(intro::Enabled(match_intros));
     if let Some(seconds) = args.demo_delay {
         app.insert_resource(attract::DelayOverride(seconds));
@@ -831,11 +841,227 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
 /// black court for a second or two after the loading picture) until every
 /// pipeline it uses is ready. The compile now happens behind the loading
 /// picture's last frame.
-fn render_plugin() -> bevy::render::RenderPlugin {
+fn render_plugin(
+    render_creation: bevy::render::settings::RenderCreation,
+) -> bevy::render::RenderPlugin {
     bevy::render::RenderPlugin {
+        render_creation,
         synchronous_pipeline_compilation: true,
         ..default()
     }
+}
+
+/// Replaces `DefaultPlugins`' `RenderPlugin` so OpenGL (`WGPU_BACKEND=gl`, or
+/// automatic fallback when no hardware Vulkan/DX12/Metal GPU is available) can
+/// initialize wgpu with the window system's display handle and GL-safe limits.
+///
+/// Upstream `bevy_render` 0.20 passes `display: None` to `wgpu::Instance::new`,
+/// which makes wgpu's GL backend open surfaceless EGL on Linux (X11/Wayland)
+/// and panic with no present modes. Building the GL `RenderResources` here via
+/// `RenderCreation::Manual` avoids vendoring a patched `bevy_render`.
+struct FallbackRenderPlugin;
+
+impl Plugin for FallbackRenderPlugin {
+    fn build(&self, app: &mut App) {
+        let env_backend = std::env::var("WGPU_BACKEND").ok();
+        let gl_requested = env_backend.as_deref().is_some_and(is_gl_backend_list);
+
+        // If the user explicitly asked for a non-GL backend (e.g. vulkan, dx12,
+        // metal), let Bevy's standard automatic initialization handle it.
+        if env_backend.as_deref().is_some_and(|s| !s.trim().is_empty()) && !gl_requested {
+            app.add_plugins(render_plugin(
+                bevy::render::settings::WgpuSettings::default().into(),
+            ));
+            return;
+        }
+
+        let display = app
+            .world()
+            .get_resource::<bevy::winit::DisplayHandleWrapper>()
+            .map(|d| Box::new(d.0.clone()) as Box<dyn wgpu::wgt::WgpuHasDisplayHandle>);
+        let primary_window = app
+            .world_mut()
+            .query_filtered::<&bevy::window::RawHandleWrapperHolder, With<bevy::window::PrimaryWindow>>()
+            .iter(app.world())
+            .next()
+            .cloned();
+
+        let creation = if gl_requested {
+            match create_gl_resources(display, primary_window) {
+                Some(resources) => {
+                    bevy::render::settings::RenderCreation::Manual(Box::new(resources))
+                }
+                None => {
+                    warn!(
+                        "OpenGL requested via WGPU_BACKEND, but manual GL setup found no adapter; falling back to default Bevy init"
+                    );
+                    gl_fallback_wgpu_settings().into()
+                }
+            }
+        } else if primary_hardware_adapter_available(primary_window.as_ref()) {
+            bevy::render::settings::WgpuSettings::default().into()
+        } else {
+            // No hardware Vulkan/DX12/Metal adapter (e.g. Intel HD 4000 on Linux
+            // where Vulkan only exposes llvmpipe or nothing). Try hardware OpenGL.
+            match create_gl_resources(display, primary_window) {
+                Some(resources) if resources.2.device_type != wgpu::DeviceType::Cpu => {
+                    info!(
+                        "No hardware primary GPU adapter found; using OpenGL fallback: {:?}",
+                        *resources.2
+                    );
+                    bevy::render::settings::RenderCreation::Manual(Box::new(resources))
+                }
+                _ => bevy::render::settings::WgpuSettings::default().into(),
+            }
+        };
+
+        app.add_plugins(render_plugin(creation));
+    }
+}
+
+/// Whether a `WGPU_BACKEND` value asks for OpenGL, with the names wgpu accepts.
+fn is_gl_backend_list(list: &str) -> bool {
+    list.split(',').any(|b| {
+        matches!(
+            b.trim().to_ascii_lowercase().as_str(),
+            "gl" | "gles" | "opengl"
+        )
+    })
+}
+
+/// GL-safe `WgpuSettings` constraints: older GL drivers (e.g. Intel HD 4000 on
+/// Mesa) reject naga's compute/storage shaders (`ARB_arrays_of_arrays`).
+/// Disabling compute workgroup memory and shader storage makes Bevy use CPU
+/// light clustering / uniform buffers and skip environment-map mip compute.
+fn gl_constrained_limits() -> wgpu::Limits {
+    wgpu::Limits {
+        max_compute_workgroup_storage_size: 0,
+        max_storage_buffers_per_shader_stage: 0,
+        max_dynamic_storage_buffers_per_pipeline_layout: 0,
+        max_storage_textures_per_shader_stage: 0,
+        ..wgpu::Limits::unlimited()
+    }
+}
+
+fn gl_fallback_wgpu_settings() -> bevy::render::settings::WgpuSettings {
+    bevy::render::settings::WgpuSettings {
+        constrained_limits: Some(gl_constrained_limits()),
+        ..default()
+    }
+}
+
+/// Returns true if a non-CPU adapter exists on wgpu's primary backends
+/// (Vulkan, DX12, Metal).
+fn primary_hardware_adapter_available(
+    primary_window: Option<&bevy::window::RawHandleWrapperHolder>,
+) -> bool {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::PRIMARY,
+        flags: wgpu::InstanceFlags::default(),
+        memory_budget_thresholds: Default::default(),
+        backend_options: Default::default(),
+        display: None,
+    });
+    let surface = primary_window.and_then(|wrapper| {
+        let maybe_handle = wrapper.0.lock().ok()?;
+        let handle_wrapper = maybe_handle.as_ref()?;
+        // SAFETY: Plugin setup runs on the main thread.
+        let handle = unsafe { handle_wrapper.get_handle() };
+        instance.create_surface(handle).ok()
+    });
+    let adapter = bevy::tasks::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: surface.as_ref(),
+        force_fallback_adapter: false,
+        apply_limit_buckets: false,
+    }))
+    .ok();
+    adapter.is_some_and(|a| a.get_info().device_type != wgpu::DeviceType::Cpu)
+}
+
+/// Creates Bevy `RenderResources` on wgpu's OpenGL/GLES backend, passing the
+/// window-system display handle so EGL can present on Linux X11/Wayland.
+fn create_gl_resources(
+    display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
+    primary_window: Option<bevy::window::RawHandleWrapperHolder>,
+) -> Option<bevy::render::settings::RenderResources> {
+    use bevy::render::renderer::{
+        RenderAdapter, RenderAdapterInfo, RenderDevice, RenderInstance, RenderQueue,
+    };
+
+    let settings = gl_fallback_wgpu_settings();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::GL,
+        flags: settings.instance_flags,
+        memory_budget_thresholds: settings.instance_memory_budget_thresholds,
+        display,
+        backend_options: wgpu::BackendOptions {
+            gl: wgpu::GlBackendOptions {
+                gles_minor_version: settings.gles3_minor_version,
+                fence_behavior: wgpu::GlFenceBehavior::Normal,
+                debug_fns: wgpu::GlDebugFns::Auto,
+            },
+            ..Default::default()
+        },
+    });
+
+    let surface = primary_window.and_then(|wrapper| {
+        let maybe_handle = wrapper.0.lock().ok()?;
+        let handle_wrapper = maybe_handle.as_ref()?;
+        // SAFETY: Plugin setup runs on the main thread.
+        let handle = unsafe { handle_wrapper.get_handle() };
+        instance.create_surface(handle).ok()
+    });
+
+    let force_fallback_adapter = std::env::var("WGPU_FORCE_FALLBACK_ADAPTER")
+        .map_or(settings.force_fallback_adapter, |v| {
+            !(v.is_empty() || v == "0" || v == "false")
+        });
+
+    let adapter = bevy::tasks::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: settings.power_preference,
+        compatible_surface: surface.as_ref(),
+        force_fallback_adapter,
+        apply_limit_buckets: false,
+    }))
+    .ok()?;
+    let adapter_info = adapter.get_info();
+    info!("{:?}", adapter_info);
+
+    let mut features = adapter.features();
+    if adapter_info.device_type == wgpu::DeviceType::DiscreteGpu {
+        features.remove(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
+    }
+    if let Some(disabled) = settings.disabled_features {
+        features.remove(disabled);
+    }
+    features |= settings.features;
+
+    let limits = adapter
+        .limits()
+        .or_worse_values_from(&gl_constrained_limits());
+
+    let (device, queue) = bevy::tasks::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: settings.device_label.as_deref(),
+        required_features: features,
+        required_limits: limits,
+        // SAFETY: Matches Bevy 0.20's `initialize_renderer`.
+        experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
+        memory_hints: settings.memory_hints.clone(),
+        trace: wgpu::Trace::Off,
+    }))
+    .ok()?;
+
+    // Drop the probe surface before moving `instance` into `RenderInstance`.
+    drop(surface);
+
+    Some(bevy::render::settings::RenderResources(
+        RenderDevice::from(device),
+        RenderQueue::new(queue),
+        RenderAdapterInfo::new(adapter_info),
+        RenderAdapter::new(adapter),
+        RenderInstance::new(instance),
+    ))
 }
 
 /// `--keys`: a comma-separated list of `seconds:key`, e.g. `1:enter,1.5:down`,
@@ -980,6 +1206,22 @@ mod render_tests {
     fn pipelines_compile_before_a_frame_needs_them() {
         // The black first second of a match was the renderer skipping every
         // draw whose pipeline was still compiling in the background.
-        assert!(super::render_plugin().synchronous_pipeline_compilation);
+        let creation = bevy::render::settings::WgpuSettings::default().into();
+        assert!(super::render_plugin(creation).synchronous_pipeline_compilation);
+    }
+
+    #[test]
+    fn gl_backend_detection_and_limits() {
+        assert!(super::is_gl_backend_list("gl"));
+        assert!(super::is_gl_backend_list("GLES"));
+        assert!(super::is_gl_backend_list("vulkan, opengl"));
+        assert!(!super::is_gl_backend_list("vulkan"));
+        assert!(!super::is_gl_backend_list("dx12,metal"));
+
+        let limits = super::gl_constrained_limits();
+        assert_eq!(limits.max_compute_workgroup_storage_size, 0);
+        assert_eq!(limits.max_storage_buffers_per_shader_stage, 0);
+        assert_eq!(limits.max_dynamic_storage_buffers_per_pipeline_layout, 0);
+        assert_eq!(limits.max_storage_textures_per_shader_stage, 0);
     }
 }

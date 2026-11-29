@@ -60,6 +60,9 @@ usage: street-game [--iso <path>] [--court <ID>] [--teams <home>,<away>] [--seed
                 the window (the default); on is the PS2's anamorphic 16:9,
                 the same width of court with less height; wide keeps the 4:3
                 height and adds the sides. Nothing is saved.
+  --fullscreen  start in exclusive full screen (Alt+Enter or F11 toggles).
+  --borderless  start in borderless full screen.
+  --windowed    start in a window.
   --screenshot  save one frame to this PNG and exit.
   --at          when to take the screenshot, in game seconds. Default 10.
   --every, --count  a series instead: --count frames --every seconds
@@ -129,6 +132,7 @@ controls (PS2 / Xbox / keyboard):
   cheat entry   on Enter Names, hold L1 / LB / Q and press the code's
                 four face buttons (Circle J, Square L, Triangle I, Cross K).
   strategy (pick or oop)  R3 / right stick click / O, with the ball
+  full screen   Alt+Enter or F11
   quit          Esc
 
 up to four people play: Pick Up Game -> Choose Sides, where each controller
