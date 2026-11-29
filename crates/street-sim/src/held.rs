@@ -383,14 +383,20 @@ impl World {
     pub(crate) fn begin_script(&mut self, i: usize, address: u32) {
         self.release_box_out(i);
         // What the channel showed (`FUN_001935c8` copies the last output):
-        // a stand begun this update has not posed yet, so its own source.
-        let from = match self.players[i].stand {
-            Some(s) if s.run.tick <= 0 => s.from,
-            _ => self.channel(i).and_then(|c| match c.shown.blend {
-                Some(_) => c.from,
-                None => c.shown.record.map(|r| (r, c.shown.frame)),
-            }),
-        };
+        // a pass pressed out of another move keeps that move's clip (the
+        // press has cleared it; [`World::pass_from`]); a stand begun this
+        // update has not posed yet, so its own source.
+        let from = self
+            .pass_from
+            .filter(|&(k, _)| k == i)
+            .map(|(_, f)| f)
+            .or_else(|| match self.players[i].stand {
+                Some(s) if s.run.tick <= 0 => s.from,
+                _ => self.channel(i).and_then(|c| match c.shown.blend {
+                    Some(_) => c.from,
+                    None => c.shown.record.map(|r| (r, c.shown.frame)),
+                }),
+            });
         // A pass pressed out of another move: the model that move showed
         // (the press has cleared it; [`World::pass_yaw`]).
         let pressed_out = self

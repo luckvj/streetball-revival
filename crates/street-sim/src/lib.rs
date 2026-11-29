@@ -935,6 +935,10 @@ pub struct World {
     /// the press cleared it, for the pass filter's yaw
     /// ([`timing::pass_verdicts`]); not saved (within the press).
     pub(crate) pass_yaw: Option<(usize, i32)>,
+    /// The clip and frame channel 0 showed before a pass press cleared
+    /// another move, so the pass script's blend and `RESYNC` (`0x10000`)
+    /// start from that move's clip instead of the walk underneath; not saved.
+    pub(crate) pass_from: Option<(usize, (u16, f32))>,
     /// The combo manager (game+0xd0, [`combo::Manager`]): the match's one
     /// ring of events and the words its dispatchers keep ([`scoring`]).
     pub combo: combo::Manager,
@@ -1508,6 +1512,7 @@ impl World {
             shot_cut: false,
             shown_start: ShownStart::default(),
             pass_yaw: None,
+            pass_from: None,
         }
     }
 
@@ -3428,9 +3433,17 @@ impl World {
                 self.pass_yaw = self
                     .actor_pose(i)
                     .map(|pose| (i, trick::pelvis_word(&pose)));
+                self.pass_from = self
+                    .channel(i)
+                    .and_then(|c| match c.shown.blend {
+                        Some(_) => c.from,
+                        None => c.shown.record.map(|r| (r, c.shown.frame)),
+                    })
+                    .map(|f| (i, f));
                 self.players[i].action = Action::None;
                 self.pass_button(i, input, aimed, start);
                 self.pass_yaw = None;
+                self.pass_from = None;
                 let went = self.windup.is_some_and(|w| w.from == i)
                     || self.ball.state != BallState::Held(i);
                 if drift.is_some() {

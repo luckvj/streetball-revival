@@ -222,6 +222,7 @@ impl World {
             shot_cut: _,
             shown_start: _,
             pass_yaw: _,
+            pass_from: _,
         } = self;
         w.uv(*tick);
         for h in hoops {
@@ -1195,6 +1196,7 @@ impl World {
             shot_cut: false,
             shown_start: crate::ShownStart::default(),
             pass_yaw: None,
+            pass_from: None,
         };
         world.validate()?;
         Ok(world)

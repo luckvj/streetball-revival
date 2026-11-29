@@ -5,6 +5,8 @@ its version's part.
 
 ## Unreleased
 
+- A player passing out of a rebound or block jump blends his pass animation and vertical root resync from the jump's clip instead of the walk underneath, so his mid-air height and landing match the PS2's (third demo match parity now reaches update 1345).
+
 ## v0.1.9-beta
 
 New OpenGL fallback for older GPUs, true exclusive full-screen mode with
