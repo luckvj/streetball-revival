@@ -182,7 +182,24 @@ pub fn ball_place(
     place: Place,
     radius: f32,
 ) -> Option<([f32; 3], Option<Dribbled>)> {
-    ball_place_on(poses, record, time, body, place, radius, None)
+    ball_place_on(poses, record, time, body, place, place.word, radius, None)
+}
+
+/// [`ball_place`] with `old_word` = the holder's facing word before this
+/// update's turn (`FUN_00168ea8`): `actor+0xe0` was written at `old_word`
+/// before the turn while `model+0x20` (`0x19cce8`) and `actor+0x50` use
+/// `place.word`, so in a dribble flight `rotate(new, then) - rotate(old, now)`
+/// differs from `rotate(new, then - now)` whenever the holder turns.
+pub(crate) fn ball_place_turned(
+    poses: &Poses,
+    record: u16,
+    time: f32,
+    body: Body,
+    place: Place,
+    old_word: i32,
+    radius: f32,
+) -> Option<([f32; 3], Option<Dribbled>)> {
+    ball_place_on(poses, record, time, body, place, old_word, radius, None)
 }
 
 /// [`ball_point`] on a model whose root bone is posed at height `root`
@@ -198,15 +215,17 @@ pub fn ball_point_on(
     radius: f32,
     root: Option<f32>,
 ) -> Option<[f32; 3]> {
-    ball_place_on(poses, record, time, body, place, radius, root).map(|(at, _)| at)
+    ball_place_on(poses, record, time, body, place, place.word, radius, root).map(|(at, _)| at)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ball_place_on(
     poses: &Poses,
     record: u16,
     time: f32,
     body: Body,
     place: Place,
+    old_word: i32,
     radius: f32,
     root: Option<f32>,
 ) -> Option<([f32; 3], Option<Dribbled>)> {
@@ -266,21 +285,12 @@ fn ball_place_on(
             })
         };
         let (then, now) = (at(frame as f32)?, at(cur)?);
-        let lift = root.unwrap_or(now[1] * body.height) - then[1] * body.height;
-        let theta = place.word as f32 * std::f32::consts::TAU / 1024.0;
-        let yaw = [
-            0.0,
-            crate::math::sin(theta * 0.5),
-            0.0,
-            crate::math::cos(theta * 0.5),
-        ];
-        let d = [
-            (then[0] - now[0]) * body.height,
-            0.0,
-            (then[2] - now[2]) * body.height,
-        ];
-        let d = pose::rotate(yaw, d);
-        Some([d[0], lift, d[2]])
+        let lift = root.map_or(0.0, |r| r - then[1] * body.height);
+        let new_yaw = pose::actor_turn(place.word);
+        let old_yaw = pose::actor_turn(old_word);
+        let t_rot = pose::rotate(new_yaw, [then[0] * body.height, 0.0, then[2] * body.height]);
+        let n_rot = pose::rotate(old_yaw, [now[0] * body.height, 0.0, now[2] * body.height]);
+        Some([t_rot[0] - n_rot[0], lift, t_rot[2] - n_rot[2]])
     };
     let (sa, sb) = (shift(release)?, shift(catch)?);
     let a = hand_at(release)?;

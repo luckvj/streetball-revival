@@ -5,6 +5,7 @@ its version's part.
 
 ## Unreleased
 
+- A dribbling ball in flight between bounces now cancels the holder's current root height when not blending and uses the pre-turn facing for `actor+0xe0` as the PS2 does (`FUN_0014e060`), keeping the ball on the PS2's path through turns (third demo match parity now reaches update 1396).
 - In attract mode, when the camera is on a courtside angle and a player gains the ball, the camera's cut to a new courtside angle now runs inside the update on the PS2's coin (`FUN_00302f00`, slot 24) rather than after it (third demo match parity now reaches update 1386).
 - A player passing out of a rebound or block jump blends his pass animation and vertical root resync from the jump's clip instead of the walk underneath, so his mid-air height and landing match the PS2's (third demo match parity now reaches update 1345).
 

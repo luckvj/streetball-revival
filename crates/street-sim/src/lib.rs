@@ -1772,6 +1772,11 @@ impl World {
         // Where the held ball lies against its holder as the actors begin
         // (what a blend starting in his update stores, [`held`]).
         let held_before = self.held_offset();
+        let words_before: Vec<i32> = self
+            .players
+            .iter()
+            .map(|p| timing::facing_word(p.heading))
+            .collect();
         // The actors update in the match's order ([`World::update_order`]):
         // what one reads of another in his update (a shot let go, a lob's
         // leaper, a spot pass's receiver) is that update's state for one
@@ -2620,7 +2625,7 @@ impl World {
             self.assist = (left > 1).then_some((passer, left - 1));
         }
         let before = self.ball.position;
-        self.step_ball(held_before);
+        self.step_ball_with(held_before, &words_before);
         self.ball.moved = std::array::from_fn(|k| self.ball.position[k] - before[k]);
         // The gamebreaker task's process runs before the game's update.
         self.step_gamebreaker_task();
@@ -5413,17 +5418,21 @@ impl World {
     }
 
     fn step_ball(&mut self, held_before: Option<(usize, [f32; 3])>) {
+        self.step_ball_with(held_before, &[]);
+    }
+
+    fn step_ball_with(&mut self, held_before: Option<(usize, [f32; 3])>, words_before: &[i32]) {
         // The toss's ball+0x60, one an update of its free flight.
         if self.opening_toss == OpeningToss::Flight && self.ball.state == BallState::Loose {
             self.tip.toss_flown += 1;
         }
-        self.step_ball_state(held_before);
+        self.step_ball_state(held_before, words_before);
         for (surface, speed) in std::mem::take(&mut self.ball.hits) {
             self.events.push(Event::BallHit { surface, speed });
         }
     }
 
-    fn step_ball_state(&mut self, held_before: Option<(usize, [f32; 3])>) {
+    fn step_ball_state(&mut self, held_before: Option<(usize, [f32; 3])>, words_before: &[i32]) {
         match self.ball.state {
             // `FUN_0014e060`: the ball on whatever clip the holder's channel
             // shows ([`held`]: his gait's dribble, a trick, a shot, a dunk,
@@ -5436,7 +5445,7 @@ impl World {
                     let [vx, vz] = self.players[i].velocity();
                     self.ball.position = at;
                     self.ball.velocity = [vx, 0.0, vz];
-                } else if !self.place_held(i, held_before) {
+                } else if !self.place_held_turned(i, held_before, words_before.get(i).copied()) {
                     self.held_anchor = None;
                     self.ball.carry(&self.players[i]);
                 }

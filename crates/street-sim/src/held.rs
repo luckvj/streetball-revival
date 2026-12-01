@@ -1020,6 +1020,15 @@ impl World {
     /// `before` the ball's offset as this update began
     /// ([`World::held_offset`]). False without the disc's animations.
     pub(crate) fn place_held(&mut self, h: usize, before: Option<(usize, [f32; 3])>) -> bool {
+        self.place_held_turned(h, before, None)
+    }
+
+    pub(crate) fn place_held_turned(
+        &mut self,
+        h: usize,
+        before: Option<(usize, [f32; 3])>,
+        old_word: Option<i32>,
+    ) -> bool {
         let Some(poses) = self.poses.arc() else {
             return false;
         };
@@ -1051,12 +1060,19 @@ impl World {
                 (Some(at), hand)
             }
             (None, None) => {
-                let at =
-                    crate::dribble::ball_place(&poses, record, c.shown.frame, body, place, radius)
-                        .map(|(at, d)| {
-                            dribbled = d;
-                            at
-                        });
+                let at = crate::dribble::ball_place_turned(
+                    &poses,
+                    record,
+                    c.shown.frame,
+                    body,
+                    place,
+                    old_word.unwrap_or(place.word),
+                    radius,
+                )
+                .map(|(at, d)| {
+                    dribbled = d;
+                    at
+                });
                 let hand =
                     crate::dribble::live_hand(&poses, record, c.shown.frame, p.gait_channel.hand);
                 (at, hand)
