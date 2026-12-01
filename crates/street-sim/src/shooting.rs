@@ -1426,6 +1426,7 @@ impl World {
         if self.attract_cuts && dunk.is_none() && self.libc_rand() & 1 != 0 {
             self.camera_courtside();
             self.shot_cut = true;
+            self.attract_positioned = true;
         }
     }
 

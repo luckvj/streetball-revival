@@ -922,9 +922,15 @@ pub struct World {
     /// toss a coin for a courtside eye at a launch, [`camera`]). Not
     /// saved: the game sets it before each update.
     pub attract_cuts: bool,
+    /// Whether the attract camera is currently on a courtside (`Positioned`)
+    /// helper, so slot 24 (`FUN_00302f00`) may flip its coin on a take; not saved.
+    pub attract_positioned: bool,
     /// This update's launch cut to a courtside eye (slot 11's handler,
     /// `FUN_00302a78`), its four values in [`World::camera_draws`].
     pub shot_cut: bool,
+    /// This update's take cut to a new courtside eye (slot 24's handler,
+    /// `FUN_00302f00`), its four values in [`World::camera_draws`].
+    pub take_cut: bool,
     /// Each actor's pose as his channel showed it when his update began
     /// (the output `FUN_001935c8` copies at a blend's start, whatever this
     /// update's locomotion has since asked for), with the tick it was
@@ -1509,7 +1515,9 @@ impl World {
             crowd: crowd::Crowd::default(),
             camera_draws: Vec::new(),
             attract_cuts: false,
+            attract_positioned: false,
             shot_cut: false,
+            take_cut: false,
             shown_start: ShownStart::default(),
             pass_yaw: None,
             pass_from: None,
@@ -1623,6 +1631,7 @@ impl World {
         self.crowd.calls.clear();
         self.camera_draws.clear();
         self.shot_cut = false;
+        self.take_cut = false;
         // `FUN_00131560`, before the game's count moves on.
         self.combo_update();
         // The pad each side's one person plays, as the client gave it: the
@@ -4175,6 +4184,20 @@ impl World {
         }
         // `0x14d158..0x14d178`: every take ends posting slot 24.
         self.events.push(Event::Take { player: i });
+        // Slot 24's camera handler (`FUN_00302f00`, `0x303024..0x30306c`):
+        // in live play with the attract's cuts on (`manager+0x4c`) and the
+        // courtside helper active (`0x402020 == manager+0x2c`), tosses the C
+        // library's coin for a new courtside eye (four values in the update).
+        let live = matches!(self.phase, Phase::Live) && self.opening_toss == OpeningToss::None;
+        if live
+            && self.attract_cuts
+            && self.attract_positioned
+            && self.sequence.is_none()
+            && self.libc_rand() & 1 != 0
+        {
+            self.camera_courtside();
+            self.take_cut = true;
+        }
     }
 
     fn score_basket(&mut self, player: usize, basket: Basket) {
@@ -4182,6 +4205,7 @@ impl World {
         if self.phase != Phase::Live {
             return;
         }
+        self.attract_positioned = false;
         let points = basket.points(&self.rules);
         let taken = basket.taken(&self.rules);
         self.score[team] += points;

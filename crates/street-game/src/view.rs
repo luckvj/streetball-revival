@@ -3152,7 +3152,9 @@ impl CameraManager {
                 self.replay_request = o + 3;
                 self.replay_side = side_of_ball;
             }
-            if tick.attract && self.active_helper == CameraHelperKind::Positioned && self.coin() {
+            // The coin and the eye's four values were the update's
+            // (`World::take_cut`, [`street_sim::World::camera_draws`]).
+            if tick.attract && world.take_cut {
                 self.select_positioned(tick.court);
             }
         }

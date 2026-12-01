@@ -1128,11 +1128,12 @@ pub fn step_sim(
         Option<ResMut<crate::school_prompt::Prompt>>,
         Option<ResMut<crate::school_prompt::Page>>,
     ),
-    (mut level2, hud, cheats, mut narration): (
+    (mut level2, hud, cheats, mut narration, active_camera): (
         Option<ResMut<crate::setup::Level2At>>,
         Option<Res<crate::hud::HudState>>,
         Option<Res<crate::setup::MatchCheats>>,
         Option<ResMut<crate::audio::Narration>>,
+        Option<Res<view::ActiveCamera>>,
     ),
 ) {
     tick_events.events.clear();
@@ -1168,6 +1169,10 @@ pub fn step_sim(
     let inputs = std::mem::take(&mut sim.inputs);
     let school_before = school::Before::new(&sim.world);
     sim.world.attract_cuts = setup.demo;
+    if let Some(cam) = active_camera {
+        sim.world.attract_positioned =
+            cam.manager.active_helper == view::CameraHelperKind::Positioned;
+    }
     sim.world.step(&inputs);
     sim.inputs = inputs;
     if let Some(level2) = level2.as_mut() {

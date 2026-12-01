@@ -5,6 +5,7 @@ its version's part.
 
 ## Unreleased
 
+- In attract mode, when the camera is on a courtside angle and a player gains the ball, the camera's cut to a new courtside angle now runs inside the update on the PS2's coin (`FUN_00302f00`, slot 24) rather than after it (third demo match parity now reaches update 1386).
 - A player passing out of a rebound or block jump blends his pass animation and vertical root resync from the jump's clip instead of the walk underneath, so his mid-air height and landing match the PS2's (third demo match parity now reaches update 1345).
 
 ## v0.1.9-beta
