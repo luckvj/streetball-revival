@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- Fixed four PS2 parity gaps in pre-step opponent distance, instant replay timing and camera cuts, restart formation snaps, and dead-ball pass sweeps (third demo match parity now reaches update 2300 — 55 updates past the PS2 sync span — with sync at 1280):
+  - `dead_ball_barred_sweep` in `touch.rs` now skips `BallState::Pass` when `pass.from == i` so an inbound passer does not sweep his own newly-released pass while `game_phase` is still 6.
+  - `World::nearest_opponent` (`FUN_00170dc0`) now reads from the pre-step pair-distance table (`FUN_0016e948`, `control.tables.places`), keeping restart flair selection independent of player update order.
+  - `replay::INSTANT_DELAY` is now `53` (matching EE `mul.s(60.0, 0x3f666666)` chopping to `53.999996` at `0x32526c`), and `Replays::update` now draws attract-mode courtside camera placements on replay start, release slow-motion cut, and replay end (restoring `world.attract_positioned`).
+  - `World::snap_formation` (`FUN_001704e0`) now resets channel 0 to stand row 65, clears `stand` and `barred`, and arms a one-update `snap_hold` (`actor+0x2b4`, `0x157a0c..0x157ad4`) that re-snaps position, heading, and channel 0 at the end of the actor's next update.
 - Fixed three PS2 parity gaps in AI perimeter pauses, barred loose-ball entry, and dead-ball body deflections (third demo match parity now reaches update 2245 — 100% of the recorded PS2 sync span — with sync at 1280):
   - `CutMove::done` (`FUN_0010fb78`) now computes its `PerimPause` base duration via `ee_mul(60.0, 0x3ff33333)` (`113` updates instead of IEEE-754's `114`).
   - Ported `LooseBall::enter` (`FUN_0010e030`), seeding a 6-update wait (`trunc(ee_mul(60.0, 0x3dcccccd))`) when entering `LooseBall` while barred (`actor+0x1a8 != 0`).

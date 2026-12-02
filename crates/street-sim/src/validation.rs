@@ -125,6 +125,7 @@ impl World {
             shown_start: _,
             pass_yaw: _,
             pass_from: _,
+            snap_hold: _,
         } = self;
         for c in &crowd.calls {
             require(

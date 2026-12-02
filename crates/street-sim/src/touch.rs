@@ -661,6 +661,7 @@ impl World {
                 self.ball.state,
                 BallState::Pass | BallState::Shot | BallState::Loose
             )
+            || (self.ball.state == BallState::Pass && self.ball.pass.is_some_and(|p| p.from == i))
         {
             return false;
         }

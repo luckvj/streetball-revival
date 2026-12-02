@@ -152,8 +152,9 @@ pub const MOMENT_SPEED: f32 = f32::from_bits(0x3f08_0000);
 /// `FUN_003299c8` posts the slow motion below this speed.
 pub const SLOW_MOTION_BELOW: f32 = 0.8125;
 /// An instant replay starts this many updates after its basket:
-/// `DAT_004dbfe4`, `fps * 0.9` (written at `0x32527c`).
-pub const INSTANT_DELAY: u32 = 54;
+/// `DAT_004dbfe4`, `trunc(ee_mul(fps, 0.9))` (`0x32526c..0x32527c`: EE
+/// `mul.s` chops `60.0 * 0x3f666666` to `53.999996`, truncating to 53).
+pub const INSTANT_DELAY: u32 = 53;
 /// The won game's replay waits `fps * 2.4` (raw `0x3249a4`).
 pub const WON_DELAY: u32 = 144;
 /// The span starts this long before the play's first note: `fps * 1.5`
@@ -1247,8 +1248,17 @@ pub fn update(
         note: director.note(now),
         scripted: world.sequence.is_some(),
     };
+    let was_slow = manager.slow_motion;
     let live = &*world;
     manager.update(slot, &|| Objects::of(live), director, gates);
+    if world.attract_cuts && !matches!(manager.mode, 6 | 7) {
+        if manager.started {
+            world.camera_courtside();
+        }
+        if !was_slow && manager.slow_motion && director.kind == Some(0) {
+            world.camera_courtside();
+        }
+    }
     if manager.ended {
         // The replay's end (slot +0x1dc): the newest recorded objects back
         // (`FUN_00329718`), the director's kind clears (0x324cb8), and the
@@ -1265,6 +1275,10 @@ pub fn update(
             world.events.clear();
             world.snap_formation(team);
             *events = world.events.clone();
+        }
+        if world.attract_cuts && !matches!(manager.mode, 6 | 7) {
+            world.camera_courtside();
+            world.attract_positioned = true;
         }
         // Mode 7 (FUN_00142648): the script manager back to its script
         // (`FUN_003362a0`), whose stop ends it the next update.
@@ -1838,10 +1852,10 @@ mod tests {
         t += 1;
         let first = shows(&mut tape, &d, frame(t));
         assert!(tape.busy() && tape.started);
-        // The newest frame is the update it started; the span 152 back.
-        assert_eq!(t, 254);
-        assert_eq!(tape.remaining, 152.0 - INSTANT_SPEED);
-        assert_eq!(first, 254 - 152);
+        // The newest frame is the update it started; the span 151 back.
+        assert_eq!(t, 253);
+        assert_eq!(tape.remaining, 151.0 - INSTANT_SPEED);
+        assert_eq!(first, 253 - 151);
         // A speed change ramps: 0.53125 over 16 updates, the post with it.
         tape.set_speed(MOMENT_SPEED, 16, Gates::default());
         assert!(tape.slow_motion);

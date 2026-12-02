@@ -6169,4 +6169,53 @@ fn dead_ball_barred_sweep_triggers_only_in_phase_6_or_9() {
     assert!(w.dead_ball_barred_sweep(0));
     w.players[0].cooldown = 0;
     assert!(!w.dead_ball_barred_sweep(0));
+    // A newly-released inbound pass by `i` must not sweep `i`'s own limbs.
+    w.players[0].barred = 20;
+    w.players[1].barred = 20;
+    w.ball.state = BallState::Pass;
+    w.ball.pass = Some(ball::Pass {
+        from: 0,
+        to: 1,
+        via: ball::Via::Direct,
+        tried: 0,
+        catch: 0,
+        since: 0,
+    });
+    assert!(!w.dead_ball_barred_sweep(0));
+    assert!(w.dead_ball_barred_sweep(1));
+}
+
+#[test]
+fn nearest_opponent_reads_pre_step_table_positions() {
+    let mut w = live(vec![
+        Player::new(0, [-35.0, 0.0], 0.0),
+        Player::new(1, [-18.0, 0.0], std::f32::consts::PI),
+        Player::new(1, [-20.0, 0.0], std::f32::consts::PI),
+    ]);
+    // Pre-step table has player 1 closer to player 0 than player 2 (17 vs 19),
+    // even after player 1 has moved farther away during the current update.
+    w.control.tables = Some(control::Tables {
+        places: vec![[-35.0, 0.0], [-18.0, 0.0], [-16.0, 0.0]],
+        ball: [0.0; 3],
+    });
+    w.players[1].position = [-10.0, 0.0];
+    assert_eq!(w.nearest_opponent(0), Some(1));
+}
+
+#[test]
+fn snap_formation_resets_channel_and_arms_one_update_snap_hold() {
+    let mut w = live(vec![
+        Player::new(0, [-10.0, 0.0], 0.0),
+        Player::new(0, [-12.0, 4.0], 0.0),
+        Player::new(0, [-14.0, -4.0], 0.0),
+        Player::new(1, [10.0, 0.0], std::f32::consts::PI),
+        Player::new(1, [12.0, 4.0], std::f32::consts::PI),
+        Player::new(1, [14.0, -4.0], std::f32::consts::PI),
+    ]);
+    w.players[5].barred = 40;
+    w.players[5].gait_channel.row = 3;
+    w.snap_formation(0);
+    assert_eq!(w.players[5].barred, 0);
+    assert_eq!(w.players[5].gait_channel.row, 65);
+    assert!(w.snap_hold[5].is_some());
 }

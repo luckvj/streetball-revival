@@ -945,6 +945,10 @@ pub struct World {
     /// another move, so the pass script's blend and `RESYNC` (`0x10000`)
     /// start from that move's clip instead of the walk underneath; not saved.
     pub(crate) pass_from: Option<(usize, (u16, f32))>,
+    /// `actor+0x2b4`, `+0x2c0`, `+0x2d0`: set by `snap_formation` (`FUN_001704e0`),
+    /// consumed at the end of the actor's next update (`0x157a0c..0x157ad4`) to
+    /// re-snap position, heading, and channel 0 (`0x4574e2`).
+    pub(crate) snap_hold: Vec<Option<([f32; 2], f32)>>,
     /// The combo manager (game+0xd0, [`combo::Manager`]): the match's one
     /// ring of events and the words its dispatchers keep ([`scoring`]).
     pub combo: combo::Manager,
@@ -1521,6 +1525,7 @@ impl World {
             shown_start: ShownStart::default(),
             pass_yaw: None,
             pass_from: None,
+            snap_hold: Vec::new(),
         }
     }
 
@@ -2568,6 +2573,25 @@ impl World {
                 }
             }
             self.contain(i);
+            // `0x157a0c..0x157ad4`: one update after `snap_formation`
+            // (`actor+0x2b4`), re-snap position, heading, velocity, and
+            // channel 0 (`0x4574e2`, clearing any stand/flair started during
+            // the first update).
+            if let Some((pos, heading)) = self.snap_hold.get_mut(i).and_then(Option::take) {
+                let p = &mut self.players[i];
+                p.position = pos;
+                p.set_heading(heading);
+                p.speed = 0.0;
+                p.height = 0.0;
+                p.action = Action::None;
+                p.stand = None;
+                p.gait = Gait::Stand;
+                p.gait_channel.record = None;
+                p.gait_channel.row = 65;
+                p.gait_channel.phase = 0.0;
+                p.gait_channel.blend_counter = 0;
+                p.barred = 0;
+            }
             // The head's look ([`look`], `0x157d9c`).
             self.head_look(i);
             // `0x157dd0`: bit 10 dropped this update, in live play, with
@@ -4897,16 +4921,28 @@ impl World {
         let plan = self.start_restart_strategies(possessing_team);
         let heights: [[f32; 3]; 2] =
             std::array::from_fn(|team| actors[team].map(|i| self.players[i].height_ft()));
+        self.snap_hold.resize(self.players.len(), None);
         // FUN_001407c8: the possessing team first.
         for team in [possessing_team, 1 - possessing_team] {
             for (slot, &actor) in actors[team].iter().enumerate() {
                 let spot = restart::spot(&plan, possessing_team, team, slot, &heights);
+                let heading = restart::heading_radians(spot.heading);
                 let p = &mut self.players[actor];
                 p.position = [spot.position[0], spot.position[2]];
-                p.set_heading(restart::heading_radians(spot.heading));
+                p.set_heading(heading);
                 p.speed = 0.0;
                 p.height = 0.0;
                 p.action = Action::None;
+                // `FUN_001704e0` (`0x170514..0x1705e0`) resets channel 0 to
+                // `0x4574e2`, clears `barred`, and sets `actor+0x2b4 = 1`.
+                p.stand = None;
+                p.gait = Gait::Stand;
+                p.gait_channel.record = None;
+                p.gait_channel.row = 65;
+                p.gait_channel.phase = 0.0;
+                p.gait_channel.blend_counter = 0;
+                p.barred = 0;
+                self.snap_hold[actor] = Some((p.position, heading));
             }
         }
         let inbounder = actors[possessing_team][plan.order[0]];

@@ -1412,14 +1412,24 @@ use crate::{Action, BallState, Input, World, timing};
 impl World {
     /// `FUN_00170dc0`: `i`'s nearest opponent on the game's distance table
     /// (the first of equals).
+    /// `FUN_00170dc0`: the opponent nearest `i`, reading the pre-step pair
+    /// distance table (`FUN_0016e948`, `game+0x1ac`, filled by `FUN_0013fed0`).
     pub(crate) fn nearest_opponent(&self, i: usize) -> Option<usize> {
         let p = &self.players[i];
+        let pos = |k: usize| {
+            self.control
+                .tables
+                .as_ref()
+                .and_then(|t| t.places.get(k).copied())
+                .unwrap_or(self.players[k].position)
+        };
+        let pi = pos(i);
         let mut best = (1000.0f32, None);
         for (j, q) in self.players.iter().enumerate() {
             if j == i || q.team == p.team {
                 continue;
             }
-            let d = crate::distance(p.position, q.position);
+            let d = crate::distance(pi, pos(j));
             if d < best.0 {
                 best = (d, Some(j));
             }

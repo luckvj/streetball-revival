@@ -2934,9 +2934,9 @@ mod tests {
             Some(1)
         );
         // The game runs on through the delay.
-        school_steps(&mut app, 52);
+        school_steps(&mut app, 51);
         assert!(!app.world().resource::<crate::tape::Tape>().busy());
-        assert_eq!(tick(&app), 183);
+        assert_eq!(tick(&app), 182);
         // The restart under way when it starts: team 1 inbounds, under the
         // basket team 0 scored on (+x).
         app.world_mut().resource_mut::<PostedRestart>().0 = Some((
@@ -2944,14 +2944,14 @@ mod tests {
             Phase::DeadBall { left: 1.0, team: 1 },
         ));
         school_steps(&mut app, 1);
-        let live = 184;
+        let live = 183;
         let tape = app.world().resource::<crate::tape::Tape>();
         assert!(tape.busy() && tape.started);
         assert_eq!(tape.mode, crate::tape::mode::SHOT);
         assert_eq!(tape.speed(), crate::tape::INSTANT_SPEED);
-        // 100 frames (131 - 121 + 90) and the delay's 53: the first shown
-        // is 0.90625 into the frame 152 before the newest.
-        assert_eq!(tick(&app), live - 152);
+        // 100 frames (131 - 121 + 90) and the delay's 52: the first shown
+        // is 0.90625 into the frame 151 before the newest.
+        assert_eq!(tick(&app), live - 151);
         assert_eq!(tape.live().map(|w| w.tick), Some(live));
         assert!(matches!(
             tape.live().map(|w| w.phase),
@@ -2976,9 +2976,9 @@ mod tests {
                 prompt_at = Some(shown);
             }
         }
-        // 152 / 0.90625 rounds up to 168 updates: 167 steps and the one
+        // 151 / 0.90625 rounds up to 167 updates: 166 steps and the one
         // asking to stop; the prompt on the 54th step.
-        assert_eq!(shown, 168);
+        assert_eq!(shown, 167);
         assert_eq!(prompt_at, Some(54));
         let tape = app.world().resource::<crate::tape::Tape>();
         assert!(tape.ended && tape.prompt.is_none() && !tape.offered());
