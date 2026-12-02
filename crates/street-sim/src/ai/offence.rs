@@ -559,7 +559,11 @@ pub(super) fn should_juke(ctx: &Ctx, i: usize, at: [f32; 2]) -> bool {
     if ctx.w.players[i].dribble < 0 || path_open(ctx, i) || ctx.airborne(i) {
         return false;
     }
-    if (!ctx.w.players[i].moving() || ctx.catching(i)) && ctx.hoop_dist(i) > 17.0 {
+    // `0x1829a4..0x182a18`: tests actor+0x40 == 0, which stays non-zero
+    // while a dribble stand coasts (`ae 0.25`, `stand.coast != [0.0; 2]`).
+    let p = &ctx.w.players[i];
+    let still = !p.moving() && p.stand.is_none_or(|s| s.coast == [0.0; 2]);
+    if (still || ctx.catching(i)) && ctx.hoop_dist(i) > 17.0 {
         return false;
     }
     let toward = angle_toward(ctx.pos(i), at);

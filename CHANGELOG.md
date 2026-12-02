@@ -5,6 +5,7 @@ its version's part.
 
 ## Unreleased
 
+- A computer ball handler coasting into a dribble stand (`ae 0.25`) still counts as moving when checking juke eligibility (`FUN_00182878`, testing `actor+0x40 == 0`), keeping his juke decision in step with the PS2 (third demo match parity now reaches update 1413).
 - A shooter's missed-shot face duration now lasts 3 seconds (`fps * 3`, matching `FUN_00141c38`'s delay-slot `addu` at `0x141cdc`) instead of 2 seconds, keeping his idle face draws in step with the PS2 (third demo match parity now reaches update 1410).
 - A dribbling ball in flight between bounces now cancels the holder's current root height when not blending and uses the pre-turn facing for `actor+0xe0` as the PS2 does (`FUN_0014e060`), keeping the ball on the PS2's path through turns (third demo match parity now reaches update 1396).
 - In attract mode, when the camera is on a courtside angle and a player gains the ball, the camera's cut to a new courtside angle now runs inside the update on the PS2's coin (`FUN_00302f00`, slot 24) rather than after it (third demo match parity now reaches update 1386).
