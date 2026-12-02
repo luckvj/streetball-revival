@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- Fixed three PS2 parity gaps in AI perimeter pauses, barred loose-ball entry, and dead-ball body deflections (third demo match parity now reaches update 2245 — 100% of the recorded PS2 sync span — with sync at 1280):
+  - `CutMove::done` (`FUN_0010fb78`) now computes its `PerimPause` base duration via `ee_mul(60.0, 0x3ff33333)` (`113` updates instead of IEEE-754's `114`).
+  - Ported `LooseBall::enter` (`FUN_0010e030`), seeding a 6-update wait (`trunc(ee_mul(60.0, 0x3dcccccd))`) when entering `LooseBall` while barred (`actor+0x1a8 != 0`).
+  - Ported the phase-6/9 barred/cooldown body sweep (`0x15ba24..0x15ba74` and `0x15e444..0x15e498`) in `touch.rs` so a free ball during dead-ball restarts deflects off a barred actor's limbs (`FUN_00137ed8(0.15)`) instead of falling through him.
 - Fixed four PS2 parity gaps in AI pre-step tables, pick stance/press ordering, and self-toss/trick completion (third demo match parity now reaches update 2126 with sync at 1280):
   - `ai::court::Ctx` `hoop_dist`, `hoop_angle`, and `angle_between` now read from the pre-step table (`control.tables.places`, matching `FUN_0016e930`, `FUN_0017dd30`, and `FUN_0017de28` filled by `FUN_0013fed0`), keeping `SetPick` spots and speed-level drops independent of update order.
   - Split `pick_stance` into pre-locomotion release (`0x15add8`) and post-locomotion hold (`0x15b7d4`), moved computer `pick_press` (`0x15b6c0`) to `LatePress::Pick` after locomotion, and avoided double-stepping `reaction_tick` on self-started picks.

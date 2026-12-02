@@ -649,12 +649,36 @@ impl World {
             && (at - low).abs() > PICKUP_SLACK)
     }
 
+    /// `0x15ba24..0x15ba74` (offence) and `0x15e444..0x15e498` (defence): in
+    /// game phases 6 (dead ball) and 9, a free ball sweeps any barred or
+    /// cooling-down actor's bones before the bar return, deflecting off his
+    /// body (`FUN_00137ed8(0.15)`) instead of falling through him.
+    pub(crate) fn dead_ball_barred_sweep(&self, i: usize) -> bool {
+        if !matches!(self.game_phase.phase, 6 | 9)
+            || self.opening_toss != OpeningToss::None
+            || self.sequence.is_some()
+            || !matches!(
+                self.ball.state,
+                BallState::Pass | BallState::Shot | BallState::Loose
+            )
+        {
+            return false;
+        }
+        let p = &self.players[i];
+        (p.barred > 0 || p.cooldown > 0) && !matches!(p.action, Action::Dive { .. })
+    }
+
     /// Whether actor `i`'s tail runs its tests this update: the ball in
-    /// play and free, he unbarred and on a clip that leaves him the ball.
+    /// play and free, he unbarred and on a clip that leaves him the ball,
+    /// or the phase-6/9 barred body sweep.
     fn tail_runs(&self, i: usize) -> bool {
         if self.poses.get().is_none() {
             return false;
         }
+        self.dead_ball_barred_sweep(i) || self.normal_tail_runs(i)
+    }
+
+    fn normal_tail_runs(&self, i: usize) -> bool {
         // The tip's pass is caught so too: the tip's take gives the sides
         // their roles (`FUN_00169138`), and the receiver runs his side's
         // update; the referee's toss is the jumpers' (`FUN_0015eaa0`).
@@ -735,10 +759,19 @@ impl World {
         if !self.tail_runs(i) {
             return;
         }
-        let p = &self.players[i];
         let Some(pose) = posed else {
             return;
         };
+        if self.dead_ball_barred_sweep(i) {
+            if let Some(hit) = self.sweep(i, &pose, &poses) {
+                self.body_knock(i, hit);
+                return;
+            }
+            if !self.normal_tail_runs(i) {
+                return;
+            }
+        }
+        let p = &self.players[i];
         let offence = p.team == self.possession;
         let on_floor = p.height <= 0.0;
         let cooled = p.cooldown == 0;

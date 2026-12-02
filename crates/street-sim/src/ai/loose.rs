@@ -141,6 +141,16 @@ impl LooseBall {
         ctx.w.handler().is_some()
     }
 
+    /// `FUN_0010e030` (vt+0x40): if the player is currently barred from
+    /// touching the ball (`actor+0x1a8 != 0`), wait `trunc(fps * 0.1)` (6)
+    /// updates before moving.
+    pub fn enter(&mut self, ctx: &Ctx, i: usize) {
+        if ctx.w.players[i].barred != 0 {
+            self.wait =
+                crate::math::ee_mul(crate::TICK_HZ as f32, f32::from_bits(0x3dcc_cccd)) as i32;
+        }
+    }
+
     pub fn update(&mut self, ctx: &mut Ctx, b: &mut Brain, i: usize) {
         if self.wait > 0 {
             self.wait -= 1;
@@ -842,5 +852,24 @@ mod tests {
             lb.free
         });
         assert_eq!((low, high), (0, 1));
+    }
+
+    #[test]
+    fn enter_while_barred_sets_six_update_wait() {
+        let mut w = loose_world();
+        w.players[0].barred = 40;
+        let (wait_barred, _) = super::super::with_ctx(&w, |ctx| {
+            let mut lb = LooseBall::new(3);
+            lb.enter(ctx, 0);
+            lb.wait
+        });
+        assert_eq!(wait_barred, 6);
+        w.players[0].barred = 0;
+        let (wait_free, _) = super::super::with_ctx(&w, |ctx| {
+            let mut lb = LooseBall::new(3);
+            lb.enter(ctx, 0);
+            lb.wait
+        });
+        assert_eq!(wait_free, 0);
     }
 }

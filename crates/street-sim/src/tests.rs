@@ -6141,3 +6141,32 @@ fn self_toss_bars_teammates_for_flight_and_tosser_for_flight_minus_one() {
     assert_eq!(w.players[1].barred, 28);
     assert_eq!(w.players[2].barred, 0);
 }
+
+#[test]
+fn ee_mul_chops_perim_pause_base_to_113() {
+    // `FUN_0010fb78` (`0x10fba4..0x10fc04`): EE `mul.s` chops `60.0 * 0x3ff33333`
+    // to `113.999992` (truncating to 113), whereas IEEE-754 round-to-nearest gives 114.
+    let base = crate::math::ee_mul(crate::TICK_HZ as f32, f32::from_bits(0x3ff3_3333)) as i32;
+    assert_eq!(base, 113);
+}
+
+#[test]
+fn dead_ball_barred_sweep_triggers_only_in_phase_6_or_9() {
+    let mut w = live(vec![
+        Player::new(0, [-10.0, 0.0], 0.0),
+        Player::new(1, [10.0, 0.0], std::f32::consts::PI),
+    ]);
+    w.ball.state = BallState::Loose;
+    w.players[0].barred = 40;
+    w.game_phase.phase = 5;
+    assert!(!w.dead_ball_barred_sweep(0));
+    w.game_phase.phase = 6;
+    assert!(w.dead_ball_barred_sweep(0));
+    w.game_phase.phase = 9;
+    assert!(w.dead_ball_barred_sweep(0));
+    w.players[0].barred = 0;
+    w.players[0].cooldown = 5;
+    assert!(w.dead_ball_barred_sweep(0));
+    w.players[0].cooldown = 0;
+    assert!(!w.dead_ball_barred_sweep(0));
+}

@@ -505,7 +505,11 @@ impl CutMove {
             }
         } else {
             let r = ctx.rand();
-            b.push(Act::PerimPause(PerimPause::new((r % 60) as i32 + 114)));
+            // `0x10fba4..0x10fc04`: EE `mul.s` chops `60.0 * 0x3ff33333` to
+            // `0x42e3ffff` (113.999992), so `cvt.w.s` truncates to 113, not 114.
+            let base =
+                crate::math::ee_mul(crate::TICK_HZ as f32, f32::from_bits(0x3ff3_3333)) as i32;
+            b.push(Act::PerimPause(PerimPause::new((r % 60) as i32 + base)));
         }
         if ctx.has_ball(i) {
             self.there = true;

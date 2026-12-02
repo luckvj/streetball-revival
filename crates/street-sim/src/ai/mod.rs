@@ -466,6 +466,7 @@ impl Act {
             Act::Drive(a) => a.enter(ctx, i),
             Act::PostUp(a) => a.enter(ctx, i),
             Act::GoalTend(a) => a.enter(ctx),
+            Act::LooseBall(a) => a.enter(ctx, i),
             _ => {}
         }
     }
