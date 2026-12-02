@@ -1079,23 +1079,15 @@ impl World {
             }
             (Some(_), None) => {
                 // The target at its start frame, on the model posed in the
-                // blend (`0x14e23c..0x14e318`, `0x14f13c..0x14f17c`).
+                // blend (`0x14e23c..0x14e318`, `0x14e450..0x14e4b4`,
+                // `0x14f13c..0x14f1f0`): `FUN_0014e060` writes `actor+0x25c`
+                // from the incoming clip (`+0x54`) at its start frame (`+0x60`)
+                // through both gait and script blends (the third attract
+                // match's holder at update 1442 blends into row 116 frame 2,
+                // state 0x4, switching to the left hand before stand 19 at
+                // 1443 picks clip 668).
                 let start = c.shown.frame;
-                // `0x14cc90..0x14cd54`: through the locomotion's blend
-                // (flag 0x200000) channel 0's `+0x50` is still the outgoing
-                // clip, held (the third attract match's holder at update
-                // 934, out of his stand into a walk, keeps his right hand);
-                // a script's blend shows its new clip.
-                let gait_blend = p.gait_channel.blend_counter > 0
-                    && c.shown.record == Some(p.gait_channel.row)
-                    && p.stand.is_none()
-                    && p.action == crate::Action::None;
-                let hand = match c.from {
-                    Some((r, f)) if gait_blend => {
-                        crate::dribble::live_hand(&poses, r, f, p.gait_channel.hand)
-                    }
-                    _ => crate::dribble::live_hand(&poses, record, start, p.gait_channel.hand),
-                };
+                let hand = crate::dribble::live_hand(&poses, record, start, p.gait_channel.hand);
                 let state = poses.state(record, start as i32);
                 let at = if crate::dribble::dribbles(&poses, record) && state & 0xc == 0 {
                     let root = trick::pose_from(
