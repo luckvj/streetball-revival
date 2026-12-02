@@ -5,6 +5,7 @@ its version's part.
 
 ## Unreleased
 
+- A floor holder stripped by a swipe (`trick::STRIPPED`, `0x44ca8b`) now holds its blend counter and outgoing pose until the victim's own channel step (matching `World::react`), so the 39-update reel finishes on the exact PS2 update (third demo match parity now reaches update 1631 with sync at 1280).
 - The ball handler's live dribble hand (`actor+0x25c`) through a gait blend now reads the incoming clip's start frame (`FUN_0014e060`, `0x14e2e8..0x14e4b4`) rather than the outgoing clip, so a handler blending into a left-hand dribble switches hands and chooses the matching left-hand stand clip on the next update.
 - Player-to-player contact now treats a player coasting into a dribble stand (`s.coast != 0`, matching `actor+0x40`) as moving when deciding who takes the bump push, and backward jogs (`jogbackwards_1..3`, rows 18–20) now check callback 52's flag 2 (`0x43f0e8`) so they share phase only with other backward jogs instead of forward runs or walks (third demo match parity now reaches update 1447).
 - A computer ball handler coasting into a dribble stand (`ae 0.25`) still counts as moving when checking juke eligibility (`FUN_00182878`, testing `actor+0x40 == 0`), keeping his juke decision in step with the PS2 (third demo match parity now reaches update 1413).

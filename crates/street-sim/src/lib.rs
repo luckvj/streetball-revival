@@ -4059,11 +4059,22 @@ impl World {
         self.rng.next_u32();
         self.face(h, 2 * TICK_HZ as i32);
         // A holder on the floor (actor+0x34 0) reels on his channel by his
-        // dribble hand, caught or knocked (`0x16d360`, `0x16d3f8`).
+        // dribble hand, caught or knocked (`0x16d360`, `0x16d3f8`). Its
+        // channel steps it in his own update, so its blend counter stays 0
+        // until then (as [`World::react`] does at `trick.rs:2413`; the third
+        // attract match's stripped holder at update 1571 finishes at 1610).
         if self.players[h].height == 0.0 {
+            let shown = self.shown_local(h);
             let left = self.players[h].gait_channel.hand == 2;
             self.begin_reaction_by(h, trick::STRIPPED, left);
             self.reaction_tick(h);
+            if let Action::Stumbling {
+                reaction: Some(r), ..
+            } = &mut self.players[h].action
+            {
+                r.run.count = r.run.count.saturating_add(1);
+                self.players[h].reaction_held = shown;
+            }
         }
         if !caught {
             let turn = (self.rng.next_u32() & 0x7f) as i32 - if moving { 0 } else { 0x80 };
