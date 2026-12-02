@@ -423,30 +423,25 @@ impl World {
     }
 
     /// The defence's update for a man on the post defence's rows
-    /// (`FUN_0015da28`, `0x15db18..0x15dca4`): the holder not in a blend
-    /// (0x200000), his nearest opponent and posting or on the post-up's
-    /// clips: the defender keeps his distance from the holder and goes
-    /// round him toward the holder's way to the rim, at most 14 units an
-    /// update (`0x416b8e0f`).
-    pub(crate) fn post_slide(&mut self, i: usize) {
+    /// (`FUN_0015da28`, `0x15db18..0x15dca4`): the holder is his nearest
+    /// opponent and posting or on the post-up's clips (reading the incoming
+    /// clip `+0x54` while blending, `0x15db5c..0x15db88`): the defender keeps
+    /// his distance from the holder and goes round him toward the holder's
+    /// way to the rim, at most 14 units an update (`0x416b8e0f`), from the
+    /// pair table's word (`FUN_0016f508`, `0x15dbe0`).
+    pub(crate) fn post_slide(&mut self, i: usize, start: &[[f32; 2]]) {
         if !matches!(self.channel_row(i), 718 | 719) {
             return;
         }
         let Some(h) = self.handler() else {
             return;
         };
-        let blending = self.players[h]
-            .stand
-            .is_some_and(|s| s.run.blend_counter().is_some());
-        if blending
-            || self.nearest_opponent(i) != Some(h)
-            || !(self.posting(h) || self.on_post_up_clip(h))
-        {
+        if self.nearest_opponent(i) != Some(h) || !(self.posting(h) || self.on_post_up_clip(h)) {
             return;
         }
         let (hp, me) = (self.players[h].position, self.players[i].position);
         let rim = self.toward_rim(h);
-        let at = crate::contact::angle(hp, me);
+        let at = self.pair_word(h, i, start);
         let d = timing::angle_diff(rim, at);
         let step = f32::from_bits(0x416b_8e0f) as i32;
         let word = if d > step {

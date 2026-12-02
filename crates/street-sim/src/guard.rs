@@ -241,12 +241,15 @@ impl crate::World {
     }
 
     /// The holder's velocity as the original keeps it (actor+0x40): a
-    /// trick's blend coasts on the press's.
-    fn holder_velocity(&self, h: usize) -> [f32; 2] {
+    /// trick's blend or a stand's coast (`ae`) still carries it.
+    pub(crate) fn holder_velocity(&self, h: usize) -> [f32; 2] {
         let p = &self.players[h];
         match p.action {
             crate::Action::Trick { play, .. } => play.drift,
-            _ => p.velocity(),
+            _ => match p.stand {
+                Some(s) if s.coast != [0.0; 2] => s.coast,
+                _ => p.velocity(),
+            },
         }
     }
 }

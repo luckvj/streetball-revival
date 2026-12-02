@@ -2024,7 +2024,7 @@ impl World {
             // holder; the offence's lets a man off the ball post for it
             // ([`backdown`]).
             if self.players[i].team != self.possession {
-                self.post_slide(i);
+                self.post_slide(i, &start);
             }
             self.post_call(i, &input);
             self.pick_stance(i, &input);
@@ -2061,7 +2061,7 @@ impl World {
             let stance = self.guard_stance(i, &input, &start);
             // A holder who picked up his dribble does not move: his stick
             // only turns him on the stand path.
-            let walk = if self.held_still(i) {
+            let mut walk = if self.held_still(i) {
                 Input {
                     stick: [0, 0],
                     ..input
@@ -2069,6 +2069,7 @@ impl World {
             } else {
                 input
             };
+            let mut stand_input = input;
             // The velocity the stop takes away: the stand path sets none,
             // so a stand that starts on it coasts on it ([`stand`]).
             let carried = {
@@ -2081,7 +2082,12 @@ impl World {
             // Channel 0 locked under a running catch's row (its flag 2,
             // `0x15b084`): no locomotion at all.
             if steered.is_none() && run_kept.is_none() {
-                self.select_gait_with(i, &walk, held, stance, false, tail_shown);
+                if let Some(deflected) =
+                    self.select_gait_edge(i, &walk, held, stance, false, tail_shown)
+                {
+                    walk = deflected;
+                    stand_input = deflected;
+                }
             } else if steered.is_some() && run_kept.is_none() && self.ball.state == BallState::Pass
             {
                 // Once the ball is in the air his locomotion runs its
@@ -2112,7 +2118,7 @@ impl World {
             // ([`World::spot_at_press`]; the third attract match's receiver
             // at update 950 runs none of his own).
             if run_kept.is_none() && !waiting && steered.is_none() {
-                self.stand_path(i, &input, &start);
+                self.stand_path(i, &stand_input, &start);
             }
             // A free holder's pass goes in after his locomotion
             // (`FUN_0015a060` calls `FUN_0015f930` at `0x15b9c0`, after its
@@ -2945,7 +2951,22 @@ impl World {
 
     /// [`World::select_gait`]; `forced` is the locomotion called with its
     /// first argument 1 (`FUN_00163d40(actor, 1, 1)`, `0x167570`): the
-    /// record's selection whatever the stick, no stand path.
+    /// `FUN_00163d40(actor, 0, 1)` with boundary deflection (`FUN_0016fa68`,
+    /// `0x167d10..0x167d2c`): returns the deflected stick when a step would
+    /// leave ±40.5 by ±25 and the locomotion recursed on the new stick.
+    pub(crate) fn select_gait_edge(
+        &mut self,
+        i: usize,
+        input: &Input,
+        held: bool,
+        stance: Option<guard::Stance>,
+        forced: bool,
+        script: Option<ScriptShown>,
+    ) -> Option<Input> {
+        self.select_gait_inner(i, input, held, stance, forced, script, true)
+    }
+
+    /// `FUN_00163d40` without boundary deflection (`a2 = 0` or `a1 = 1`).
     pub(crate) fn select_gait_with(
         &mut self,
         i: usize,
@@ -2955,6 +2976,20 @@ impl World {
         forced: bool,
         script: Option<ScriptShown>,
     ) {
+        self.select_gait_inner(i, input, held, stance, forced, script, false);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn select_gait_inner(
+        &mut self,
+        i: usize,
+        input: &Input,
+        held: bool,
+        stance: Option<guard::Stance>,
+        forced: bool,
+        script: Option<ScriptShown>,
+        allow_edge: bool,
+    ) -> Option<Input> {
         let p = &self.players[i];
         let walks = match p.action {
             // A swipe's script holds the channel: no record's selection
@@ -2975,7 +3010,7 @@ impl World {
             _ => false,
         };
         if !walks || !(forced || input.moves()) || self.locomotion_held(i, input) {
-            return;
+            return None;
         }
         // A pass row given back to the locomotion (its `91` without 0x2)
         // with the ball gone: the record the stick asks for takes channel 0
@@ -3034,12 +3069,10 @@ impl World {
         if held && stance.is_none() {
             let stick = backdown::stick_word(input);
             if self.backdown_move(i, input, stick, &mut request) {
-                return;
+                return None;
             }
         }
-        let Some(config) = self.gait.clone() else {
-            return;
-        };
+        let config = self.gait.clone()?;
         // A holder walking in a restart (`0x1676a4`, game+0xf4 6) asks
         // 0x201, the one record BPJOG (957): he carries the ball to his
         // spot without a dribble (the held ball stays 2 or more up through
@@ -3068,7 +3101,19 @@ impl World {
         });
         // The hand switch's 0x10: no record takes the channel from it.
         if switching {
-            return;
+            return None;
+        }
+        // `FUN_0016fa68` (`0x167d10..0x167d2c`): after selecting the record
+        // and computing its per-update step (`0x167bb4..0x167cb0`), test
+        // whether stepping along the wanted heading leaves ±40.5 by ±25.
+        // If so, project the stick along the boundary, clamp position when
+        // on court (`actor+0x324`), and recurse `FUN_00163d40(actor, 0, 0)`.
+        if allow_edge
+            && let Some(rec) = config.records.get(index)
+            && let Some(deflected) = self.locomotion_edge_deflect(i, input, stance, request, rec)
+        {
+            self.select_gait_inner(i, &deflected, held, stance, forced, script, false);
+            return Some(deflected);
         }
         let kept = current.is_some_and(|row| {
             config
@@ -3080,6 +3125,122 @@ impl World {
         if kept && !forced && self.hand_switch(i, input, request, profile.handles, stance) {
             self.start_stand(i, stand::SWITCH);
         }
+        None
+    }
+
+    /// `FUN_0016fa68(actor, wanted_word)` (`0x16fa68..0x16fed0`): if a moving
+    /// actor's next step along `wanted_word` would cross ±40.5 in x or ±25.0
+    /// in z while moving outward, project his stick (`actor+0x90`, `+0x88`)
+    /// along the wall, clamp his position when `on_court` (`actor+0x324`),
+    /// and return the deflected [`Input`] for the recursive `FUN_00163d40`
+    /// call (`0x167d24`).
+    fn locomotion_edge_deflect(
+        &mut self,
+        i: usize,
+        input: &Input,
+        stance: Option<guard::Stance>,
+        request: u32,
+        rec: &gait_select::GaitRecord,
+    ) -> Option<Input> {
+        let phase = self.game_phase.phase;
+        // `0x16fa8c..0x16fab8`: skip when actor+0x194 == 0 (intro/tip-off)
+        // or game+0xf4 is 6 (restart) or 9.
+        if phase == 0 || phase == 1 || phase == game_phase::phase::RESTART || phase == 9 {
+            return None;
+        }
+        let p = &self.players[i];
+        let orig_mag = input.strength();
+        let intensity = orig_mag.clamp(0, 64) as u32;
+        let speed_rating = (p.ratings.speed * 99.0).round() as u32;
+        let rated = math::ee_div(speed_rating as f32, 99.0).min(1.0);
+        let [lo, hi] = rec.motion;
+        let f = if stance.is_none()
+            && (request & (input::GaitFamily::Run as u32)) != 0
+            && phase != game_phase::phase::RESTART
+        {
+            rated
+        } else {
+            math::ee_mul(intensity as f32, 1.0 / 64.0).min(1.0)
+        };
+        let mut step = math::ee_add(lo, math::ee_mul(math::ee_add(hi, -lo), f));
+        let turbo_on = input.turbo() && p.turbo > 0.0;
+        if turbo_on && stance.is_none() {
+            step = math::ee_mul(
+                step,
+                math::ee_add(1.25, -math::ee_mul(rated, f32::from_bits(0x3dcc_cccd))),
+            );
+        }
+        let w = match stance {
+            Some(s) => s.toward & 0x3ff,
+            None => backdown::stick_word(input) & 0x3ff,
+        };
+        let sin_w = input::native_sin_1024(w);
+        let cos_w = input::native_cos_1024(w);
+        let dx = math::ee_mul(-step, sin_w);
+        let dz = math::ee_mul(-step, cos_w);
+        let mag_x = math::ee_mul(-(orig_mag as f32), sin_w) as i32;
+        let mut mag_z = math::ee_mul(-(orig_mag as f32), cos_w) as i32;
+
+        let [mut x, mut z] = p.position;
+        let on_court = p.on_court;
+        let mut mag = orig_mag;
+        let mut new_w = w;
+        let mut hit = false;
+
+        // `0x16fb48..0x16fc14`: +z wall (25.0).
+        if z + dz > 25.0 && 256 < w && w < 768 {
+            mag = mag_x;
+            hit = true;
+            mag_z = 0;
+            new_w = if w < 512 { 256 } else { 768 };
+            if on_court {
+                z = 25.0;
+            }
+        } else if z + dz < -25.0 && ((769..1024).contains(&w) || w < 256) {
+            // `0x16fc18..0x16fcc0`: -z wall (-25.0).
+            mag = mag_x;
+            hit = true;
+            mag_z = 0;
+            new_w = if w < 512 { 256 } else { 768 };
+            if on_court {
+                z = -25.0;
+            }
+        }
+        // `0x16fcc0..0x16fd64`: +x wall (40.5).
+        if x + dx > 40.5 && 512 < w && w < 1023 {
+            mag = mag_z;
+            hit = true;
+            new_w = if w < 768 { 512 } else { 0 };
+            if on_court {
+                x = 40.5;
+            }
+        } else if x + dx < -40.5 && 0 < w && w < 512 {
+            // `0x16fd68..0x16fdfc`: -x wall (-40.5).
+            mag = mag_z;
+            hit = true;
+            new_w = if w < 256 { 0 } else { 512 };
+            if on_court {
+                x = -40.5;
+            }
+        }
+        if !hit {
+            return None;
+        }
+        // `0x16fe00..0x16fecc`: human players (`FUN_00156d98` != 4) holding
+        // turbo with meter > 0 keep their original stick strength if not
+        // pinned in a corner (`|x| < 40.5 || |z| < 25.0`) and `|mag| >= 16`.
+        let is_human = self.people.get(i).copied().unwrap_or(false);
+        let final_mag =
+            if is_human && mag.abs() >= 16 && turbo_on && (x.abs() < 40.5 || z.abs() < 25.0) {
+                orig_mag
+            } else {
+                mag.abs()
+            };
+        self.players[i].position = [x, z];
+        let mut deflected = *input;
+        deflected.set_words(new_w, final_mag);
+        deflected.word = Some(new_w as u16);
+        Some(deflected)
     }
 
     /// The gait record `index` (of [`GaitConfig::records`], table

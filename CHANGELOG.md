@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- Fixed five PS2 parity gaps in court-edge locomotion, post-up defense, and stand script playback (third demo match parity now reaches update 1796 with sync at 1280):
+  - Ported `FUN_0016fa68` (`locomotion_edge_deflect`) in gait selection so players crossing the `±25.0` / `±40.5` court boundaries while moving outward project their heading along the wall and clamp to the court when `on_court`.
+  - `guard::holder_velocity` now includes a coasting dribble stand's velocity (`s.coast`), keeping the defender's guard gait in step while the holder coasts into a stand.
+  - `backdown::post_slide` now runs through the holder's blend (reading the incoming clip) and uses the pair angle table (`FUN_0016f508`), and `contact::Counts::PostDefence` now counts post-defense clips (`0x18e`, `0x18f`, `0x2cc..=0x2cf`, matching `FUN_0016ebe8`).
+  - `stand_steps` in `trick_disc.rs` now propagates `(record, frame)` across jumps, fixing `PlayOut`/`Loop` frame counts in `stand_tables.rs` for `into_backdown` (`to: 12, n: 24`), `defense_stand_postup_1` (`49`), `post_call_for_ball_2` (`46`), `bump_reaction` (`25/31`, `49`), and `0x443d2e` (`11`).
 - A floor holder stripped by a swipe (`trick::STRIPPED`, `0x44ca8b`) now holds its blend counter and outgoing pose until the victim's own channel step (matching `World::react`), so the 39-update reel finishes on the exact PS2 update (third demo match parity now reaches update 1631 with sync at 1280).
 - The ball handler's live dribble hand (`actor+0x25c`) through a gait blend now reads the incoming clip's start frame (`FUN_0014e060`, `0x14e2e8..0x14e4b4`) rather than the outgoing clip, so a handler blending into a left-hand dribble switches hands and chooses the matching left-hand stand clip on the next update.
 - Player-to-player contact now treats a player coasting into a dribble stand (`s.coast != 0`, matching `actor+0x40`) as moving when deciding who takes the bump push, and backward jogs (`jogbackwards_1..3`, rows 18–20) now check callback 52's flag 2 (`0x43f0e8`) so they share phase only with other backward jogs instead of forward runs or walks (third demo match parity now reaches update 1447).

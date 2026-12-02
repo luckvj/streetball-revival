@@ -95,12 +95,12 @@ impl Disc {
         let mut out: Vec<Step> = Vec::new();
         let mut at = std::collections::BTreeMap::new();
         let mut fixups: Vec<(usize, u32)> = Vec::new();
-        let mut pending = vec![entry];
-        while let Some(start) = pending.pop() {
+        let mut pending = vec![(entry, 0u32, -1i32)];
+        while let Some((start, mut record, mut frame)) = pending.pop() {
             if at.contains_key(&start) {
                 continue;
             }
-            let (mut pc, mut record, mut frame) = (start, 0u32, -1i32);
+            let mut pc = start;
             loop {
                 if at.contains_key(&pc) {
                     out.push(Step::Jump(0));
@@ -174,21 +174,21 @@ impl Disc {
                         let target = self.unaligned(p + n);
                         out.push(Step::OnRecord { records, to: 0 });
                         fixups.push((out.len() - 1, target));
-                        pending.push(target);
+                        pending.push((target, record, frame));
                         p + n + 4
                     }
                     0x84 if self.unaligned(p) == 22 => {
                         let target = self.unaligned(p + 16);
                         out.push(Step::RightHand(0));
                         fixups.push((out.len() - 1, target));
-                        pending.push(target);
+                        pending.push((target, record, frame));
                         p + 20
                     }
                     0x84 if matches!(self.unaligned(p), 10 | 11 | 45 | 49) => {
                         let target = self.unaligned(p + 16);
                         out.push(Step::Asked(0));
                         fixups.push((out.len() - 1, target));
-                        pending.push(target);
+                        pending.push((target, record, frame));
                         p + 20
                     }
                     0x84 => {
@@ -203,7 +203,7 @@ impl Disc {
                             to: 0,
                         });
                         fixups.push((out.len() - 1, target));
-                        pending.push(target);
+                        pending.push((target, record, frame));
                         p + 20
                     }
                     0x83 if self.unaligned(p) == 4 => {
@@ -222,7 +222,7 @@ impl Disc {
                         let target = self.unaligned(p);
                         out.push(Step::Jump(0));
                         fixups.push((out.len() - 1, target));
-                        pending.push(target);
+                        pending.push((target, record, frame));
                         break;
                     }
                     _ => {

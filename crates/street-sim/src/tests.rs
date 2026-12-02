@@ -5660,7 +5660,7 @@ fn a_post_defender_goes_round_the_posting_holder_toward_the_rim() {
     while !matches!(w.channel_row(1), 718 | 719) {
         w.stand_tick(1);
     }
-    w.post_slide(1);
+    w.post_slide(1, &[]);
     let at = crate::contact::angle(hp, w.players[1].position);
     let off = crate::timing::angle_diff(rim, at).abs();
     assert!((84..=88).contains(&off), "{off}");
@@ -6065,4 +6065,64 @@ fn a_dropped_ball_posts_its_floor_bounce_with_the_speed_it_lost() {
         speed > fall && speed < 2.0 * fall + 0.05,
         "{speed} vs {fall}"
     );
+}
+
+#[test]
+fn stand_scripts_propagate_record_lengths_across_jumps() {
+    let has_playout = |script: u8, want_to: u8, want_n: u16| {
+        stand::STAND_SCRIPTS[usize::from(script)].steps.iter().any(
+            |s| matches!(*s, trick::Step::PlayOut { to, n, .. } if to == want_to && n == want_n),
+        )
+    };
+    let has_loop = |script: u8, want_frames: u8| {
+        stand::STAND_SCRIPTS[usize::from(script)]
+            .steps
+            .iter()
+            .any(|s| matches!(*s, trick::Step::Loop { frames, .. } if frames == want_frames))
+    };
+    assert!(has_playout(stand::BACKDOWN_IN, 12, 24));
+    assert!(has_loop(stand::POST_STANCE, 49));
+    assert!(has_loop(stand::POST_CALL, 46));
+    assert!(has_playout(stand::BUMP_REACTION, 25, 31));
+    assert!(has_loop(stand::BUMP_REACTION, 49));
+}
+
+#[test]
+fn guard_holder_velocity_reads_coasting_stand() {
+    let mut w = live(vec![
+        Player::new(0, [0.0, 0.0], 0.0),
+        Player::new(1, [4.0, 0.0], std::f32::consts::PI),
+    ]);
+    w.ball.state = BallState::Held(0);
+    w.players[0].speed = 0.0;
+    w.start_stand(0, stand::POST_STANCE);
+    w.players[0].stand.as_mut().unwrap().coast = [0.25, -0.1];
+    assert_eq!(w.holder_velocity(0), [0.25, -0.1]);
+}
+
+#[test]
+fn locomotion_edge_deflect_slides_along_sideline_and_clamps_on_court() {
+    let mut w = live(vec![
+        Player::new(0, [-10.0, 24.9], 0.0),
+        Player::new(1, [10.0, 0.0], std::f32::consts::PI),
+    ]);
+    w.game_phase.phase = 5;
+    w.players[0].on_court = true;
+    let rec = gait_select::GaitRecord {
+        rows: [0, 0],
+        category_mask: 7,
+        player: -1,
+        minimum_handles: -1,
+        root_distance: 1.0,
+        motion: [0.3, 0.5],
+        flags: 0,
+    };
+    let input = Input {
+        stick: [64, 100],
+        ..Input::default()
+    };
+    let deflected =
+        w.locomotion_edge_deflect(0, &input, None, input::GaitFamily::Walk as u32, &rec);
+    assert!(deflected.is_some());
+    assert!(w.players[0].position[1] <= 25.0);
 }

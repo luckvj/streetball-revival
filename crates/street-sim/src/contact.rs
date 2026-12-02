@@ -83,7 +83,7 @@ enum Counts {
     /// In a swipe (state bit 6, `FUN_0016e9a0`).
     Swiping,
     /// On the post defence's rows (`FUN_0016ebe8`: 0x18e, 0x18f,
-    /// 0x2cc..0x2cf), which the sim never plays.
+    /// 0x2cc..0x2cf).
     PostDefence,
 }
 
@@ -521,13 +521,14 @@ impl World {
             } => s.take(),
             _ => false,
         };
+        let post_defence = matches!(self.channel_row(me), 0x18e | 0x18f | 0x2cc..=0x2cf);
         let root = pose.joints[crate::pose::PELVIS].position;
         let mut nearest = apart;
         for (bone, past, counts) in LIMBS {
             let counted = match counts {
                 Counts::Always => true,
                 Counts::Swiping => swiping,
-                Counts::PostDefence => false,
+                Counts::PostDefence => post_defence,
             };
             if !counted {
                 continue;
