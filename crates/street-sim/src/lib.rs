@@ -4322,10 +4322,10 @@ impl World {
             }
             if i == shooter {
                 self.rng.next_u32();
-                self.face(i, 2 * TICK_HZ as i32);
-            } else {
-                self.face(i, 3 * TICK_HZ as i32);
             }
+            // `0x141cd4..0x141cdc`: `sll a2, v1, 1` then delay-slot `addu a2, a2, v1`
+            // (fps * 3 for the shooter as well as his teammates).
+            self.face(i, 3 * TICK_HZ as i32);
         }
     }
 
