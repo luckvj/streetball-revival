@@ -2027,7 +2027,7 @@ impl World {
                 self.post_slide(i, &start);
             }
             self.post_call(i, &input);
-            self.pick_stance(i, &input);
+            self.pick_stance_release(i, &input);
             self.players[i].restart_walk = self.game_phase.phase == game_phase::phase::RESTART;
             // A computer's pad points its stick at the receiver on a pass
             // press only so the sim's pick finds him ([`crate::ai`]); its
@@ -2136,6 +2136,10 @@ impl World {
             if let Some(LatePress::Swipe) = late_pass {
                 self.swipe_press(i);
             }
+            if let Some(LatePress::Pick) = late_pass {
+                self.pick_press(i);
+            }
+            self.pick_stance_hold(i, &press_input);
             if let Some(LatePress::Pass(aimed)) = late_pass {
                 // `FUN_0015f930` (`0x15faf0..0x15fbe4`): a passer still
                 // moving (actor+0x40; zeroed first on the floor with the
@@ -3672,8 +3676,9 @@ impl World {
             // alley-oop's leap (`FUN_0015a060`, [`leap`]).
         } else if pressed & button::DIVE != 0 && self.dive_press(i) {
             // The dive for a loose ball ([`dive`]).
-        } else if pressed & button::PICK != 0 && input.is_computer() && self.pick_press(i) {
-            // A computer screener's pick ([`World::pick_press`]).
+        } else if pressed & button::PICK != 0 && input.is_computer() {
+            // A computer screener's pick (`0x15b6c0`, after his locomotion).
+            return Some(LatePress::Pick);
         } else if pressed & button::R3 != 0 && !input.is_computer() && self.person_pick(i, input) {
             // A person's strategy press off the ball: his own pick with
             // both turbos ([`World::person_pick`]).
@@ -3792,7 +3797,11 @@ impl World {
             return false;
         }
         let k = (self.rng.next_u32() % 3) as usize;
-        self.react(i, trick::PICKS[k]);
+        if self.shown_start.6 == Some(i) {
+            self.begin_reaction(i, trick::PICKS[k]);
+        } else {
+            self.react(i, trick::PICKS[k]);
+        }
         true
     }
 
@@ -3811,7 +3820,11 @@ impl World {
         if input.turbos() >= 2 {
             if self.spend_turbo(i, 0.5) {
                 let k = (self.rng.next_u32() % 3) as usize;
-                self.react(i, trick::SCREENER[k]);
+                if self.shown_start.6 == Some(i) {
+                    self.begin_reaction(i, trick::SCREENER[k]);
+                } else {
+                    self.react(i, trick::SCREENER[k]);
+                }
             } else {
                 self.no_turbo(i);
             }
@@ -3868,24 +3881,26 @@ impl World {
             || self.game_phase.phase == game_phase::phase::RESTART
     }
 
-    /// `FUN_0015a060`'s pick stance. Let go (`0x15add8..0x15ae14`, every
+    /// `FUN_0015a060`'s pick stance release (`0x15add8..0x15ae14`, every
     /// actor, before his ball and his presses): on record 64
     /// (`FUN_0016eb18`, the blend's target while one runs) without the
-    /// pad's 0x400000 held, the ready stand (`0x4570bb`). Held
-    /// (`0x15b7d4..0x15b85c`, the off-ball presses' last): a computer's
-    /// actor (`FUN_00172220`) on the floor, outside a restart and neither
-    /// in a rebound jump, catching nor posting (+0xa4 & 0xb00) starts
-    /// [`stand::PICK_STANCE`] again every update.
-    pub(crate) fn pick_stance(&mut self, i: usize, input: &Input) {
-        // A catch row on his channel is not record 64 ([`World::post_call`]).
+    /// pad's 0x400000 held, the ready stand (`0x4570bb`).
+    pub(crate) fn pick_stance_release(&mut self, i: usize, input: &Input) {
         if self.catch_row_playing(i).is_some() {
             return;
         }
-        let held = input.held(button::PICK_STANCE);
-        if !held {
-            if self.channel_row(i) == 64 {
-                self.start_stand(i, stand::READY);
-            }
+        if !input.held(button::PICK_STANCE) && self.channel_row(i) == 64 {
+            self.start_stand(i, stand::READY);
+        }
+    }
+
+    /// `FUN_0015a060`'s pick stance hold (`0x15b7d4..0x15b85c`, after
+    /// locomotion, the off-ball presses' last): a computer's actor
+    /// (`FUN_00172220`) on the floor, outside a restart and neither in a
+    /// rebound jump, catching nor posting (+0xa4 & 0xb00) starts
+    /// [`stand::PICK_STANCE`] again every update.
+    pub(crate) fn pick_stance_hold(&mut self, i: usize, input: &Input) {
+        if self.catch_row_playing(i).is_some() || !input.held(button::PICK_STANCE) {
             return;
         }
         let p = &self.players[i];
@@ -3895,11 +3910,17 @@ impl World {
             || p.height != 0.0
             || self.game_phase.phase == game_phase::phase::RESTART
             || p.posting
-            || self.catch_row_playing(i).is_some()
         {
             return;
         }
         self.start_stand(i, stand::PICK_STANCE);
+    }
+
+    /// Both halves of `FUN_0015a060`'s pick stance, for unit tests.
+    #[cfg(test)]
+    pub(crate) fn pick_stance(&mut self, i: usize, input: &Input) {
+        self.pick_stance_release(i, input);
+        self.pick_stance_hold(i, input);
     }
 
     /// `FUN_0015a060` (raw `0x15b860..0x15b944`): the holder's pass press
@@ -5581,6 +5602,12 @@ impl World {
                 },
             );
         }
+        // Callback 53 (`FUN_001741a8`, `0x174b20..0x174b84`): bar the
+        // self-tosser's teammates for `flight_updates` and the tosser himself
+        // for `flight_updates - 1` (`addiu $v0, $v0, -1` at `0x174b7c`) so he
+        // catches his own toss during his own update at the flight's end.
+        self.release_bars(player, player, flight_updates);
+        self.players[player].barred = (flight_updates - 1).clamp(0, i32::from(u16::MAX)) as u16;
     }
 
     /// Slot 30 (`FUN_00141d48`): the ball off the rim or the collar bends
@@ -5988,4 +6015,6 @@ enum LatePress {
     Trick(u32),
     /// The swipe (`FUN_0015da28`'s steal press without two turbos).
     Swipe,
+    /// A computer screener's pick press off the ball (`0x15b6c0`).
+    Pick,
 }

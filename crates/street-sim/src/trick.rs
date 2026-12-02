@@ -1983,6 +1983,14 @@ impl World {
             ));
         }
         self.players[i].action = if play.run.done {
+            // Channel 0 was the trick's clip, not the gait row from before
+            // the trick started (so callback 1's locomotion does not mistake
+            // a stale backdown row for being on the backdown).
+            if let Some(rec) = play.run.shown().record {
+                self.players[i].gait_channel.record = None;
+                self.players[i].gait_channel.row = rec;
+                self.players[i].gait_channel.blend_counter = 0;
+            }
             Action::None
         } else {
             Action::Trick { id, play }

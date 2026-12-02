@@ -6126,3 +6126,18 @@ fn locomotion_edge_deflect_slides_along_sideline_and_clamps_on_court() {
     assert!(deflected.is_some());
     assert!(w.players[0].position[1] <= 25.0);
 }
+
+#[test]
+fn self_toss_bars_teammates_for_flight_and_tosser_for_flight_minus_one() {
+    let mut w = live(vec![
+        Player::new(0, [-10.0, 0.0], 0.0),
+        Player::new(0, [-5.0, 5.0], 0.0),
+        Player::new(1, [10.0, 0.0], std::f32::consts::PI),
+    ]);
+    w.ball.state = BallState::Held(0);
+    // Script 69 has 28 flight frames at 60 Hz (`0x174b7c`: tosser gets 27, teammates 28).
+    w.self_toss_launch(0, 69);
+    assert_eq!(w.players[0].barred, 27);
+    assert_eq!(w.players[1].barred, 28);
+    assert_eq!(w.players[2].barred, 0);
+}

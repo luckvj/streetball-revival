@@ -67,17 +67,28 @@ impl Ctx<'_> {
         self.w.possession.min(1)
     }
 
-    /// `FUN_0016e930` (game+0x374): the distance to the rim the offence
-    /// attacks.
+    /// Player `i`'s position as the update's pre-step table (`FUN_0013fed0`)
+    /// recorded it, falling back to live position when no table is active.
+    fn table_pos(&self, i: usize) -> [f32; 2] {
+        self.w
+            .control
+            .tables
+            .as_ref()
+            .and_then(|t| t.places.get(i).copied())
+            .unwrap_or_else(|| self.pos(i))
+    }
+
+    /// `FUN_0016e930` (game+0x374, filled by `FUN_0013fed0`): the distance to
+    /// the rim the offence attacks, from the pre-step table.
     pub fn hoop_dist(&self, i: usize) -> f32 {
-        dist(self.pos(i), self.goal(self.offence()))
+        dist(self.table_pos(i), self.goal(self.offence()))
     }
 
     /// `FUN_0017dd30` (game+0x35c, filled by `FUN_0013fed0`): the angle
     /// from that rim toward the player, so steering along it backs away
     /// from the rim.
     pub fn hoop_angle(&self, i: usize) -> i32 {
-        angle_toward(self.goal(self.offence()), self.pos(i))
+        angle_toward(self.goal(self.offence()), self.table_pos(i))
     }
 
     /// `FUN_0017da80`: the stick angle from the player toward the
@@ -92,13 +103,7 @@ impl Ctx<'_> {
     /// holder at update 730 reads his defenders where they stood before
     /// they moved.
     pub fn between(&self, a: usize, b: usize) -> f32 {
-        let places = self.w.control.tables.as_ref().map(|t| &t.places);
-        let at = |k: usize| {
-            places
-                .and_then(|p| p.get(k).copied())
-                .unwrap_or_else(|| self.pos(k))
-        };
-        dist(at(a), at(b))
+        dist(self.table_pos(a), self.table_pos(b))
     }
 
     /// game+0x2cc (`FUN_0017de28`): the angle from `a` toward `b`, as the
@@ -112,7 +117,7 @@ impl Ctx<'_> {
     pub fn angle_between(&self, a: usize, b: usize) -> i32 {
         let (ka, kb) = (self.table_index(a), self.table_index(b));
         let (lo, hi) = if ka <= kb { (a, b) } else { (b, a) };
-        let (p, q) = (self.pos(lo), self.pos(hi));
+        let (p, q) = (self.table_pos(lo), self.table_pos(hi));
         let forward = crate::ordinary::native_heading([p[0], 0.0, p[1]], [q[0], 0.0, q[1]]);
         if lo == a {
             forward

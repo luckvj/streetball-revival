@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- Fixed four PS2 parity gaps in AI pre-step tables, pick stance/press ordering, and self-toss/trick completion (third demo match parity now reaches update 2126 with sync at 1280):
+  - `ai::court::Ctx` `hoop_dist`, `hoop_angle`, and `angle_between` now read from the pre-step table (`control.tables.places`, matching `FUN_0016e930`, `FUN_0017dd30`, and `FUN_0017de28` filled by `FUN_0013fed0`), keeping `SetPick` spots and speed-level drops independent of update order.
+  - Split `pick_stance` into pre-locomotion release (`0x15add8`) and post-locomotion hold (`0x15b7d4`), moved computer `pick_press` (`0x15b6c0`) to `LatePress::Pick` after locomotion, and avoided double-stepping `reaction_tick` on self-started picks.
+  - `self_toss_launch` (callback 53, `FUN_001741a8`) now calls `release_bars` for teammates (`flight_updates`) and sets the self-tosser's own bar to `flight_updates - 1` (`0x174b7c`), preventing immediate self-catches and catching on the exact PS2 update.
+  - `trick_tick` now updates `gait_channel` (`record = None`, `row = rec`, `blend_counter = 0`) when a trick finishes so callback 1 locomotion does not see a stale pre-trick backdown row.
 - Fixed five PS2 parity gaps in court-edge locomotion, post-up defense, and stand script playback (third demo match parity now reaches update 1796 with sync at 1280):
   - Ported `FUN_0016fa68` (`locomotion_edge_deflect`) in gait selection so players crossing the `±25.0` / `±40.5` court boundaries while moving outward project their heading along the wall and clamp to the court when `on_court`.
   - `guard::holder_velocity` now includes a coasting dribble stand's velocity (`s.coast`), keeping the defender's guard gait in step while the holder coasts into a stand.
