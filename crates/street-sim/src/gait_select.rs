@@ -79,6 +79,14 @@ pub const SYNC_FROM: [u16; 158] = [
     708, 709, 710, 711, 563, 564,
 ];
 
+/// The rows callback 52 (`FUN_00177270`, argument 2) calls backward jogs:
+/// those with flag 2 in the row classes (`0x43f0e8`). `jogbackwards_1..3`
+/// pass 2 to callback 52 (`0x4419c0..0x441a3e`), so they share phase only
+/// with one another, not from a forward run or walk (the third attract
+/// match's defender `a1` into `jogbackwards_2` at update 1346 starts at
+/// frame 0, not 1).
+pub const BACKWARD_ROWS: [u16; 3] = [18, 19, 20];
+
 /// How the record whose primary row is `row` starts from the row the
 /// channel plays (`playing`; `still` the record channel 0 shows when no
 /// blend runs, as callback 15 reads it); None for a row no script names.
@@ -89,8 +97,15 @@ pub fn record_start(
     right: bool,
 ) -> Option<RecordStart> {
     let script = RECORD_SCRIPTS.iter().find(|s| s.row == row)?;
-    if script.share && playing.is_some_and(|r| MOVING_ROWS.contains(&r)) {
-        return Some(RecordStart::Share);
+    if script.share {
+        let same_class = if BACKWARD_ROWS.contains(&row) {
+            playing.is_some_and(|r| BACKWARD_ROWS.contains(&r))
+        } else {
+            playing.is_some_and(|r| MOVING_ROWS.contains(&r))
+        };
+        if same_class {
+            return Some(RecordStart::Share);
+        }
     }
     if SYNC_ROWS.contains(&row) && still.is_some_and(|r| SYNC_FROM.contains(&r)) {
         return Some(RecordStart::Sync);
@@ -529,5 +544,23 @@ mod tests {
         assert_eq!(GaitProfile::category_for(230, false), 1);
         assert_eq!(GaitProfile::category_for(180, true), 2);
         assert_eq!(GaitProfile::category_for(250, false), 4);
+    }
+
+    #[test]
+    fn backward_jogs_share_phase_only_with_backward_jogs() {
+        // `jogbackwards_1..3` (rows 18..=20) pass 2 to callback 52
+        // (`0x4419c0..0x441a3e`), so entering from a forward run (`row 2`,
+        // flag 1) starts at frame 0 rather than sharing phase.
+        assert_eq!(
+            record_start(19, Some(2), None, false),
+            Some(RecordStart::Frame {
+                frame: 0.0,
+                heading: false,
+            })
+        );
+        assert_eq!(
+            record_start(19, Some(18), None, false),
+            Some(RecordStart::Share)
+        );
     }
 }

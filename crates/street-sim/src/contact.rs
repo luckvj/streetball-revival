@@ -259,12 +259,14 @@ impl World {
     /// Moving (actor+0x40, the velocity, not the zero vector). A trick
     /// coasts on the press's velocity until its `97` (the third attract
     /// match's holder at update 672 takes the bump's push, not the
-    /// defender).
+    /// defender), and a stand starting from a stop coasts on its velocity
+    /// until its `97` (the third attract match's holder at update 1409).
     fn moving(&self, i: usize) -> bool {
         let p = &self.players[i];
         p.moving()
             || (p.height > 0.0 && !matches!(p.action, Action::None))
             || matches!(p.action, Action::Trick { play, .. } if play.drift != [0.0; 2])
+            || p.stand.is_some_and(|s| s.coast != [0.0; 2])
     }
 
     /// `FUN_00133bb0`'s plain contacts: every pair, the lower index first,
