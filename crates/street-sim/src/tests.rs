@@ -6219,3 +6219,29 @@ fn snap_formation_resets_channel_and_arms_one_update_snap_hold() {
     assert_eq!(w.players[5].gait_channel.row, 65);
     assert!(w.snap_hold[5].is_some());
 }
+
+#[test]
+fn air_pass_sets_wanted_to_pelvis_except_when_diving() {
+    // `0x1603d4..0x160414` + `0x160eb0`: only a dive in the air
+    // (`FUN_0016eab0`: channel 0 on record 71 or 72, with height > 0) keeps
+    // `wanted` instead of taking the model's pelvis word (`sp+0x234`).
+    let run = |from_record: u16| -> i32 {
+        let mut w = live(vec![
+            Player::new(0, [34.0, -4.0], restart::heading_radians(762)),
+            Player::new(0, [26.0, -2.0], restart::heading_radians(256)),
+            Player::new(1, [30.0, 4.0], restart::heading_radians(256)),
+        ]);
+        w.ball.state = BallState::Held(0);
+        w.players[0].height = 2.0;
+        w.players[0].wanted = restart::heading_radians(762);
+        w.pass_yaw = Some((0, 723));
+        w.pass_from = Some((0, (from_record, 10.0)));
+        let start = w.floor_positions();
+        w.wind_up(0, 1, passing::PassStyle::Normal, &Input::default(), &start);
+        timing::facing_word(w.players[0].wanted)
+    };
+    // Rebound jump clip (record 419): air pass takes pelvis word 723.
+    assert_eq!(run(419), 723);
+    // Dive clip (record 71): air pass keeps wanted word 762.
+    assert_eq!(run(71), 762);
+}

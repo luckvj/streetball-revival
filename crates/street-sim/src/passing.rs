@@ -318,13 +318,18 @@ impl World {
             self.start_gait_record(i, record, 0, None);
         }
         self.begin_script(i, crate::timing::PASS_ROWS[usize::from(row)].script);
-        // On the floor his wanted facing becomes the pelvis's as the model
-        // showed it (`sp+0x234`, `FUN_00154230` at `0x16010c`, stored at
-        // `0x160eb0` under `sp+0x238`); a pass from the air (a jump's rows
-        // 71 and 72, `FUN_0016eab0`, with height) keeps his wanted facing.
+        // His wanted facing becomes the pelvis's as the model showed it
+        // (`sp+0x234`, `FUN_00154230` at `0x16010c`, stored at `0x160eb0`
+        // under `sp+0x238`), except on a pass from a dive in the air
+        // (`FUN_0016eab0`: channel 0 on record 71 or 72, with height > 0.0,
+        // `0x1603d4..0x160414`), which keeps his wanted facing.
         // Not carried: the passer-record list `0x43f870`'s class 6
         // (`sp+0x210`), read as clear as the aim does.
-        if self.players[i].height <= 0.0
+        let diving = matches!(
+            self.players[i].channel_start.and_then(|s| s.from),
+            Some((71 | 72, _))
+        ) || matches!(self.players[i].action, Action::Dive { .. });
+        if !(diving && self.players[i].height > 0.0)
             && let Some(w) = self.players[i].channel_start.and_then(|s| s.pelvis)
         {
             self.players[i].wanted = crate::restart::heading_radians(i32::from(w));

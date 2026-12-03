@@ -5,6 +5,7 @@ its version's part.
 
 ## Unreleased
 
+- Fixed air-pass `wanted` facing in `passing.rs` (`0x1603d4..0x160414`, `0x160eb0`): only passes out of an airborne dive (`FUN_0016eab0`: channel 0 on record 71 or 72 with `height > 0.0`) preserve `wanted`; passes out of other jumps (such as a rebound jump) now update `wanted` to the model's pelvis word (`sp+0x234`), matching the PS2's landing root motion.
 - Fixed four PS2 parity gaps in pre-step opponent distance, instant replay timing and camera cuts, restart formation snaps, and dead-ball pass sweeps (third demo match parity now reaches update 2300 — 55 updates past the PS2 sync span — with sync at 1280):
   - `dead_ball_barred_sweep` in `touch.rs` now skips `BallState::Pass` when `pass.from == i` so an inbound passer does not sweep his own newly-released pass while `game_phase` is still 6.
   - `World::nearest_opponent` (`FUN_00170dc0`) now reads from the pre-step pair-distance table (`FUN_0016e948`, `control.tables.places`), keeping restart flair selection independent of player update order.
