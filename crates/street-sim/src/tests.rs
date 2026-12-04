@@ -6245,3 +6245,30 @@ fn air_pass_sets_wanted_to_pelvis_except_when_diving() {
     // Dive clip (record 71): air pass keeps wanted word 762.
     assert_eq!(run(71), 762);
 }
+
+#[test]
+fn non_switch_stand_callback_1_moves_on_new_velocity() {
+    let mut w = live(vec![
+        Player::new(0, [0.0, 0.0], 0.0),
+        Player::new(1, [20.0, 0.0], std::f32::consts::PI),
+    ]);
+    w.ball.state = BallState::Held(0);
+    w.start_stand(0, stand::BACKDOWN_BACK);
+    // Advance `BACKDOWN_BACK` until the tick before its callback 1 completion.
+    let mut steps = 0;
+    while w.players[0].stand.is_some() && steps < 40 {
+        let before = w.players[0].position;
+        w.step(&[stick(1.0, 0.0), Input::default()]);
+        steps += 1;
+        if w.players[0].stand.is_none() {
+            // On the callback 1 update, a non-switch stand must move on the
+            // newly selected walk velocity rather than stalling for a tick.
+            assert!(
+                distance(before, w.players[0].position) > 0.1,
+                "expected movement on BACKDOWN_BACK callback 1 update"
+            );
+            return;
+        }
+    }
+    panic!("BACKDOWN_BACK did not finish within 40 updates");
+}

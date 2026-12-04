@@ -2061,7 +2061,9 @@ impl World {
                 .then(|| self.script_shown_on(i, true))
                 .flatten();
             let tail_over = self.players[i].shot_tail_over(&input);
-            let tail_shown = tail_shown.filter(|_| tail_over);
+            let tail_shown = tail_shown
+                .filter(|_| tail_over)
+                .or_else(|| self.swipe_hand_over(i, &input).flatten());
             let stance_busy = self.players[i].action != Action::None;
             let stance = self.guard_stance(i, &input, &start);
             // A holder who picked up his dribble does not move: his stick
@@ -2303,6 +2305,9 @@ impl World {
                     from: (record, shown.frame),
                 })
             });
+            let stand_was_switch = self.players[i]
+                .stand
+                .is_some_and(|s| s.script == stand::SWITCH);
             let called_stand = !frozen && self.stand_tick_turning(i, true);
             self.counter_tick(i);
             self.scoop_tick(i);
@@ -2311,14 +2316,8 @@ impl World {
             // The swipe's test (`FUN_0015da28` after its presses, while bit
             // 6 is set): in his side's update, before his channel steps and
             // he moves, on the clock, place and speed the last update left;
-            // then the channel's step.
-            // A swipe's play-out past its `9c`'s update: `91 0` has given
-            // the locomotion back, so a pushed stick runs it in this
-            // channel step from the swipe's clip (the third attract match's
-            // swiper at update 917, from frame 23.5, at a run's speed).
-            let swipe_handed = self.swipe_hand_over(i, &walk);
-            let called_swipe = swipe_handed.is_some();
-            let swipe_shown = swipe_handed.flatten();
+            // then the channel's step (its play-out hands locomotion back above
+            // before `select_gait_edge` and `touch_ball_posed`).
             self.swipe_due(i);
             self.swipe_tick(i);
             let rebound = match self.players[i].action {
@@ -2353,9 +2352,8 @@ impl World {
             // locomotion in the channel step (below): the actor's own
             // locomotion has already passed him by in the reaction (the
             // third attract match's knocked blocker running out at 482).
-            // So does a trick's (its `83 01`), and a swipe's play-out
-            // handing the channel over.
-            let stepped = if called_reaction || trick_shown.is_some() || called_swipe {
+            // So does a trick's (its `83 01`).
+            let stepped = if called_reaction || trick_shown.is_some() {
                 None
             } else {
                 self.players[i].step(&moved, held, stance)
@@ -2475,8 +2473,6 @@ impl World {
                 self.script_shown(i)
             } else if called_passout {
                 toss_shown
-            } else if called_swipe {
-                swipe_shown
             } else if called_stand {
                 stand_shown
             } else if called_trick {
@@ -2508,7 +2504,6 @@ impl World {
                 || called_block
                 || called_trick
                 || called_passout
-                || called_swipe
                 || called_stand)
                 && matches!(self.players[i].action, Action::None)
             {
@@ -2554,18 +2549,12 @@ impl World {
                 // `FUN_00168ea8` after the channel's step: toward the wanted
                 // facing the locomotion just set.
                 self.players[i].turn_to_wanted(held);
-                // The swipe's hand-over skipped his own step: the turn
-                // keeps this update's facing (+0x2e8) itself.
-                if called_swipe {
-                    let p = &mut self.players[i];
-                    p.guard.history.rotate_right(1);
-                    p.guard.history[0] = timing::facing_word(p.heading);
-                }
                 let p = &mut self.players[i];
-                // `FUN_00156f48`'s position += velocity, VU0's `vadd`: a
-                // stand's update has already moved him (the hand switch
-                // runs over his walk).
-                if !called_stand {
+                // `FUN_00156f48`'s position += velocity, VU0's `vadd`: a hand
+                // switch (`stand::SWITCH`) runs over his walk and has already
+                // moved him in `step`; any other stand ending on callback 1
+                // stood still in `step` and moves on the new velocity here.
+                if !(called_stand && stand_was_switch) {
                     let v = p.velocity_step();
                     p.position[0] = math::vu_add(p.position[0], v[0]);
                     p.position[1] = math::vu_add(p.position[1], v[1]);
