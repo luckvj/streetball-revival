@@ -386,7 +386,11 @@ impl World {
     /// `FUN_0016ec80`: `i`'s channel on the post-up's clips (records
     /// 704..707, 712, 713).
     pub(crate) fn on_post_up_clip(&self, i: usize) -> bool {
-        matches!(self.channel_row(i), 704..=707 | 712 | 713)
+        let row = self
+            .channel(i)
+            .and_then(|c| c.shown.record)
+            .unwrap_or_else(|| self.channel_row(i));
+        matches!(row, 704..=707 | 712 | 713)
     }
 
     /// `FUN_0016e8c0`: the man defender `i` guards (`FUN_0017f498(ai, 0)`,

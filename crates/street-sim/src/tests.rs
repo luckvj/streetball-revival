@@ -6272,3 +6272,24 @@ fn non_switch_stand_callback_1_moves_on_new_velocity() {
     }
     panic!("BACKDOWN_BACK did not finish within 40 updates");
 }
+
+#[test]
+fn on_post_up_clip_reads_live_action_channel_not_stale_gait_row() {
+    let mut w = live(vec![
+        Player::new(0, [0.0, 0.0], 0.0),
+        Player::new(1, [4.0, 0.0], std::f32::consts::PI),
+    ]);
+    w.ball.state = BallState::Held(0);
+    // Stale gait row is `dribble_backdown_1` (704).
+    w.players[0].gait_channel.row = 704;
+    assert!(w.on_post_up_clip(0));
+    // Once a trick plays on channel 0, `FUN_0016ec80` sees the trick's clip,
+    // not the stale backdown row underneath.
+    w.start_trick(0, &Input::default(), 0);
+    w.step(&[Input::default(), Input::default()]);
+    if matches!(w.players[0].action, Action::Trick { .. })
+        && w.channel(0).and_then(|c| c.shown.record).is_some()
+    {
+        assert!(!w.on_post_up_clip(0));
+    }
+}

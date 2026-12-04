@@ -5,6 +5,7 @@ its version's part.
 
 ## Unreleased
 
+- `World::on_post_up_clip` (`FUN_0016ec80`, `backdown.rs`) now checks the live channel 0 clip (`channel(i)`) before falling back to `channel_row(i)`, so a trick started out of a post-up dribble does not keep disabling the trickster's limb contact radius (`contact.rs`, cutting the third demo match's update 1967–1968 contact error from `0.35` ft to `0.000008` ft).
 - Fixed two PS2 parity gaps in swipe hand-over ordering and non-switch stand completion (`lib.rs`):
   - `swipe_hand_over` now runs alongside `shot_tail_over` before `select_gait_edge` and `touch_ball_posed`, matching the PS2's draw order (`0x168b84`/`0x168de8` before `0x15e6b4` at third demo update 1540) and eliminating `p1`'s `0.0052` ft/tick walk-row drift at updates 1547–1571.
   - Callback 1 completion for non-switch stands (such as `BACKDOWN_BACK`) now applies `FUN_00156f48`'s velocity step on that update instead of skipping it alongside `stand::SWITCH`, eliminating a `0.35` ft single-tick stall at update 1698.
