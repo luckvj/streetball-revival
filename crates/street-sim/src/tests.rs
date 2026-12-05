@@ -6483,3 +6483,33 @@ fn toward_rim_reads_pre_step_hoop_angle_table() {
     w.players[0].position = [20.0, -10.0];
     assert_eq!(w.toward_rim(0), expected);
 }
+
+#[test]
+fn guarding_post_hold_still_updates_wanted_facing_toward_opponent() {
+    // `FUN_00163d40` (`0x16755c -> 0x167848..0x16785c` before `0x167d10`
+    // `holds_post`): a guarding defender moving his stick while held in post
+    // defence (`718 | 719`) still updates `wanted` (`actor+0xb0`) to
+    // `pair_word(i, nearest_opponent)` before `holds_post` redirects to the
+    // still path.
+    let mut w = live(vec![
+        Player::new(0, [20.0, 0.0], restart::heading_radians(0)),
+        Player::new(1, [24.0, 0.0], restart::heading_radians(256)),
+    ]);
+    w.possession = 0;
+    w.ball.state = BallState::Held(0);
+    w.players[0].posting = true;
+    w.players[0].heading = restart::heading_radians(768);
+    w.players[0].wanted = restart::heading_radians(768);
+    w.players[1].gait_channel.row = 718;
+    // Defender's wanted is 20 units off the opponent (256), inside post_slide's
+    // 43-unit threshold, so only `0x16785c` can update it to 256.
+    w.players[1].heading = restart::heading_radians(236);
+    w.players[1].wanted = restart::heading_radians(236);
+    w.ai.coaches[1].defense.man[0] = 0;
+    let start = [w.players[0].position, w.players[1].position];
+    let expected = w.pair_word(1, 0, &start);
+
+    let move_toward = Input::moving([-1.0, 0.0]); // word 256 (within 384 of 236)
+    w.step(&[Input::default(), move_toward]);
+    assert_eq!(timing::facing_word(w.players[1].wanted), expected);
+}

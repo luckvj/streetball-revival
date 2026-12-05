@@ -5,6 +5,7 @@ its version's part.
 
 ## Unreleased
 
+- `World::step` (`lib.rs`, `FUN_00163d40` at `0x16755c..0x16785c` before `0x167d10`) now updates a guarding defender's `wanted` (`actor+0xb0`) to `pair_word(i, nearest_opponent)` when moving the stick while `holds_post` holds him in post defence (`718 | 719`).
 - `World::toward_rim` (`backdown.rs`, `FUN_0016f260` at `0x16f260..0x16f290`) now reads the pre-step hoop-angle table (`control.tables.places`, `game+0x35c` + 512) instead of the live post-step player position, keeping `post_slide` and backdown angle checks independent of player update order.
 - `World::select_gait_with` (`lib.rs`) now looks up `gait_select::record_start` by `script_rows(index, record.rows, false)[0]` instead of `record.rows[0]`, so records whose gait-table rows are ordered opposite their `0x3e7370` script primary row (`shuffle_forward_1` `[43, 42]` and `shuffle_back_1` `[45, 44]`, plus record 72) preserve the channel's mid-blend `blend_held` pose on transition instead of dropping it (eliminating `p0`'s `1.1395` ft `stand 6` divergence at third demo updates 1801–1812 -> `0.00000` ft).
 - Ported `FUN_00183be8` (`ai::offence::juke_percent`, adding `skill(0, 5, 40, 40)` when `recent_event` holds) to all four remaining AI callers (`PostUp::avoid_mode`, `Drive::juke_or_avoid`, `CarrierMove::update`, `FastBreak::update`), eliminating `p3`'s steering and planted jump-shot offset at third demo updates 2105–2128 (`0.1064`–`0.3840` ft -> `0.00000` ft).

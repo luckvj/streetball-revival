@@ -2271,8 +2271,22 @@ impl World {
             let input = walk;
             // A backdown move holds his walk until it ends (its `91`'s 0x2:
             // the locomotion is not called, `0x15b084`), as does the post
-            // defence's hold.
-            let moved = if self.locomotion_held(i, &input) {
+            // defence's hold. In `FUN_00163d40`, a guarding defender's
+            // `wanted` (`actor+0xb0`) is updated to `pair_word(i,
+            // nearest_opponent)` at `0x167848..0x16785c` *before*
+            // `holds_post` (`0x167d10`) redirects to the still path.
+            let post_held = !self.backdown_holds(i)
+                && input.moves()
+                && self.holds_post(i, backdown::stick_word(&input));
+            if post_held
+                && stance.is_some()
+                && self.players[i].action == Action::None
+                && let Some(o) = self.nearest_opponent(i)
+            {
+                let to = self.pair_word(i, o, &start);
+                self.players[i].wanted = restart::heading_radians(to);
+            }
+            let moved = if self.backdown_holds(i) || post_held {
                 Input {
                     stick: [0, 0],
                     ..input
