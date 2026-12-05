@@ -6460,3 +6460,26 @@ fn post_slide_updates_wanted_facing_beyond_43_units() {
     w.post_slide(0, &start);
     assert_eq!(timing::facing_word(w.players[0].wanted), to);
 }
+
+#[test]
+fn toward_rim_reads_pre_step_hoop_angle_table() {
+    // `FUN_0016f260` (`0x16f260..0x16f290`): reads the pre-step hoop-angle
+    // table (`game+0x35c` filled by `FUN_0013fed0`) plus 512, rather than
+    // the live post-step player position.
+    let mut w = live(vec![
+        Player::new(0, [20.0, 10.0], restart::heading_radians(0)),
+        Player::new(1, [20.0, -10.0], restart::heading_radians(0)),
+    ]);
+    w.possession = 0;
+    let rim = w.rim_spot(target_hoop(0));
+    let expected =
+        (ordinary::native_heading([rim[0], 0.0, rim[1]], [20.0, 0.0, 10.0]) + 512) & 0x3ff;
+    w.control.tables = Some(control::Tables {
+        places: vec![[20.0, 10.0], [20.0, -10.0]],
+        ball: [0.0; 3],
+    });
+    // Move player 0 live after the table was built; `toward_rim` still reads
+    // the pre-step table entry.
+    w.players[0].position = [20.0, -10.0];
+    assert_eq!(w.toward_rim(0), expected);
+}

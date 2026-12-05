@@ -377,10 +377,19 @@ impl World {
         self.start_stand(i, POST_CALL);
     }
 
-    /// `FUN_0016f260`: the way from `i` to the rim the offence attacks.
+    /// `FUN_0016f260`: the way from `i` to the rim the offence attacks, read
+    /// from the pre-step hoop-angle table (`game+0x35c` + 512, filled by
+    /// `FUN_0013fed0`), falling back to live position when no table is active.
     pub(crate) fn toward_rim(&self, i: usize) -> i32 {
         let rim = self.rim_spot(crate::target_hoop(self.possession));
-        crate::jump::rim_word(rim, self.players[i].position)
+        let pos = self
+            .control
+            .tables
+            .as_ref()
+            .and_then(|t| t.places.get(i).copied())
+            .unwrap_or(self.players[i].position);
+        (crate::ordinary::native_heading([rim[0], 0.0, rim[1]], [pos[0], 0.0, pos[1]]) + 512)
+            & 0x3ff
     }
 
     /// `FUN_0016ec80`: `i`'s channel on the post-up's clips (records
