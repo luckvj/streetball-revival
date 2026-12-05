@@ -4623,6 +4623,7 @@ fn a_boxer_takes_the_man_behind_him_instead_of_the_push() {
     let (a, b) = (3, 0);
     w.players[a].position = [30.0, 0.0];
     w.players[a].heading = 0.0;
+    w.players[a].wanted = 0.0;
     w.players[a].boxing = true;
     w.players[b].position = [30.0, -1.2];
     let before = (w.players[a].position, w.players[b].position);
@@ -5804,7 +5805,9 @@ fn a_stronger_posting_holder_bumps_his_still_defender() {
     w.players[0].ratings.power = 0.9;
     w.players[1].ratings.power = 0.2;
     let toward = crate::contact::angle(w.players[1].position, w.players[0].position);
-    w.players[1].heading = crate::restart::heading_radians(toward);
+    let rad = crate::restart::heading_radians(toward);
+    w.players[1].heading = rad;
+    w.players[1].wanted = rad;
     w.contacts.count[0] = 15;
     let (a0, b0) = (w.players[1].position, w.players[0].position);
     assert!(w.backdown_bump(1, 0, [false, true]));
@@ -6315,4 +6318,37 @@ fn post_defence_turn_rate_covers_full_fun_0016ebe8_clip_set() {
     p.gait_channel.row = 65;
     p.turn_to_wanted(false);
     assert_eq!(timing::facing_word(p.heading), 140);
+}
+
+#[test]
+fn quarter_and_octant_read_wanted_facing_actor_0xb0() {
+    // `FUN_0018d9f0` (`0x18dc6c`) and `FUN_0018d1f8` (`0x18d23c`) read
+    // `actor+0xb0` (`wanted`), not `actor+0xa8` (`heading`).
+    let mut w = live(vec![
+        Player::new(0, [0.0, 0.0], restart::heading_radians(225)),
+        Player::new(1, [-2.65, 3.35], 0.0),
+    ]);
+    w.players[0].heading = restart::heading_radians(225);
+    w.players[0].wanted = restart::heading_radians(13);
+    assert_eq!(w.facing_units(0), 13);
+    assert_eq!(w.quarter(0, 1), 0);
+    // Flipping `wanted` to 225 moves `p1` into quarter 1 even with `heading` unchanged.
+    w.players[0].wanted = restart::heading_radians(225);
+    assert_eq!(w.quarter(0, 1), 1);
+}
+
+#[test]
+fn near_ball_blend_selects_alternate_record_when_left_hand_nearer() {
+    // `8e f5` (`FUN_001978b0`) picks `records[1]` when `Run::asked` (left hand
+    // nearer the ball than right hand) is set, and `records[0]` otherwise.
+    let steps = trick::reaction(19).steps; // REACT_PULLUP_FAKE_1_R: [639, 640]
+    let mut right = trick::Run::new(false, 0);
+    right.asked = false;
+    right.step(steps, 0.0);
+    assert_eq!(right.shown().record, Some(639));
+
+    let mut left = trick::Run::new(false, 0);
+    left.asked = true;
+    left.step(steps, 0.0);
+    assert_eq!(left.shown().record, Some(640));
 }

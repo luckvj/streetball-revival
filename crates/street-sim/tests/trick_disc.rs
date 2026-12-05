@@ -887,16 +887,27 @@ impl Disc {
                 let picked = selectors
                     .iter()
                     .position(|&s| matches!(s, 0xf2 | 0xec))
-                    .filter(|_| paths.held);
+                    .filter(|_| paths.held)
+                    .or_else(|| {
+                        (!paths.held)
+                            .then(|| {
+                                selectors
+                                    .iter()
+                                    .position(|&s| s == 0xf5)
+                                    .filter(|&k| alternates[k] != primary)
+                            })
+                            .flatten()
+                    });
                 if let Some(k) = picked {
                     out.push(Step::Pick {
                         n: frames,
                         start: start.max(0) as u8,
                         records: [current(primary), current(alternates[k])],
-                        by: if selectors[k] == 0xf2 {
-                            trick::Select::Handed
-                        } else {
-                            trick::Select::Side
+                        by: match selectors[k] {
+                            0xf2 => trick::Select::Handed,
+                            0xec => trick::Select::Side,
+                            0xf5 => trick::Select::NearBall,
+                            _ => unreachable!(),
                         },
                     });
                 } else {
@@ -940,7 +951,7 @@ impl Disc {
         };
         for s in steps {
             match *s {
-                Step::Blend { start, records, .. } => {
+                Step::Blend { start, records, .. } | Step::Pick { start, records, .. } => {
                     close(clip, &mut total);
                     let f = f32::from(start);
                     clip = Some((records[usize::from(left)], f, f));

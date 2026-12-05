@@ -180,6 +180,7 @@ fn the_swipe_takes_its_script_from_the_balls_height_and_place() {
     // Right behind the holder, facing his back within 5: the post-up steal.
     let mut w = swipe_world(1, -3.0);
     w.players[1].heading = 0.0;
+    w.players[1].wanted = 0.0;
     let s = w.start_swipe(1).unwrap();
     assert_eq!(s.script, crate::swipe::POST_UP);
     assert_eq!(s.record, 399);

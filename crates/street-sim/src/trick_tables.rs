@@ -8,9 +8,10 @@
 // trick's for its right-hand and left-hand clip), which moves the player
 // when the disc's animations are not loaded.
 
+use Select::NearBall;
 use Step::{
-    Bits, Blend, Call, Clear, End, Flight, Hop, Land, PlayOut, Roll, Shove, StayUp, Stop, Wait,
-    Window,
+    Bits, Blend, Call, Clear, End, Flight, Hop, Land, Pick, PlayOut, Roll, Shove, StayUp, Stop,
+    Wait, Window,
 };
 
 /// The 75 trick scripts (`0x3d7238`, 12 bytes a row: the script, a legend,
@@ -1646,7 +1647,7 @@ pub const REACTIONS: [Reaction; 85] = [
         steps: &[
             Stop,
             Bits(0x0),
-            Blend { n: 4, start: 0, records: [642, 642] },
+            Pick { n: 4, start: 0, records: [642, 641], by: NearBall },
             PlayOut { per_frame: f32::from_bits(0x40000000), to: 39, n: 78 },
             Call(7),
             Call(1),
@@ -1660,7 +1661,7 @@ pub const REACTIONS: [Reaction; 85] = [
         steps: &[
             Stop,
             Bits(0x0),
-            Blend { n: 4, start: 12, records: [617, 617] },
+            Pick { n: 4, start: 12, records: [617, 618], by: NearBall },
             Wait { to: 24, n: 20 },
             Call(7),
             Call(1),
@@ -1674,7 +1675,7 @@ pub const REACTIONS: [Reaction; 85] = [
         steps: &[
             Stop,
             Bits(0x0),
-            Blend { n: 4, start: 8, records: [619, 619] },
+            Pick { n: 4, start: 8, records: [619, 620], by: NearBall },
             Wait { to: 23, n: 24 },
             Call(7),
             Call(1),
@@ -1688,7 +1689,7 @@ pub const REACTIONS: [Reaction; 85] = [
         steps: &[
             Stop,
             Bits(0x0),
-            Blend { n: 4, start: 0, records: [626, 626] },
+            Pick { n: 4, start: 0, records: [626, 627], by: NearBall },
             PlayOut { per_frame: f32::from_bits(0x40000000), to: 58, n: 116 },
             Call(7),
             Call(1),
@@ -1716,7 +1717,7 @@ pub const REACTIONS: [Reaction; 85] = [
         steps: &[
             Stop,
             Bits(0x0),
-            Blend { n: 4, start: 0, records: [632, 632] },
+            Pick { n: 4, start: 0, records: [632, 631], by: NearBall },
             PlayOut { per_frame: f32::from_bits(0x40000000), to: 57, n: 114 },
             Call(7),
             Call(1),
@@ -1744,7 +1745,7 @@ pub const REACTIONS: [Reaction; 85] = [
         steps: &[
             Stop,
             Bits(0x0),
-            Blend { n: 4, start: 6, records: [638, 638] },
+            Pick { n: 4, start: 6, records: [638, 637], by: NearBall },
             Wait { to: 18, n: 20 },
             Call(7),
             Call(1),
@@ -1758,7 +1759,7 @@ pub const REACTIONS: [Reaction; 85] = [
         steps: &[
             Stop,
             Bits(0x0),
-            Blend { n: 4, start: 6, records: [639, 639] },
+            Pick { n: 4, start: 6, records: [639, 640], by: NearBall },
             Wait { to: 20, n: 20 },
             Call(7),
             Call(1),

@@ -722,7 +722,8 @@ impl World {
         let p = &self.players[i];
         match script {
             BACKDOWN_IN => {
-                let d = timing::angle_diff(self.facing_units(i), self.toward_rim(i));
+                // `FUN_00177750` reads `actor+0xa8` (current facing), not `+0xb0`.
+                let d = timing::angle_diff(timing::facing_word(p.heading), self.toward_rim(i));
                 if d.abs() > 256 {
                     d < 0
                 } else {

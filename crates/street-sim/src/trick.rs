@@ -209,6 +209,10 @@ pub enum Select {
     /// (the air passes'): callback 41 (`FUN_00175770`, [`Run::asked`]),
     /// the test's branch the alternate.
     Asked,
+    /// `f5` (`FUN_001978b0`): the alternate record when the actor's left
+    /// hand (bone 15) is nearer the ball than his right (bone 19), stored
+    /// in [`Run::asked`] as the reaction starts.
+    NearBall,
 }
 
 /// A blend's target record meaning the record already on the channel
@@ -778,7 +782,7 @@ impl Run {
                     let alternate = match by {
                         Select::Handed => self.handed,
                         Select::Side => self.side,
-                        Select::Asked => self.asked,
+                        Select::Asked | Select::NearBall => self.asked,
                     };
                     let record = records[usize::from(alternate)];
                     if std::mem::take(&mut heading) {
@@ -2446,6 +2450,16 @@ impl World {
                         Step::Blend { start, records, .. } => {
                             Some((k, records[usize::from(r.run.left)], start))
                         }
+                        Step::Pick {
+                            start, records, by, ..
+                        } => {
+                            let alt = match by {
+                                Select::Handed => r.run.handed,
+                                Select::Side => r.run.side,
+                                Select::Asked | Select::NearBall => r.run.asked,
+                            };
+                            Some((k, records[usize::from(alt)], start))
+                        }
                         _ => None,
                     })
             && usize::from(r.run.pc) > k
@@ -2508,13 +2522,23 @@ impl World {
             let f = self.gait_frame(b);
             (f.record, f.time)
         });
+        let left_nearer = self.actor_pose(b).is_some_and(|p| {
+            let ball = self.ball.position;
+            let d = |j: usize| {
+                let q = p.joints[j].position;
+                pose::length([q[0] - ball[0], q[1] - ball[1], q[2] - ball[2]])
+            };
+            d(pose::LEFT_HAND) < d(pose::RIGHT_HAND)
+        });
+        let mut run = Run::new(left, 0);
+        run.asked = left_nearer;
         self.players[b].reaction_held = None;
         self.players[b].action = Action::Stumbling {
             elapsed: 0.0,
             duration: f32::from(length.max(0) as u16) * crate::TICK_SECONDS,
             reaction: Some(Reacting {
                 script,
-                run: Run::new(left, 0),
+                run,
                 from,
                 drift: [0.0; 2],
                 vy: 0.0,

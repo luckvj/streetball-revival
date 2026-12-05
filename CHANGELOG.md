@@ -5,6 +5,9 @@ its version's part.
 
 ## Unreleased
 
+- Fixed two PS2 parity gaps in reaction sector/mirror selection (`contact.rs`, `stand.rs`, `trick.rs`, `trick_tables.rs`), eliminating `p0`'s 58-update reaction/stand/walk divergence at third demo updates 1968–2026 (`0.56`–`2.12` ft -> `0.00000` ft):
+  - `World::facing_units` (`FUN_0018d9f0` and `FUN_0018d1f8`) now reads `wanted` (`actor+0xb0`) instead of `heading` (`actor+0xa8`), while `BACKDOWN_IN` (`FUN_00177750`, `stand.rs`) explicitly reads `heading` (`actor+0xa8`).
+  - Added `trick::Select::NearBall` (`8e f5`, `FUN_001978b0`) for the seven two-record reaction scripts (`REACTIONS[11, 12, 13, 14, 16, 18, 19]`), picking the alternate record when the actor's left hand (bone 15) is nearer the ball than his right hand (bone 19).
 - Aligned post-defense clip checks in `contact.rs` (`FUN_001337e0`, `0x133878`) and `player.rs` (`FUN_00168ea8`, `0x168f9c`) with the full `FUN_0016ebe8` clip set (`0x18e`, `0x18f`, `0x2cc..=0x2cf`) instead of only `718`/`719`.
 - `World::on_post_up_clip` (`FUN_0016ec80`, `backdown.rs`) now checks the live channel 0 clip (`channel(i)`) before falling back to `channel_row(i)`, so a trick started out of a post-up dribble does not keep disabling the trickster's limb contact radius (`contact.rs`, cutting the third demo match's update 1967–1968 contact error from `0.35` ft to `0.000008` ft).
 - Fixed two PS2 parity gaps in swipe hand-over ordering and non-switch stand completion (`lib.rs`):

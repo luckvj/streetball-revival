@@ -911,9 +911,10 @@ impl World {
 }
 
 impl World {
-    /// A player's facing as a 10-bit stick angle (actor+0xb0).
+    /// A player's wanted facing as a 10-bit stick angle (`actor+0xb0`, read by
+    /// `FUN_0018d9f0` and `FUN_0018d1f8`).
     pub(crate) fn facing_units(&self, i: usize) -> i32 {
-        ((self.players[i].heading + std::f32::consts::PI) * 162.974_66 + 0.5) as i32 & 0x3ff
+        crate::timing::facing_word(self.players[i].wanted)
     }
 
     /// `FUN_0018d9f0(a, b)`: the eighth of a turn about `a`'s facing that
