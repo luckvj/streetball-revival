@@ -6433,3 +6433,30 @@ fn contact_push_shifts_planted_stand_and_flight_point() {
     assert!((w.players[0].flight.point[0] - (0.25 + dx)).abs() < 1e-5);
     assert!((w.players[0].flight.point[2] - (0.5 + dz)).abs() < 1e-5);
 }
+
+#[test]
+fn post_slide_updates_wanted_facing_beyond_43_units() {
+    // `FUN_0015da28` (`0x15dca8..0x15dcf4`): on post-defence rows `718 | 719`,
+    // `wanted` (`actor+0xb0`) turns toward the nearest opponent (`FUN_0016f508`)
+    // whenever `|angle_diff(heading, to)| > 43` (`0x422caa8b` truncated).
+    let mut w = live(vec![
+        Player::new(0, [0.0, 0.0], restart::heading_radians(0)),
+        Player::new(1, [0.0, -4.0], restart::heading_radians(512)),
+    ]);
+    w.ball.state = BallState::Held(1);
+    w.players[0].gait_channel.row = 718;
+    let start = [w.players[0].position, w.players[1].position];
+    let to = w.pair_word(0, 1, &start); // 0 (toward -z)
+
+    // Within 43 units (43 <= 43): wanted stays unchanged.
+    w.players[0].heading = restart::heading_radians((to + 43) & 0x3ff);
+    w.players[0].wanted = restart::heading_radians((to + 43) & 0x3ff);
+    w.post_slide(0, &start);
+    assert_eq!(timing::facing_word(w.players[0].wanted), (to + 43) & 0x3ff);
+
+    // Beyond 43 units (44 > 43): wanted updates to `pair_word(0, 1)`.
+    w.players[0].heading = restart::heading_radians((to + 44) & 0x3ff);
+    w.players[0].wanted = restart::heading_radians((to + 44) & 0x3ff);
+    w.post_slide(0, &start);
+    assert_eq!(timing::facing_word(w.players[0].wanted), to);
+}

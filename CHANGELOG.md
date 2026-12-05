@@ -5,6 +5,9 @@ its version's part.
 
 ## Unreleased
 
+- Ported post-defense wanted-facing updates (`backdown.rs`, `stand.rs`), cutting `p1`'s third demo updates 1660–1696 errors (`0.4025` -> `0.0005` ft at 1660, `0.0136` -> `0.00001`–`0.0026` ft across 1665–1686, and `1.003` -> `0.1656` ft across 1687–1696):
+  - `World::post_slide` (`FUN_0015da28`, `0x15dca8..0x15dcf4`) now updates `wanted` (`actor+0xb0`) to `pair_word(i, nearest_opponent)` whenever `|angle_diff(heading, to)| > 43` (`0x422caa8b` truncated) on post-defense rows `718 | 719`, even when the slide branch itself is skipped.
+  - Entering `POST_STANCE` (`0x168414..0x16842c`, `stand.rs`) now sets `wanted` via `pair_word(i, nearest_opponent)` and preserves it over `POST_STANCE`'s `TowardBall` callback (which ran before `0x16842c` on PS2).
 - Player-to-player contact push (`contact.rs`, `FUN_001343e8` at `0x135f5c..0x135f94`) now calls `contain(i)` (`FUN_0016f900`) and shifts `stand.plant` and `flight.point` (`actor+0xf0`/`+0xf8`) by `after - before`, so a pushed player in a planted stand is not snapped back to his old planted foot (cutting `p0`'s third demo updates 1512–1516 error from `1.64` ft to `0.00001` ft).
 - `World::step` (`lib.rs`) now calls `stand_replant` after callback-1 `turn_to_wanted` when a newly-started stand planted a foot on that update (matching `FUN_00156f48`, `0x157800..0x157954`, and the normal path at line 2398), eliminating `p0`'s `0.334` ft first-tick stand jump at third demo update 1994 (`0.00000` ft across updates 1969–2026).
 - Fixed two PS2 parity gaps in reaction sector/mirror selection (`contact.rs`, `stand.rs`, `trick.rs`, `trick_tables.rs`), eliminating `p0`'s 58-update reaction/stand/walk divergence at third demo updates 1968–2026 (`0.56`–`2.12` ft -> `0.00000` ft):

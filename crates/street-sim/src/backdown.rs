@@ -437,29 +437,39 @@ impl World {
         if !matches!(self.channel_row(i), 718 | 719) {
             return;
         }
-        let Some(h) = self.handler() else {
-            return;
-        };
-        if self.nearest_opponent(i) != Some(h) || !(self.posting(h) || self.on_post_up_clip(h)) {
-            return;
+        if let Some(h) = self.handler()
+            && self.nearest_opponent(i) == Some(h)
+            && (self.posting(h) || self.on_post_up_clip(h))
+        {
+            let (hp, me) = (self.players[h].position, self.players[i].position);
+            let rim = self.toward_rim(h);
+            let at = self.pair_word(h, i, start);
+            let d = timing::angle_diff(rim, at);
+            let step = f32::from_bits(0x416b_8e0f) as i32;
+            let word = if d > step {
+                (at + step) & 0x3ff
+            } else if d < -step {
+                (at - step) & 0x3ff
+            } else {
+                rim
+            };
+            let r = crate::distance(hp, me);
+            self.players[i].position = [
+                hp[0] - r * crate::input::native_sin_1024(word),
+                hp[1] - r * crate::input::native_cos_1024(word),
+            ];
         }
-        let (hp, me) = (self.players[h].position, self.players[i].position);
-        let rim = self.toward_rim(h);
-        let at = self.pair_word(h, i, start);
-        let d = timing::angle_diff(rim, at);
-        let step = f32::from_bits(0x416b_8e0f) as i32;
-        let word = if d > step {
-            (at + step) & 0x3ff
-        } else if d < -step {
-            (at - step) & 0x3ff
-        } else {
-            rim
-        };
-        let r = crate::distance(hp, me);
-        self.players[i].position = [
-            hp[0] - r * crate::input::native_sin_1024(word),
-            hp[1] - r * crate::input::native_cos_1024(word),
-        ];
+        // `0x15dca8..0x15dcf4`: on the post defence's rows, turn `wanted`
+        // (`actor+0xb0`) toward his nearest opponent (`FUN_0016f508`) whenever
+        // his current heading (`actor+0xa8`) is more than 43 units (`0x422caa8b`
+        // truncated) off it.
+        if let Some(o) = self.nearest_opponent(i) {
+            let to = self.pair_word(i, o, start);
+            let cur = timing::facing_word(self.players[i].heading);
+            if timing::angle_diff(cur, to).abs() > f32::from_bits(0x422c_aa8b) as i32 {
+                self.players[i].wanted = crate::restart::heading_radians(to);
+            }
+        }
     }
 
     /// `FUN_0019c2f8` with a backdown script, played on his channel as a

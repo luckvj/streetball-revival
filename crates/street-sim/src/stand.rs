@@ -431,7 +431,7 @@ impl World {
                 self.start_stand(i, POST_STANCE);
                 pick = 2;
                 if let Some(o) = self.nearest_opponent(i) {
-                    let to = crate::contact::angle(me, self.players[o].position);
+                    let to = self.pair_word(i, o, start);
                     self.players[i].wanted = crate::restart::heading_radians(to);
                 }
             }
@@ -1006,7 +1006,9 @@ impl World {
         if live {
             self.stand_heading_match(i, &mut s, ran.matched, before, prev.as_ref());
         }
-        if let Some(args) = ran.toward_ball {
+        if let Some(args) = ran.toward_ball
+            && s.script != POST_STANCE
+        {
             let (p, b) = (&self.players[i], self.ball.position);
             let word = timing::angle_units(crate::math::atan2(
                 p.position[0] - b[0],
