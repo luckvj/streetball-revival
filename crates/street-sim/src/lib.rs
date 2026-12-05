@@ -3347,13 +3347,12 @@ impl World {
             && (channel.record != Some(index as u16) || script.is_some())
             && !(playing.is_some_and(|r| record.rows.contains(&r)) && p.stand.is_none())
             && p.action == Action::None
-            && let Some(how) =
-                gait_select::record_start(
-                    record.rows[0],
-                    playing,
-                    still.map(|s| s.0),
-                    channel.hand == 1,
-                )
+            && let Some(how) = gait_select::record_start(
+                gait_select::script_rows(index, record.rows, false)[0],
+                playing,
+                still.map(|s| s.0),
+                channel.hand == 1,
+            )
             && let Some(poses) = self.poses.arc()
         {
             let row =

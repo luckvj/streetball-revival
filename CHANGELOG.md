@@ -5,6 +5,7 @@ its version's part.
 
 ## Unreleased
 
+- `World::select_gait_with` (`lib.rs`) now looks up `gait_select::record_start` by `script_rows(index, record.rows, false)[0]` instead of `record.rows[0]`, so records whose gait-table rows are ordered opposite their `0x3e7370` script primary row (`shuffle_forward_1` `[43, 42]` and `shuffle_back_1` `[45, 44]`, plus record 72) preserve the channel's mid-blend `blend_held` pose on transition instead of dropping it (eliminating `p0`'s `1.1395` ft `stand 6` divergence at third demo updates 1801–1812 -> `0.00000` ft).
 - Ported `FUN_00183be8` (`ai::offence::juke_percent`, adding `skill(0, 5, 40, 40)` when `recent_event` holds) to all four remaining AI callers (`PostUp::avoid_mode`, `Drive::juke_or_avoid`, `CarrierMove::update`, `FastBreak::update`), eliminating `p3`'s steering and planted jump-shot offset at third demo updates 2105–2128 (`0.1064`–`0.3840` ft -> `0.00000` ft).
 - Ported post-defense wanted-facing updates (`backdown.rs`, `stand.rs`), cutting `p1`'s third demo updates 1660–1696 errors (`0.4025` -> `0.0005` ft at 1660, `0.0136` -> `0.00001`–`0.0026` ft across 1665–1686, and `1.003` -> `0.1656` ft across 1687–1696):
   - `World::post_slide` (`FUN_0015da28`, `0x15dca8..0x15dcf4`) now updates `wanted` (`actor+0xb0`) to `pair_word(i, nearest_opponent)` whenever `|angle_diff(heading, to)| > 43` (`0x422caa8b` truncated) on post-defense rows `718 | 719`, even when the slide branch itself is skipped.

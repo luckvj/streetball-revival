@@ -563,4 +563,23 @@ mod tests {
             Some(RecordStart::Share)
         );
     }
+
+    #[test]
+    fn shuffle_front_and_back_scripts_resolve_through_script_rows() {
+        // Records 2 (`shuffle_forward_1`, `[43, 42]`) and 3 (`shuffle_back_1`,
+        // `[45, 44]`) list their mirrored row first in the gait table while
+        // `RECORD_SCRIPTS` (`0x3e7370`) keys them by their `8e f2` primary row
+        // (`42` and `44`), matching `script_rows(index, rows, false)[0]`.
+        for (index, rows) in [(2, [43, 42]), (3, [45, 44])] {
+            assert_eq!(record_start(rows[0], Some(21), None, false), None);
+            let primary = script_rows(index, rows, false)[0];
+            assert_eq!(
+                record_start(primary, Some(21), None, false),
+                Some(RecordStart::Frame {
+                    frame: 0.0,
+                    heading: false,
+                })
+            );
+        }
+    }
 }
