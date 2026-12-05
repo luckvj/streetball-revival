@@ -2547,8 +2547,14 @@ impl World {
                     let _ = self.stand_tick_turning(i, true);
                 }
                 // `FUN_00168ea8` after the channel's step: toward the wanted
-                // facing the locomotion just set.
+                // facing the locomotion just set. If a stand just planted a
+                // foot above, turning swings him around the planted foot
+                // (`FUN_00156f48`, `0x157800..0x157954`), as at line 2398.
+                let facing_before_turn = self.players[i].heading;
                 self.players[i].turn_to_wanted(held);
+                if !frozen && self.players[i].heading != facing_before_turn {
+                    self.stand_replant(i);
+                }
                 let p = &mut self.players[i];
                 // `FUN_00156f48`'s position += velocity, VU0's `vadd`: a hand
                 // switch (`stand::SWITCH`) runs over his walk and has already

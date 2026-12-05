@@ -6352,3 +6352,53 @@ fn near_ball_blend_selects_alternate_record_when_left_hand_nearer() {
     left.step(steps, 0.0);
     assert_eq!(left.shown().record, Some(640));
 }
+
+#[test]
+fn callback_1_stand_replants_after_turn_to_wanted() {
+    // When a reaction ends on callback 1 and immediately starts a planted stand,
+    // the post-channel `turn_to_wanted` (`lib.rs`) must call `stand_replant` so
+    // the player swings around the planted foot instead of drifting on tick 1.
+    let mut skeleton = [crate::pose::SkeletonBone {
+        parent: None,
+        translation: [0.0; 3],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+    }; crate::pose::BONES];
+    for (k, bone) in skeleton.iter_mut().enumerate().skip(1) {
+        bone.parent = Some(0);
+        if k == 3 {
+            bone.translation = [1.0, 0.0, 0.5];
+        }
+    }
+    let clip = crate::pose::ClipData {
+        bones: Vec::new(),
+        rotations: vec![Vec::new(); 2],
+        root: vec![[0.0; 3]; 2],
+        states: vec![0; 2],
+        raw_pose: false,
+        hinges: Vec::new(),
+    };
+    let poses = crate::pose::Poses::new(&skeleton, vec![clip], vec![Some((0, false)); 70]).unwrap();
+    let mut w = live(vec![
+        Player::new(0, [0.0, 0.0], restart::heading_radians(0)),
+        Player::new(1, [20.0, 0.0], restart::heading_radians(512)),
+    ]);
+    w.ball.state = BallState::Held(1);
+    w.poses = crate::pose::Bank::Disc(std::sync::Arc::new(poses));
+    w.start_stand(0, 0);
+    let planted = [1.5_f32, 0.75_f32];
+    w.players[0].stand.as_mut().unwrap().plant = Some(([3, 3], planted));
+    w.players[0].heading = restart::heading_radians(0);
+    w.players[0].wanted = restart::heading_radians(40);
+    let before_heading = w.players[0].heading;
+    w.players[0].turn_to_wanted(false);
+    assert_ne!(w.players[0].heading, before_heading);
+    w.stand_replant(0);
+    let pose = w.players[0]
+        .stand
+        .unwrap()
+        .pose(w.poses.get().unwrap(), w.players[0].body(), w.place(0))
+        .unwrap();
+    let foot = pose.joints[3].position;
+    assert!((foot[0] - planted[0]).abs() < 1e-4);
+    assert!((foot[2] - planted[1]).abs() < 1e-4);
+}
