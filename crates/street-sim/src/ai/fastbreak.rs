@@ -114,7 +114,7 @@ impl FastBreak {
         if !super::offence::juking(ctx, b, i) {
             if self.juke < 1 {
                 self.juke = 12; // fps × 0.2
-                let p = super::skill::percent(ctx, ctx.team(i), 0, 20, 60, 100);
+                let p = super::offence::juke_percent(ctx, i, 0, 20, 60, 100);
                 if super::offence::should_juke(ctx, i, self.spot) && ((ctx.rand() % 100) as i32) < p
                 {
                     avoid = 0;

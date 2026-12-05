@@ -1079,20 +1079,26 @@ impl CarrierPause {
     }
 }
 
-/// `FUN_001023c8` (through `FUN_00183be8`): the juke odds, `(3, 18, 20,
-/// 100)` or, when eager, `(0, 40, 40, 100)`, and `skill(0, 5, 40, 40)`
-/// more after a recent event ([`recent_event`]).
-fn juke_odds(ctx: &Ctx, i: usize, eager: bool) -> i32 {
+/// `FUN_00183be8`: skill-blended juke percent `(a, b, c, d)`, plus
+/// `skill(0, 5, 40, 40)` when [`recent_event`] holds.
+pub(super) fn juke_percent(ctx: &Ctx, i: usize, a: i32, b: i32, c: i32, d: i32) -> i32 {
     let team = ctx.team(i);
-    let odds = if eager {
-        skill::percent(ctx, team, 0, 40, 40, 100)
-    } else {
-        skill::percent(ctx, team, 3, 18, 20, 100)
-    };
+    let odds = skill::percent(ctx, team, a, b, c, d);
     if recent_event(ctx, i) {
         odds + skill::percent(ctx, team, 0, 5, 40, 40)
     } else {
         odds
+    }
+}
+
+/// `FUN_001023c8` (through `FUN_00183be8`): the juke odds, `(3, 18, 20,
+/// 100)` or, when eager, `(0, 40, 40, 100)`, and `skill(0, 5, 40, 40)`
+/// more after a recent event ([`recent_event`]).
+fn juke_odds(ctx: &Ctx, i: usize, eager: bool) -> i32 {
+    if eager {
+        juke_percent(ctx, i, 0, 40, 40, 100)
+    } else {
+        juke_percent(ctx, i, 3, 18, 20, 100)
     }
 }
 
@@ -1353,7 +1359,7 @@ impl Drive {
             return 1;
         }
         let r = (ctx.rand() % 100) as i32;
-        let p = skill::percent(ctx, ctx.team(i), 0, 40, 60, 100);
+        let p = juke_percent(ctx, i, 0, 40, 60, 100);
         let hard = (100 - p) * 3 / 4;
         let rim = ctx.goal(ctx.team(i));
         if should_juke(ctx, i, rim) && !open && r < p {
@@ -1890,7 +1896,7 @@ impl PostUp {
         if juking(ctx, b, i) {
             return 1;
         }
-        let p = skill::percent(ctx, ctx.team(i), 0, 0x28, 0x3c, 100);
+        let p = juke_percent(ctx, i, 0, 0x28, 0x3c, 100);
         let h1 = ((100 - p) * 3) >> 2;
         let h2 = ((100 - h1) * 3) >> 2;
         let r = (ctx.rand() % 100) as i32;

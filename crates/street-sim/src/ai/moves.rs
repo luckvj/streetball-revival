@@ -4,10 +4,10 @@
 //! (`FUN_00100360`).
 
 use super::court::dist;
-use super::offence::{Pass, build, juking, should_juke};
+use super::offence::{Pass, build, juke_percent, juking, should_juke};
 use super::pad::bits;
 use super::words::words;
-use super::{Act, Brain, Ctx, skill};
+use super::{Act, Brain, Ctx};
 
 words! {
     /// "carrier move" (type 0; `FUN_00101698(ai, zone, long)`, update
@@ -57,7 +57,7 @@ impl CarrierMove {
             self.wait = (r % 30) as i32 + 30;
         } else if self.wait < 1 {
             if should_juke(ctx, i, self.spot) {
-                let p = skill::percent(ctx, ctx.team(i), 0, 20, 40, 80);
+                let p = juke_percent(ctx, i, 0, 20, 40, 80);
                 let r = ctx.rand();
                 if ((r % 100) as i32) < p {
                     juked = true;

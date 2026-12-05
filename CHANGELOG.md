@@ -5,6 +5,7 @@ its version's part.
 
 ## Unreleased
 
+- Ported `FUN_00183be8` (`ai::offence::juke_percent`, adding `skill(0, 5, 40, 40)` when `recent_event` holds) to all four remaining AI callers (`PostUp::avoid_mode`, `Drive::juke_or_avoid`, `CarrierMove::update`, `FastBreak::update`), eliminating `p3`'s steering and planted jump-shot offset at third demo updates 2105–2128 (`0.1064`–`0.3840` ft -> `0.00000` ft).
 - Ported post-defense wanted-facing updates (`backdown.rs`, `stand.rs`), cutting `p1`'s third demo updates 1660–1696 errors (`0.4025` -> `0.0005` ft at 1660, `0.0136` -> `0.00001`–`0.0026` ft across 1665–1686, and `1.003` -> `0.1656` ft across 1687–1696):
   - `World::post_slide` (`FUN_0015da28`, `0x15dca8..0x15dcf4`) now updates `wanted` (`actor+0xb0`) to `pair_word(i, nearest_opponent)` whenever `|angle_diff(heading, to)| > 43` (`0x422caa8b` truncated) on post-defense rows `718 | 719`, even when the slide branch itself is skipped.
   - Entering `POST_STANCE` (`0x168414..0x16842c`, `stand.rs`) now sets `wanted` via `pair_word(i, nearest_opponent)` and preserves it over `POST_STANCE`'s `TowardBall` callback (which ran before `0x16842c` on PS2).

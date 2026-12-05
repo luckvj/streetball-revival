@@ -2398,3 +2398,25 @@ fn the_tables_sort_keeps_actor_order_within_a_unit() {
     super::native_sort(&mut items, |j| d[j]);
     assert_eq!(items, vec![2, 1, 0]);
 }
+
+#[test]
+fn juke_percent_adds_recent_event_bonus_in_attacking_half() {
+    // `FUN_00183be8`: all four AI juke/avoid callers (`CarrierMove`, `Drive`,
+    // `FastBreak`, `PostUp`) add `skill::percent(0, 5, 40, 40)` when
+    // `recent_event` (`FUN_00183af8`) holds for the handler's side.
+    let mut w = front_court(3);
+    w.ball.position = [10.0, 3.0, 0.0];
+    let (base, _) = with_ctx(&w, |ctx| offence::juke_percent(ctx, 0, 0, 40, 60, 100));
+    let (plain, _) = with_ctx(&w, |ctx| skill::percent(ctx, 0, 0, 40, 60, 100));
+    assert_eq!(base, plain, "no recent event yet");
+
+    w.combo.side = 0;
+    let now = w.scoring_now();
+    let slot = w.combo.ring.slots.last_mut().unwrap();
+    slot.class = 3;
+    slot.tick = now - 10;
+    let (boosted, _) = with_ctx(&w, |ctx| offence::juke_percent(ctx, 0, 0, 40, 60, 100));
+    let (bonus, _) = with_ctx(&w, |ctx| skill::percent(ctx, 0, 0, 5, 40, 40));
+    assert_eq!(boosted, plain + bonus);
+    assert!(bonus > 0);
+}
