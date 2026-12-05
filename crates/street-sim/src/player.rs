@@ -1663,12 +1663,20 @@ impl Player {
             crate::timing::facing_word(self.wanted),
         );
         let d = crate::guard::turn(to, now);
-        let row = self.stand.and_then(|s| s.run.shown().record);
+        let row = self.stand.and_then(|s| s.run.shown().record).unwrap_or({
+            if self.gait_channel.record.is_some() {
+                self.gait_channel.record_row()
+            } else {
+                self.gait_channel.row
+            }
+        });
         let rate = if self.stand.is_some_and(|s| s.plant.is_some()) {
             crate::guard::PLANTED_TURN
         } else if self.posting && held {
             crate::guard::POST_TURN
-        } else if matches!(row, Some(718 | 719)) && d.abs() <= f32::from_bits(0x4265_8e0f) as i32 {
+        } else if matches!(row, 0x18e | 0x18f | 0x2cc..=0x2cf)
+            && d.abs() <= f32::from_bits(0x4265_8e0f) as i32
+        {
             crate::guard::STANCE_TURN
         } else {
             crate::guard::TURN

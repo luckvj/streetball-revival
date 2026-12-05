@@ -5,6 +5,7 @@ its version's part.
 
 ## Unreleased
 
+- Aligned post-defense clip checks in `contact.rs` (`FUN_001337e0`, `0x133878`) and `player.rs` (`FUN_00168ea8`, `0x168f9c`) with the full `FUN_0016ebe8` clip set (`0x18e`, `0x18f`, `0x2cc..=0x2cf`) instead of only `718`/`719`.
 - `World::on_post_up_clip` (`FUN_0016ec80`, `backdown.rs`) now checks the live channel 0 clip (`channel(i)`) before falling back to `channel_row(i)`, so a trick started out of a post-up dribble does not keep disabling the trickster's limb contact radius (`contact.rs`, cutting the third demo match's update 1967–1968 contact error from `0.35` ft to `0.000008` ft).
 - Fixed two PS2 parity gaps in swipe hand-over ordering and non-switch stand completion (`lib.rs`):
   - `swipe_hand_over` now runs alongside `shot_tail_over` before `select_gait_edge` and `touch_ball_posed`, matching the PS2's draw order (`0x168b84`/`0x168de8` before `0x15e6b4` at third demo update 1540) and eliminating `p1`'s `0.0052` ft/tick walk-row drift at updates 1547–1571.

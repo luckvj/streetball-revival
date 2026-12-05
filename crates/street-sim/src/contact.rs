@@ -501,10 +501,8 @@ impl World {
         if self.posting(me) || self.on_post_up_clip(me) {
             return radius;
         }
-        if self.posting(other)
-            && !self.on_post_up_clip(other)
-            && matches!(self.channel_row(me), 718 | 719)
-        {
+        let post_defence = matches!(self.channel_row(me), 0x18e | 0x18f | 0x2cc..=0x2cf);
+        if self.posting(other) && !self.on_post_up_clip(other) && post_defence {
             return radius;
         }
         let (pm, po) = (self.players[me].position, self.players[other].position);
@@ -521,7 +519,6 @@ impl World {
             } => s.take(),
             _ => false,
         };
-        let post_defence = matches!(self.channel_row(me), 0x18e | 0x18f | 0x2cc..=0x2cf);
         let root = pose.joints[crate::pose::PELVIS].position;
         let mut nearest = apart;
         for (bone, past, counts) in LIMBS {

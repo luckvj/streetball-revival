@@ -6293,3 +6293,26 @@ fn on_post_up_clip_reads_live_action_channel_not_stale_gait_row() {
         assert!(!w.on_post_up_clip(0));
     }
 }
+
+#[test]
+fn post_defence_turn_rate_covers_full_fun_0016ebe8_clip_set() {
+    // `FUN_00168ea8` (`0x168f9c..0x168fe8`) checks `FUN_0016ebe8`
+    // (`0x18e | 0x18f | 0x2cc..=0x2cf`) for `STANCE_TURN` (11) within 57 units.
+    for row in [0x18e_u16, 0x18f, 0x2cc, 0x2cd, 0x2ce, 0x2cf] {
+        let mut p = Player::new(1, [0.0, 0.0], restart::heading_radians(100));
+        p.wanted = restart::heading_radians(140);
+        p.gait_channel.row = row;
+        p.turn_to_wanted(false);
+        assert_eq!(
+            timing::facing_word(p.heading),
+            100 + guard::STANCE_TURN,
+            "row {row:#x} should turn at STANCE_TURN (11)"
+        );
+    }
+    // Outside the `FUN_0016ebe8` set, normal `TURN` (46) reaches 140 in one update.
+    let mut p = Player::new(1, [0.0, 0.0], restart::heading_radians(100));
+    p.wanted = restart::heading_radians(140);
+    p.gait_channel.row = 65;
+    p.turn_to_wanted(false);
+    assert_eq!(timing::facing_word(p.heading), 140);
+}
