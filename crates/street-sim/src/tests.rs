@@ -6402,3 +6402,34 @@ fn callback_1_stand_replants_after_turn_to_wanted() {
     assert!((foot[0] - planted[0]).abs() < 1e-4);
     assert!((foot[2] - planted[1]).abs() < 1e-4);
 }
+
+#[test]
+fn contact_push_shifts_planted_stand_and_flight_point() {
+    // `FUN_001343e8` (`0x135f5c..0x135f94`): after pushing a player and
+    // containing him on the court, PS2 shifts `actor+0xf0`/`+0xf8` (both
+    // `stand.plant` and `flight.point`) by `after - before`.
+    let mut w = live(vec![
+        Player::new(0, [0.0, 0.0], 0.0),
+        Player::new(1, [1.5, 0.0], std::f32::consts::PI),
+    ]);
+    w.ball.state = BallState::Held(1);
+    w.start_stand(0, 0);
+    w.players[0].stand.as_mut().unwrap().plant = Some(([3, 3], [0.25, 0.5]));
+    w.players[0].flight.point = [0.25, 0.0, 0.5];
+    // `p0` moving toward standing `p1` (+x) takes the push in `-x`.
+    w.players[0].gait = Gait::Run;
+    w.players[0].speed = 10.0;
+    w.players[0].course = std::f32::consts::FRAC_PI_2;
+    w.players[1].speed = 0.0;
+    let before = w.players[0].position;
+    let start = [w.players[0].position, w.players[1].position];
+    w.step_contacts(&start);
+    let dx = w.players[0].position[0] - before[0];
+    let dz = w.players[0].position[1] - before[1];
+    assert!(dx < -0.05, "expected contact push on p0, got dx={dx}");
+    let (_, pt) = w.players[0].stand.unwrap().plant.unwrap();
+    assert!((pt[0] - (0.25 + dx)).abs() < 1e-5);
+    assert!((pt[1] - (0.5 + dz)).abs() < 1e-5);
+    assert!((w.players[0].flight.point[0] - (0.25 + dx)).abs() < 1e-5);
+    assert!((w.players[0].flight.point[2] - (0.5 + dz)).abs() < 1e-5);
+}

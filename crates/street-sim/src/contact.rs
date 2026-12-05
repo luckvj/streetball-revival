@@ -906,6 +906,21 @@ impl World {
                 at[0] = f32::from_bits(0x4217_999a).copysign(at[0]);
             }
             p.position = at;
+            // `0x135f5c..0x135f94`: contain on the court (`FUN_0016f900`), then
+            // shift the planted point (`actor+0xf0`, `+0xf8`) by `after - before`
+            // so a pushed player is not snapped back to his old planted foot.
+            self.contain(i);
+            let p = &mut self.players[i];
+            let dx = math::ee_add(p.position[0], -before[0]);
+            let dz = math::ee_add(p.position[1], -before[1]);
+            if let Some(s) = &mut p.stand
+                && let Some((_, pt)) = &mut s.plant
+            {
+                pt[0] = math::ee_add(pt[0], dx);
+                pt[1] = math::ee_add(pt[1], dz);
+            }
+            p.flight.point[0] = math::ee_add(p.flight.point[0], dx);
+            p.flight.point[2] = math::ee_add(p.flight.point[2], dz);
         }
     }
 }

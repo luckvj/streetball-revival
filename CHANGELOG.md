@@ -5,6 +5,7 @@ its version's part.
 
 ## Unreleased
 
+- Player-to-player contact push (`contact.rs`, `FUN_001343e8` at `0x135f5c..0x135f94`) now calls `contain(i)` (`FUN_0016f900`) and shifts `stand.plant` and `flight.point` (`actor+0xf0`/`+0xf8`) by `after - before`, so a pushed player in a planted stand is not snapped back to his old planted foot (cutting `p0`'s third demo updates 1512–1516 error from `1.64` ft to `0.00001` ft).
 - `World::step` (`lib.rs`) now calls `stand_replant` after callback-1 `turn_to_wanted` when a newly-started stand planted a foot on that update (matching `FUN_00156f48`, `0x157800..0x157954`, and the normal path at line 2398), eliminating `p0`'s `0.334` ft first-tick stand jump at third demo update 1994 (`0.00000` ft across updates 1969–2026).
 - Fixed two PS2 parity gaps in reaction sector/mirror selection (`contact.rs`, `stand.rs`, `trick.rs`, `trick_tables.rs`), eliminating `p0`'s 58-update reaction/stand/walk divergence at third demo updates 1968–2026 (`0.56`–`2.12` ft -> `0.00000` ft):
   - `World::facing_units` (`FUN_0018d9f0` and `FUN_0018d1f8`) now reads `wanted` (`actor+0xb0`) instead of `heading` (`actor+0xa8`), while `BACKDOWN_IN` (`FUN_00177750`, `stand.rs`) explicitly reads `heading` (`actor+0xa8`).
