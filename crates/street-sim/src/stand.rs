@@ -102,9 +102,9 @@ pub const BUMP_REACTION: u8 = 48;
 pub const COLLISION_DEFENDER: u8 = 49;
 pub const COLLISION_CARRIER: u8 = 50;
 /// The screener's stance (`0x44ba7b`, record 64): a computer's actor
-/// holding the pad's 0x400000 off the ball ([`World::pick_stance`]),
-/// started again every update it is held, so it stands at the blend's
-/// start with his walk held (`91` 0x2).
+/// holding the pad's 0x400000 off the ball ([`World::pick_stance`]); once
+/// started, its `91` 0x2 holds his walk and skips `0x15b7d4` (`0x15b084..
+/// 0x15b088`) through both its 5-update blend and its `PlayOut`.
 pub const PICK_STANCE: u8 = 51;
 /// The jumpers' stances at the tip-off (`0x43f0e0`: `0x4579d7`, record
 /// 376, and `0x4579f5`, record 378), `r & 1` ([`World::tip_stands`]).

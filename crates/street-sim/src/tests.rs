@@ -5737,7 +5737,7 @@ fn a_computer_screener_holding_the_stance_stands_on_record_64() {
         buttons: button::PICK_STANCE | button::COMPUTER,
         ..Input::default()
     };
-    for _ in 0..4 {
+    for _ in 0..8 {
         w.pick_stance(1, &held);
         assert_eq!(
             w.players[1].stand.map(|s| s.script),
@@ -5746,6 +5746,11 @@ fn a_computer_screener_holding_the_stance_stands_on_record_64() {
         assert!(w.backdown_holds(1));
         w.stand_tick(1);
     }
+    // `0x15b084..0x15b088` skips `pick_stance_hold` while bit 0x2 holds, so
+    // `PICK_STANCE` finishes its 5-tick blend and advances into `PlayOut`
+    // (`pc == 7`) while `backdown_holds` stays true.
+    assert_eq!(w.players[1].stand.unwrap().run.pc, 7);
+    assert!(w.backdown_holds(1));
     assert_eq!(w.channel_row(1), 64);
     w.players[1].height = 1.0;
     w.players[1].stand = None;

@@ -3946,12 +3946,17 @@ impl World {
     }
 
     /// `FUN_0015a060`'s pick stance hold (`0x15b7d4..0x15b85c`, after
-    /// locomotion, the off-ball presses' last): a computer's actor
+    /// locomotion, the off-ball presses' last): reached only when channel 0's
+    /// bit 0x2 is clear (`0x15b084..0x15b088` jumps past `0x15b7d4` to
+    /// `0x15b864` while [`World::backdown_holds`] holds); a computer's actor
     /// (`FUN_00172220`) on the floor, outside a restart and neither in a
     /// rebound jump, catching nor posting (+0xa4 & 0xb00) starts
-    /// [`stand::PICK_STANCE`] again every update.
+    /// [`stand::PICK_STANCE`].
     pub(crate) fn pick_stance_hold(&mut self, i: usize, input: &Input) {
-        if self.catch_row_playing(i).is_some() || !input.held(button::PICK_STANCE) {
+        if self.catch_row_playing(i).is_some()
+            || !input.held(button::PICK_STANCE)
+            || self.backdown_holds(i)
+        {
             return;
         }
         let p = &self.players[i];

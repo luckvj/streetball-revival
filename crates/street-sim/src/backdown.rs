@@ -223,7 +223,7 @@ impl World {
             (crate::stand::BACKDOWN_MOVES.contains(&s.script)
                 && !(s.script == BACKDOWN_IN && INTO_DRIBBLE.contains(&s.run.pc)))
                 || s.script == POST_CALL
-                || (s.script == crate::stand::PICK_STANCE && s.run.pc < 7)
+                || (s.script == crate::stand::PICK_STANCE && s.run.pc < 8)
                 || self.bumped(i)
         })
     }
