@@ -87,6 +87,25 @@ pub const SYNC_FROM: [u16; 158] = [
 /// frame 0, not 1).
 pub const BACKWARD_ROWS: [u16; 3] = [18, 19, 20];
 
+/// `FUN_00163d40` (`0x166f94..0x166ff0`, `$s3`) for the already-playing
+/// guard at `0x167eac..0x167ebc`: when channel 0 is blending (`blend_counter >
+/// 0`, flag `0x200000`) on a moving gait record, compares `record.rows`
+/// against the blend's *target* clip (`+0x54`, `row`) rather than the
+/// outgoing clip (`+0x50`, `playing`).
+pub fn guard_clip(
+    stand: bool,
+    blend_counter: i32,
+    moving: bool,
+    row: u16,
+    playing: Option<u16>,
+) -> Option<u16> {
+    if !stand && blend_counter > 0 && moving {
+        Some(row)
+    } else {
+        playing
+    }
+}
+
 /// How the record whose primary row is `row` starts from the row the
 /// channel plays (`playing`; `still` the record channel 0 shows when no
 /// blend runs, as callback 15 reads it); None for a row no script names.
@@ -581,5 +600,18 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn guard_clip_reads_blend_target_while_moving_blend_runs() {
+        // Mid-blend from row 3 -> row 1 (`playing = Some(3)`, `row = 1`,
+        // `blend_counter = 6`): `$s3` (`0x166fe4`) is the target clip `1`, so
+        // switching back to row 3 is not suppressed by `record.rows.contains(&3)`.
+        let clip = guard_clip(false, 6, true, 1, Some(3));
+        assert_eq!(clip, Some(1));
+        assert!(!([3, 3].contains(&clip.unwrap())));
+        // Once the blend finishes (`blend_counter == 0`), `$s3` (`0x166ff0`)
+        // falls back to `playing`.
+        assert_eq!(guard_clip(false, 0, true, 1, Some(3)), Some(3));
     }
 }

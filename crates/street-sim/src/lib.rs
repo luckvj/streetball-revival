@@ -3366,12 +3366,19 @@ impl World {
         let mut walk_from = None;
         let p = &self.players[i];
         let channel = &p.gait_channel;
+        let channel_clip = gait_select::guard_clip(
+            p.stand.is_some(),
+            channel.blend_counter,
+            channel.moving,
+            channel.row,
+            playing,
+        );
         if let Some(record) = config.records.get(index)
             // A script's clip on the channel: the record's script runs anew
             // even when it was the gait's before (the third attract match's
             // faker out of his hand switch at 866 blends back into 103).
             && (channel.record != Some(index as u16) || script.is_some())
-            && !(playing.is_some_and(|r| record.rows.contains(&r)) && p.stand.is_none())
+            && !(channel_clip.is_some_and(|r| record.rows.contains(&r)) && p.stand.is_none())
             && p.action == Action::None
             && let Some(how) = gait_select::record_start(
                 gait_select::script_rows(index, record.rows, false)[0],
