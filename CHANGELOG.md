@@ -5,6 +5,32 @@ its version's part.
 
 ## Unreleased
 
+## v0.1.10-beta
+
+Authentic PS2 on-court and off-screen player indicators, plus a major leap in
+PS2 move-for-move simulation accuracy — the third demo match now matches the
+PS2 across updates 0–1446 free-running and reaches update 2300 with sync at
+1280 (99.94% of all player-ticks within 0.0005 ft). Online, everyone in a
+match needs this version (protocol 28).
+
+- **Authentic PS2 on-court player indicators.** Replaced the placeholder floor
+  ring with the disc's four-layer under-foot indicator system (`ind1.o`,
+  `ind4.o`, `onscr2.ssh`, and per-court `COURTFX` colors): 1P–4P's 45°-rotated
+  4-quadrant pad ring (plus 5P/6P online colors), the red / yellow / green
+  shot-range center dot under the human ball handler, and the human team's
+  backing disc and star when Onscreen Help is enabled.
+- **Authentic PS2 off-screen player indicators.** Replaced the floating
+  over-head badge with `OFFIND.SSH`'s 1P–4P numbered badges and 8-direction
+  compass chevrons (NW, N, NE, W, E, SW, S, SE) clamped to the screen edge
+  whenever a human-controlled player moves off-screen or behind the camera.
+- **PS2 move-for-move simulation accuracy.** Closed dozens of subtle gaps in
+  post-up defense, pick stances, trick/freestyle outgoing blends, contact push
+  replanting, reaction facing & left/right hand selection, court-edge
+  deflection, dribble-hand switching, AI juke/turbo combo inputs, inbound pass
+  sweeps, and instant-replay camera timing.
+
+<details><summary>Every change in detail</summary>
+
 - Replaced the placeholder floor annulus and floating head badges with 1:1 PS2 on-court and off-screen player indicators (`art.rs`, `view.rs`, `hud.rs`, `game.rs`, `shooting.rs`):
   - **On-court 3D indicators (`0x313840`, `0x313d58`, `0x314390`, `0x3149a8`)**: loaded `ind1.o`, `ind4.o`, and `onscr2.ssh` (entries 0, 2, 3) from `/XF/XF000003`. Renders the 45°-rotated 4-quadrant pad ring (`ind4.o`, scale `0.2`) for 1P..4P (plus 5P/6P online), the red/yellow/green under-foot shot-range center dot (`ind1.o`, scale `0.05`, `World::shot_indicator_tier` via `FUN_00171690` against `0x49a278` thresholds `[48, 61]` / `[20, 30]`) for the human ball handler, and the human team's backing disc (`INDICATOR_CIRCLE`) and star (`INDICATOR_STAR` scaled by `3/5`) (`ind1.o`, scale `0.145`) from `/COURTFX/<COURT>.BIN` when Onscreen Help is enabled; all hidden in demo mode, intros, replays, and staged sequences.
   - **Off-screen 2D indicators (`0x22eb40..0x22ff90`, `0x2b64b0..0x2b6800`)**: draws 1P..4P's `OFFIND.SSH` numbered badges and 8-direction compass chevrons (NW, N, NE, W, E, SW, S, SE) clamped to `[107, 558] × [107, 403]` whenever a human-controlled player projects outside `[0, 670] × [0, 470]` or behind the camera (respecting `NoHud`, pause, demo, and replays).
@@ -60,6 +86,8 @@ its version's part.
 - A dribbling ball in flight between bounces now cancels the holder's current root height when not blending and uses the pre-turn facing for `actor+0xe0` as the PS2 does (`FUN_0014e060`), keeping the ball on the PS2's path through turns (third demo match parity now reaches update 1396).
 - In attract mode, when the camera is on a courtside angle and a player gains the ball, the camera's cut to a new courtside angle now runs inside the update on the PS2's coin (`FUN_00302f00`, slot 24) rather than after it (third demo match parity now reaches update 1386).
 - A player passing out of a rebound or block jump blends his pass animation and vertical root resync from the jump's clip instead of the walk underneath, so his mid-air height and landing match the PS2's (third demo match parity now reaches update 1345).
+
+</details>
 
 ## v0.1.9-beta
 

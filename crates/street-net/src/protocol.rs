@@ -44,8 +44,9 @@ pub const MAGIC: u8 = 0x53;
 /// side, each seat's pick, the creator's final setup and its generation;
 /// 24: the match's opening intros in its setup and its state; 25: the
 /// setup's roster in its world's actor order; 26: the simulation since
-/// v0.1.7-beta, snapshot 128).
-pub const VERSION: u8 = 27;
+/// v0.1.7-beta, snapshot 128; 27: v0.1.9-beta; 28: v0.1.10-beta, snapshot
+/// 141).
+pub const VERSION: u8 = 28;
 /// The largest datagram sent; longer messages are split into parts. This
 /// leaves room under a 1280-byte IPv6 MTU for a relay's sealing.
 pub const MAX_DATAGRAM: usize = 1200;
