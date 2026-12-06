@@ -1605,11 +1605,9 @@ impl World {
                 self.players[i].fumble_timer = FUMBLE_WAIT;
             }
         }
-        let from = self.poses.get().map(|_| {
-            let f = self.gait_frame(i);
-            (f.record, f.time)
-        });
+        let (from, held) = self.trick_outgoing(i);
         let p = &mut self.players[i];
+        p.trick_held = held;
         let left = p.gait_channel.hand == 2;
         // The script takes channel 0 from a stand his locomotion began
         // this update (the press comes after it).
@@ -1703,10 +1701,8 @@ impl World {
         let (pp, qp) = (p.position, q.position);
         let word = crate::contact::angle(pp, qp);
         self.players[d].heading = crate::restart::heading_radians(crate::contact::angle(qp, pp));
-        let from = self.poses.get().map(|_| {
-            let f = self.gait_frame(i);
-            (f.record, f.time)
-        });
+        let (from, held) = self.trick_outgoing(i);
+        self.players[i].trick_held = held;
         let left = self.players[i].gait_channel.hand == 2;
         self.players[i].gait_channel.trick_side = u8::from(left);
         let id = TrickIdentity {
@@ -1766,10 +1762,8 @@ impl World {
         let p = &self.players[i];
         let word = timing::facing_word(p.heading);
         let left = p.gait_channel.hand == 2;
-        let from = self.poses.get().map(|_| {
-            let f = self.gait_frame(i);
-            (f.record, f.time)
-        });
+        let (from, held) = self.trick_outgoing(i);
+        self.players[i].trick_held = held;
         self.players[i].gait_channel.trick_side = u8::from(left);
         self.players[i].action = Action::Trick {
             id: crate::TrickIdentity {
@@ -1953,10 +1947,11 @@ impl World {
         let frame = after.frame;
         if ran.face
             && let Some(poses) = self.poses.get()
-            && let Some(pose) = pose_turned(
+            && let Some(pose) = pose_from(
                 poses,
                 after,
                 play.from,
+                self.players[i].trick_held.as_ref(),
                 i32::from(play.turn),
                 self.players[i].body(),
                 self.place(i),
@@ -1969,10 +1964,11 @@ impl World {
         if play.run.done
             && let Some(poses) = self.poses.get()
             && let Some(record) = after.record
-            && let Some(pose) = pose_turned(
+            && let Some(pose) = pose_from(
                 poses,
                 after,
                 play.from,
+                self.players[i].trick_held.as_ref(),
                 i32::from(play.turn),
                 self.players[i].body(),
                 self.place(i),
@@ -2005,6 +2001,7 @@ impl World {
                 self.players[i].gait_channel.row = rec;
                 self.players[i].gait_channel.blend_counter = 0;
             }
+            self.players[i].trick_held = None;
             Action::None
         } else {
             Action::Trick { id, play }
@@ -2879,10 +2876,54 @@ impl World {
         called
     }
 
+    /// What channel 0 showed at the trick press, before the press update's
+    /// locomotion queued a new gait blend (`blend_counter == 7`).
+    pub(crate) fn trick_outgoing(
+        &self,
+        i: usize,
+    ) -> (Option<(u16, f32)>, Option<crate::pose::Held>) {
+        let p = &self.players[i];
+        let g = &p.gait_channel;
+        if p.stand.is_none() && g.blend_counter == 7 {
+            return (g.blend_from, g.blend_held);
+        }
+        let Some(poses) = self.poses.get() else {
+            return (None, None);
+        };
+        if let Some(s) = p.stand {
+            let shown = s.run.shown();
+            let from = shown.record.map(|r| (r, shown.frame)).or(s.from);
+            return (from, s.local(poses));
+        }
+        if g.blend_counter > 0 {
+            return (Some((g.row, g.phase)), self.gait_local(i));
+        }
+        let f = self.gait_frame(i);
+        (Some((f.record, f.time)), poses.held(f, 0))
+    }
+
     /// `i`'s trick or reaction pose, if he is in one.
     pub(crate) fn scripted_pose(&self, i: usize) -> Option<Pose> {
         let poses = self.poses.get()?;
         let (shown, from, turn) = match self.players[i].action {
+            Action::Trick { play, .. }
+                if play.run.tick < 0
+                    && let Some(h) = self.players[i].trick_held.as_ref() =>
+            {
+                let h = h.turned(i32::from(play.turn));
+                return Some(poses.place_held(&h, self.players[i].body(), self.place(i)));
+            }
+            Action::Trick { play, .. } if self.players[i].trick_held.is_some() => {
+                return pose_from(
+                    poses,
+                    play.run.shown(),
+                    play.from,
+                    self.players[i].trick_held.as_ref(),
+                    i32::from(play.turn),
+                    self.players[i].body(),
+                    self.place(i),
+                );
+            }
             Action::Trick { play, .. } => (play.run.shown(), play.from, i32::from(play.turn)),
             // Until its man's channel steps it, a reaction the contacts
             // started shows the pose its blend holds (the blend's counter

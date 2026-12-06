@@ -695,7 +695,13 @@ impl World {
             upper_from: None,
         };
         match &p.action {
-            Action::Trick { play, .. } => return Some(of(&play.run, play.from)),
+            Action::Trick { play, .. } => {
+                return Some(Channel {
+                    turn: i32::from(play.turn),
+                    held: p.trick_held,
+                    ..of(&play.run, play.from)
+                });
+            }
             Action::Scoop { play } => return Some(of(&play.run, play.from)),
             Action::Stumbling {
                 reaction: Some(r), ..

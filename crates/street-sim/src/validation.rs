@@ -553,6 +553,7 @@ impl World {
                 step,
                 moved: _,
                 reaction_held: _,
+                trick_held: _,
                 course,
                 wanted,
                 guard: _,

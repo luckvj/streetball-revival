@@ -513,6 +513,9 @@ pub struct Player {
     /// The pose a reaction the contacts started blends from (what his
     /// channel showed then, [`crate::World::react`]); None for any other.
     pub reaction_held: Option<crate::pose::Held>,
+    /// The pose a trick blends from (what channel 0 showed at the press,
+    /// before the press update's locomotion queued a new gait blend).
+    pub trick_held: Option<crate::pose::Held>,
     /// The way he moves, radians as the heading: the original's velocity
     /// (actor+0x40) points along the stick, not the facing
     /// ([`crate::guard`]).
@@ -687,6 +690,7 @@ impl Player {
             step: 0.0,
             moved: None,
             reaction_held: None,
+            trick_held: None,
             course: heading,
             wanted: heading,
             guard: crate::guard::Guard::default(),

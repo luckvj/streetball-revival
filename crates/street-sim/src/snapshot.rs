@@ -1220,6 +1220,7 @@ fn player(w: &mut Writer, p: &Player) {
         // Cleared at the end of every update ([`Player::moved`]).
         moved: _,
         reaction_held,
+        trick_held,
         course,
         wanted,
         guard,
@@ -1428,6 +1429,7 @@ fn player(w: &mut Writer, p: &Player) {
         w.f(*v);
     }
     held_out(w, reaction_held.as_ref());
+    held_out(w, trick_held.as_ref());
 }
 
 /// A look's aim ([`crate::look::Aim`]).
@@ -1881,6 +1883,7 @@ fn player_in(r: &mut Reader) -> Result<Player, String> {
         step: r.f()?,
         moved: None,
         reaction_held: None,
+        trick_held: None,
         gait: match r.u8()? {
             0 => Gait::Stand,
             1 => Gait::Walk,
@@ -2021,6 +2024,7 @@ fn player_in(r: &mut Reader) -> Result<Player, String> {
     })
     .and_then(|mut p| {
         p.reaction_held = held_in(r)?;
+        p.trick_held = held_in(r)?;
         Ok(p)
     })
 }

@@ -6550,3 +6550,27 @@ fn post_stance_toward_ball_callback_updates_wanted_facing() {
     );
     assert_eq!(timing::facing_word(w.players[1].wanted), expected);
 }
+
+#[test]
+fn trick_outgoing_preserves_pre_press_gait_blend_pose() {
+    // When `select_gait_with` queues a new gait blend (`blend_counter == 7`) on
+    // the same tick a trick starts, channel 0 has not stepped the new row yet;
+    // `trick_outgoing` must capture `blend_from` / `blend_held` (the pose
+    // channel 0 showed before the press) rather than the newly queued row.
+    let mut w = live(vec![
+        Player::new(0, [0.0, 0.0], restart::heading_radians(0)),
+        Player::new(1, [0.0, -10.0], restart::heading_radians(512)),
+    ]);
+    let held = pose::Held {
+        rotations: [[0.0, 0.0, 0.0, 1.0]; pose::BONES],
+        root: [0.1, 3.2, -0.4],
+    };
+    w.players[0].gait_channel.row = 704;
+    w.players[0].gait_channel.phase = 0.0;
+    w.players[0].gait_channel.blend_counter = 7;
+    w.players[0].gait_channel.blend_from = Some((65, 4.5));
+    w.players[0].gait_channel.blend_held = Some(held);
+
+    // `blend_counter == 7` returns `blend_from` and `blend_held` directly.
+    assert_eq!(w.trick_outgoing(0), (Some((65, 4.5)), Some(held)));
+}
