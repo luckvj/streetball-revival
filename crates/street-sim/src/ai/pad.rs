@@ -172,6 +172,12 @@ pub(super) fn to_input(ctx: &Ctx, i: usize, pad: &Pad) -> Input {
     if b & bits::PICK_STANCE != 0 {
         out.buttons |= button::PICK_STANCE;
     }
+    // On the original, `FUN_00182280` sets `bits::TURBO` (0x2000) and the
+    // combo shoulder bits (`0x4000..0x20000`) independently, and locomotion
+    // (`0x167c0c`) / turbo drain check only `0x2000`.
+    if b & bits::TURBO == 0 && out.buttons & button::TURBOS != 0 {
+        out.buttons |= button::NO_TURBO;
+    }
     out
 }
 

@@ -2420,3 +2420,34 @@ fn juke_percent_adds_recent_event_bonus_in_attacking_half() {
     assert_eq!(boosted, plain + bonus);
     assert!(bonus > 0);
 }
+
+#[test]
+fn ai_combo_without_turbo_bit_sets_no_turbo_flag() {
+    // `FUN_00182280` (`0x1823f4..0x182438`): AI sets `bits::TURBO` (0x2000)
+    // and the trick/dunk combo shoulder bits (`0x4000..0x20000`)
+    // independently, while locomotion (`0x167c0c`) and turbo drain check only
+    // `actor+0x78 & 0x2000`.
+    let w = front_court(3);
+    let combo_only = Pad {
+        buttons: pad::bits::JUKE | pad::bits::L1 | pad::bits::R1,
+        strength: 38,
+        angle: 61,
+        target: -1,
+    };
+    let (input, _) = with_ctx(&w, |ctx| pad::to_input(ctx, 0, &combo_only));
+    assert_eq!(input.turbos(), 2);
+    assert!(!input.turbo(), "combo-only pad must not enable turbo speed");
+    assert_ne!(input.buttons & crate::button::NO_TURBO, 0);
+
+    let with_turbo = Pad {
+        buttons: combo_only.buttons | pad::bits::TURBO,
+        ..combo_only
+    };
+    let (input_turbo, _) = with_ctx(&w, |ctx| pad::to_input(ctx, 0, &with_turbo));
+    assert_eq!(input_turbo.turbos(), 2);
+    assert!(
+        input_turbo.turbo(),
+        "pad with bits::TURBO must enable turbo"
+    );
+    assert_eq!(input_turbo.buttons & crate::button::NO_TURBO, 0);
+}

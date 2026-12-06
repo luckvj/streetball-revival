@@ -39,6 +39,12 @@ pub mod button {
     /// held while he waits at his spot), which [`crate::World`] plays as
     /// [`crate::stand::PICK_STANCE`]. No controller sets it.
     pub const PICK_STANCE: u16 = 1 << 13;
+    /// Not a button: a computer pad's combo-only shoulder buttons
+    /// (L1/R1/L2/R2 from `FUN_00182280` without `bits::TURBO = 0x2000`),
+    /// which select a trick or dunk combo without turning on turbo
+    /// locomotion or turbo drain (`actor+0x78 & 0x2000`, `0x167c0c`). No
+    /// controller sets it.
+    pub const NO_TURBO: u16 = 1 << 14;
     /// Not a button: the computer drives this player this tick. The
     /// world replaces such an input with the pad its AI builds
     /// ([`crate::ai`]), as the original's computer players fill the same
@@ -193,7 +199,7 @@ impl Input {
     }
 
     pub fn turbo(&self) -> bool {
-        self.turbos() > 0
+        self.turbos() > 0 && self.buttons & button::NO_TURBO == 0
     }
 
     /// Buttons held now that were not held in `before`.
@@ -226,7 +232,11 @@ impl Input {
             stick: [b[0] as i8, b[1] as i8],
             aim: [b[2] as i8, b[3] as i8],
             buttons: u16::from_le_bytes([b[4], b[5]])
-                & (button::ALL | button::PICK | button::PICK_STANCE | button::COMPUTER),
+                & (button::ALL
+                    | button::PICK
+                    | button::PICK_STANCE
+                    | button::NO_TURBO
+                    | button::COMPUTER),
             view: u16::from_le_bytes([b[6], b[7]]) & 0x3ff,
             off_screen: b[7] >> 2,
             word: None,
