@@ -6518,3 +6518,35 @@ fn guarding_post_hold_still_updates_wanted_facing_toward_opponent() {
     w.step(&[Input::default(), move_toward]);
     assert_eq!(timing::facing_word(w.players[1].wanted), expected);
 }
+
+#[test]
+fn post_stance_toward_ball_callback_updates_wanted_facing() {
+    // `POST_STANCE` (`0x457377`) is started at `0x168408`, then `0x16842c` sets
+    // `wanted` (`actor+0xb0`) to `pair_word(i, nearest_opponent)`, and when the
+    // channel steps `0x457377`, its `TowardBall` callback (`0x457384`, `83 05`)
+    // overwrites `wanted` toward the ball's XZ position.
+    let mut w = live(vec![
+        Player::new(0, [20.0, 0.0], restart::heading_radians(768)),
+        Player::new(1, [24.0, 0.0], restart::heading_radians(256)),
+    ]);
+    w.possession = 0;
+    w.ball.state = BallState::Held(0);
+    // Offset the ball laterally from the holder so `toward_ball` differs from `pair_word`.
+    let ball = [20.0, 3.0, 2.0];
+    w.ball.position = ball;
+    w.players[0].posting = true;
+    w.players[0].wanted = restart::heading_radians(768);
+    w.players[1].wanted = restart::heading_radians(256);
+
+    let expected = timing::angle_units(math::atan2(
+        w.players[1].position[0] - ball[0],
+        w.players[1].position[1] - ball[2],
+    ));
+    assert_ne!(expected, 256);
+    w.step(&[Input::default(), Input::default()]);
+    assert_eq!(
+        w.players[1].stand.map(|s| s.script),
+        Some(stand::POST_STANCE)
+    );
+    assert_eq!(timing::facing_word(w.players[1].wanted), expected);
+}
