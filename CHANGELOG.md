@@ -5,6 +5,7 @@ its version's part.
 
 ## Unreleased
 
+- `World::step` (`lib.rs`, `LatePress::Pick` before `0x15b6c0`) now updates `wanted` (`actor+0xb0`) and `course` (`actor+0xb4`) from the moving stick (`FUN_00163d40` at `0x167d34..0x167d38`) before `pick_press` starts the pick reaction and skips `Player::walk`, eliminating `p4`'s 14-word heading offset across all 30 ticks of his screen at third demo updates 1868–1897 (`0.04386` ft -> `0.00000` ft).
 - Added `button::NO_TURBO` (`input.rs`, `ai/pad.rs`, `FUN_00182280` at `0x1823f4..0x182438` and `FUN_00163d40` at `0x167c0c`) so AI pads that hold trick/dunk combo shoulder bits (`0x4000..0x20000`) without `bits::TURBO` (`0x2000`) still select their combo slot (`input.turbos()`) without triggering turbo locomotion speed or turbo drain (`input.turbo()`), eliminating `p3`'s trick coast speed error at third demo updates 2024–2027 & 2029 (`0.02637` ft -> `0.00000` ft).
 - `World::step` (`lib.rs`, `FUN_00163d40` at `0x16755c..0x16785c` before `0x167d10`) now updates a guarding defender's `wanted` (`actor+0xb0`) to `pair_word(i, nearest_opponent)` when moving the stick while `holds_post` holds him in post defence (`718 | 719`).
 - `World::toward_rim` (`backdown.rs`, `FUN_0016f260` at `0x16f260..0x16f290`) now reads the pre-step hoop-angle table (`control.tables.places`, `game+0x35c` + 512) instead of the live post-step player position, keeping `post_slide` and backdown angle checks independent of player update order.

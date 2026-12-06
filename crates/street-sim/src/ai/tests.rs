@@ -2451,3 +2451,39 @@ fn ai_combo_without_turbo_bit_sets_no_turbo_flag() {
     );
     assert_eq!(input_turbo.buttons & crate::button::NO_TURBO, 0);
 }
+
+#[test]
+fn computer_pick_press_updates_wanted_facing_from_moving_stick() {
+    // `FUN_00163d40` (`0x167d34..0x167d38`) runs before `0x15b6c0`
+    // (`pick_press`), updating `wanted` (`actor+0xb0`) and `course`
+    // (`actor+0xb4`) from the moving stick before the pick reaction's
+    // `Action::Stumbling` skips `Player::walk`.
+    let mut w = front_court(3);
+    step_all(&mut w);
+    w.players[1].position = [14.0, 2.0];
+    w.players[4].position = [16.0, 5.0];
+    w.players[1].heading = crate::restart::heading_radians(100);
+    w.players[1].wanted = crate::restart::heading_radians(100);
+    w.players[1].course = crate::restart::heading_radians(100);
+    w.ai.brains[1].queue.clear();
+    w.ai.brains[1].push(Act::PickOffBall(picks::PickOffBall {
+        man: 2,
+        defender: 4,
+        wait: 1,
+        level: 1,
+        ..Default::default()
+    }));
+
+    step_all(&mut w);
+    assert!(matches!(
+        w.players[1].action,
+        crate::Action::Stumbling {
+            reaction: Some(_),
+            ..
+        }
+    ));
+    let pad_angle = w.ai.brains[1].pad.angle & 0x3ff;
+    assert_ne!(pad_angle, 100);
+    assert_eq!(crate::timing::facing_word(w.players[1].wanted), pad_angle);
+    assert_eq!(crate::timing::facing_word(w.players[1].course), pad_angle);
+}

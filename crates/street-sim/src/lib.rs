@@ -2144,6 +2144,18 @@ impl World {
                 self.swipe_press(i);
             }
             if let Some(LatePress::Pick) = late_pass {
+                // `FUN_00163d40` (`0x167d34..0x167d38`) ran before
+                // `0x15b6c0` (`pick_press`), updating `wanted` (+0xb0) and
+                // `course` (+0xb4) from the moving stick before the pick
+                // reaction skips `Player::walk`.
+                if walk.moves() && !self.backdown_holds(i) && !self.pick_busy(i) {
+                    let course = walk.heading();
+                    self.players[i].course = course;
+                    self.players[i].wanted = match stance {
+                        Some(s) => restart::heading_radians(s.toward),
+                        None => course,
+                    };
+                }
                 self.pick_press(i);
             }
             self.pick_stance_hold(i, &press_input);
