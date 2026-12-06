@@ -3557,13 +3557,24 @@ pub fn wrap_camera_angle(mut angle: f32) -> f32 {
 #[derive(Component)]
 pub struct TurboText;
 
-/// The ring under the player 1P..4P (by number) controls.
+/// The outer 4-quadrant pad ring (`ind4.o`, `0x313840`) under the player
+/// 1P..6P controls.
 #[derive(Component)]
 pub struct Indicator(pub usize);
 
-/// 1P..4P's numbered badge over their player's head, when several play.
+/// The under-foot shot-range center dot (`ind1.o`, `0x313b10`) for the human
+/// player holding the ball: red (0), yellow (1), or green (2).
 #[derive(Component)]
-pub struct Badge(pub usize);
+pub struct ShotDot(pub usize);
+
+/// The under-foot team backing disc (`ind1.o`, `onscr2.ssh` entry 0) and
+/// team star (`ind1.o`, `onscr2.ssh` entry 3) for the 3 players on the
+/// human-controlled team (`0x313d58`, `0x314a0c`).
+#[derive(Component)]
+pub struct TeamIndicator {
+    pub slot: usize,
+    pub star: bool,
+}
 
 pub fn spawn_camera(commands: &mut Commands) {
     // FUN_003038b0 builds a new manager for every match.
@@ -4491,21 +4502,165 @@ pub fn sync_ball(
     }
 }
 
+/// Scale of the human outer ring (`ind4.o`, `0x313908`: `0.2f`).
+const IND_RING_SCALE: f32 = 0.2;
+/// Scale of the human shot-range center dot (`ind1.o`, `0x313960`: `0.05f`).
+const IND_DOT_SCALE: f32 = 0.05;
+/// Scale of the team disc and star (`ind1.o`, `0x313d9c`: `0.145f`).
+const IND_TEAM_SCALE: f32 = 0.145;
+/// Y heights stacked above the court floor and shadows so layers never Z-fight.
+const IND_DISC_Y: f32 = 0.03;
+const IND_STAR_Y: f32 = 0.04;
+const IND_RING_Y: f32 = 0.05;
+const IND_DOT_Y: f32 = 0.06;
+
+/// PS2 GS color conversion for `COURTFX` `INDICATOR_CIRCLE [a, r, g, b]`
+/// (`0x313ed8..0x313f14`): RGB in GS `0..128 = 1.0` modulation space, alpha
+/// halved (`a >> 1`) into `0..128`.
+pub fn indicator_circle_colour(argb: [u8; 4]) -> Color {
+    let [a, r, g, b] = argb;
+    Color::linear_rgba(
+        f32::from(r) / 128.0,
+        f32::from(g) / 128.0,
+        f32::from(b) / 128.0,
+        f32::from(a >> 1) / 128.0,
+    )
+}
+
+/// PS2 GS color conversion for `COURTFX` `INDICATOR_STAR [a, r, g, b]`
+/// (`0x313f18..0x313fa4`): RGB and halved alpha each scaled by `3 / 5`.
+pub fn indicator_star_colour(argb: [u8; 4]) -> Color {
+    let [a, r, g, b] = argb;
+    let scale = |v: u8| ((u32::from(v) * 3) / 5) as f32 / 128.0;
+    Color::linear_rgba(scale(r), scale(g), scale(b), scale(a >> 1))
+}
+
+/// Native 1P..4P pad colors (`0x314484..0x314628`) in GS DisplaySpace, plus
+/// 5P/6P online colors from [`SEAT_COLOURS`].
+pub fn pad_indicator_colour(pad: usize) -> Color {
+    match pad {
+        0 => Color::linear_rgba(1.0, 0.0, 0.0, 1.0),
+        1 => Color::linear_rgba(1.0, 1.0, 0.0, 1.0),
+        2 => Color::linear_rgba(0.0, 0.0, 1.0, 1.0),
+        3 => Color::linear_rgba(0.0, 1.0, 0.0, 1.0),
+        k => {
+            let [r, g, b] = SEAT_COLOURS[k.min(MAX_PEOPLE - 1)];
+            Color::linear_rgba(r, g, b, 1.0)
+        }
+    }
+}
+
+/// Shot-range center dot color (`0x4daae8`, `0x314de4..0x314ed4`):
+/// tier 0 red, tier 1 yellow, tier 2 green.
+pub fn shot_dot_colour(tier: u8) -> Color {
+    match tier {
+        0 => Color::linear_rgba(1.0, 0.0, 0.0, 1.0),
+        1 => Color::linear_rgba(1.0, 1.0, 0.0, 1.0),
+        _ => Color::linear_rgba(0.0, 1.0, 0.0, 1.0),
+    }
+}
+
+/// Which team gets the 3 under-foot team discs + stars (`0x314a0c`):
+/// team 1 if any human controls a player on team 1, else team 0 if any
+/// human controls a player on team 0, else `None` (demo / CPU vs CPU).
+pub fn team_indicator_side(
+    people: &[(usize, usize, usize)],
+    world: &street_sim::World,
+) -> Option<usize> {
+    let has_team = |team: usize| {
+        people
+            .iter()
+            .any(|&(_, _, slot)| world.players.get(slot).is_some_and(|p| p.team == team))
+    };
+    if has_team(1) {
+        Some(1)
+    } else if has_team(0) {
+        Some(0)
+    } else {
+        None
+    }
+}
+
 pub fn spawn_indicator(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
+    art: Option<&crate::art::Indicator3dArt>,
+    fx: &street_assets::courtfx::CourtFx,
 ) {
+    let ind_mat = |color: Color, tex: Option<Handle<Image>>| StandardMaterial {
+        base_color: color,
+        base_color_texture: tex,
+        unlit: true,
+        alpha_mode: AlphaMode::Blend,
+        cull_mode: None,
+        ..default()
+    };
+
+    if let Some(art) = art {
+        // Pool B (`0x313d58`): 3 team backing discs + 3 team stars (`ind1.o` at 0.145).
+        let disc_mat = materials.add(ind_mat(
+            indicator_circle_colour(fx.indicator_circle),
+            Some(art.disc.clone()),
+        ));
+        let star_mat = materials.add(ind_mat(
+            indicator_star_colour(fx.indicator_star),
+            Some(art.star.clone()),
+        ));
+        for slot in 0..3 {
+            commands.spawn((
+                Mesh3d(art.ind1.clone()),
+                MeshMaterial3d(disc_mat.clone()),
+                Transform::from_scale(Vec3::splat(IND_TEAM_SCALE)),
+                Visibility::Hidden,
+                TeamIndicator { slot, star: false },
+                DespawnOnExit(Screen::Playing),
+            ));
+            commands.spawn((
+                Mesh3d(art.ind1.clone()),
+                MeshMaterial3d(star_mat.clone()),
+                Transform::from_scale(Vec3::splat(IND_TEAM_SCALE)),
+                Visibility::Hidden,
+                TeamIndicator { slot, star: true },
+                DespawnOnExit(Screen::Playing),
+            ));
+        }
+
+        // Pool A (`0x313840`): 1P..6P outer 4-quadrant rings (`ind4.o`, 45° Y, 0.2)
+        // and shot-range center dots (`ind1.o`, 0.05).
+        for k in 0..MAX_PEOPLE {
+            commands.spawn((
+                Mesh3d(art.ind4.clone()),
+                MeshMaterial3d(
+                    materials.add(ind_mat(pad_indicator_colour(k), Some(art.quarter.clone()))),
+                ),
+                Transform {
+                    rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_4),
+                    scale: Vec3::splat(IND_RING_SCALE),
+                    ..default()
+                },
+                Visibility::Hidden,
+                Indicator(k),
+                DespawnOnExit(Screen::Playing),
+            ));
+            commands.spawn((
+                Mesh3d(art.ind1.clone()),
+                MeshMaterial3d(materials.add(ind_mat(shot_dot_colour(0), Some(art.disc.clone())))),
+                Transform::from_scale(Vec3::splat(IND_DOT_SCALE)),
+                Visibility::Hidden,
+                ShotDot(k),
+                DespawnOnExit(Screen::Playing),
+            ));
+        }
+        return;
+    }
+
+    // Fallback without disc assets (e.g. headless tests).
     let ring = meshes.add(Annulus::new(1.3, 1.7));
-    for (k, [r, g, b]) in SEAT_COLOURS.into_iter().enumerate() {
+    for k in 0..MAX_PEOPLE {
         commands.spawn((
             Mesh3d(ring.clone()),
-            MeshMaterial3d(materials.add(StandardMaterial {
-                base_color: Color::linear_rgba(r, g, b, 0.85),
-                unlit: true,
-                alpha_mode: AlphaMode::Blend,
-                ..default()
-            })),
+            MeshMaterial3d(materials.add(ind_mat(pad_indicator_colour(k), None))),
             Transform::from_rotation(Quat::from_rotation_x(-PI / 2.0)),
             Visibility::Hidden,
             Indicator(k),
@@ -4514,62 +4669,90 @@ pub fn spawn_indicator(
     }
 }
 
-/// How high over the floor the badges float (court units; the rim is at
-/// 11.8).
-const BADGE_HEIGHT: f32 = 10.5;
-/// The badges' size on screen, pixels.
-const BADGE_SIZE: Vec2 = Vec2::new(25.0, 26.0);
-
-/// Keep each person's ring under their player, and with several people
-/// their numbered badge over the player's head (all hidden in demo mode).
+/// Keep each person's 4-quadrant ring and shot-range center dot under their
+/// player, and the human team's backing discs and stars under its 3 players
+/// (when Onscreen Help is on); all hidden in demo mode, replays, intros, and
+/// staged sequences (`0x3149a8`).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_indicator(
     sim: Res<Sim>,
     intro: Option<Res<crate::intro::MatchIntro>>,
     tape: Option<Res<crate::tape::Tape>>,
     control: Res<Control>,
-    mut rings: Query<(&Indicator, &mut Transform, &mut Visibility)>,
-    mut badges: Query<(&Badge, &mut Node, &mut Visibility), Without<Indicator>>,
-    cameras: Query<(&Camera, &GlobalTransform), With<SidelineCamera>>,
-    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    (mut rings, mut dots, mut team_inds): (
+        Query<(&Indicator, &mut Transform, &mut Visibility)>,
+        Query<
+            (
+                &ShotDot,
+                &MeshMaterial3d<StandardMaterial>,
+                &mut Transform,
+                &mut Visibility,
+            ),
+            (Without<Indicator>, Without<TeamIndicator>),
+        >,
+        Query<
+            (&TeamIndicator, &mut Transform, &mut Visibility),
+            (Without<Indicator>, Without<ShotDot>),
+        >,
+    ),
+    mut materials: ResMut<Assets<StandardMaterial>>,
     options: Option<Res<crate::options::Options>>,
-    over: Option<Res<crate::options::PictureOverride>>,
 ) {
-    // The HUD's camera starts where the 2D layer's box does.
-    let left = windows.single().map_or(0.0, |w| {
-        crate::options::ui_left(
-            w,
-            crate::options::picture(options.as_deref(), over.as_deref()),
-        )
-    });
     // Whom person `k` (1P = 0) drives, here or online elsewhere.
     let people = control.people();
     let seat = |k: usize| people.iter().find(|p| p.0 == k).map(|p| p.2);
     let ended = game_ended(&sim.world, tape.as_deref());
-    let staged = sim.world.sequence.is_some() || !crate::intro::finished(intro) || ended;
-    for (Indicator(k), mut transform, mut visibility) in &mut rings {
-        *visibility = match seat(*k).filter(|_| !staged) {
+    let replaying = tape.as_deref().is_some_and(|t| t.replaying());
+    let staged =
+        sim.world.sequence.is_some() || !crate::intro::finished(intro) || ended || replaying;
+    // Team disc + star (`0x3140dc`, `0x314a0c`): shown for the 3 players on the
+    // human team when Onscreen Help (`config+0x12c` bit 2) is on.
+    let help_on = options.as_deref().is_none_or(|o| o.0.help);
+    let team_side = if !staged && help_on {
+        team_indicator_side(&people, &sim.world)
+    } else {
+        None
+    };
+    let mut team_slots = [None; 3];
+    if let Some(side) = team_side {
+        let mut idx = 0;
+        for (i, p) in sim.world.players.iter().enumerate() {
+            if p.team == side && idx < 3 {
+                team_slots[idx] = Some(i);
+                idx += 1;
+            }
+        }
+    }
+    for (ti, mut transform, mut visibility) in &mut team_inds {
+        *visibility = match team_slots[ti.slot] {
             Some(s) => {
                 let p = &sim.world.players[s];
-                transform.translation = Vec3::new(p.position[0], 0.05, p.position[1]);
+                let y = if ti.star { IND_STAR_Y } else { IND_DISC_Y };
+                transform.translation = Vec3::new(p.position[0], y, p.position[1]);
                 Visibility::Visible
             }
             None => Visibility::Hidden,
         };
     }
-    let camera = cameras.single().ok();
-    for (Badge(k), mut node, mut visibility) in &mut badges {
-        let at = seat(*k)
-            .filter(|_| control.several() && !ended)
-            .zip(camera)
-            .and_then(|(s, (camera, eye))| {
+    for (Indicator(k), mut transform, mut visibility) in &mut rings {
+        *visibility = match seat(*k).filter(|_| !staged) {
+            Some(s) => {
                 let p = &sim.world.players[s];
-                let head = Vec3::new(p.position[0], BADGE_HEIGHT, p.position[1]);
-                camera.world_to_viewport(eye, head).ok()
-            });
-        *visibility = match at {
-            Some(at) => {
-                node.left = Val::Px(at.x - left - BADGE_SIZE.x / 2.0);
-                node.top = Val::Px(at.y - BADGE_SIZE.y);
+                transform.translation = Vec3::new(p.position[0], IND_RING_Y, p.position[1]);
+                Visibility::Visible
+            }
+            None => Visibility::Hidden,
+        };
+    }
+    for (ShotDot(k), mat_handle, mut transform, mut visibility) in &mut dots {
+        *visibility = match seat(*k).filter(|&s| !staged && sim.world.handler() == Some(s)) {
+            Some(s) => {
+                let p = &sim.world.players[s];
+                transform.translation = Vec3::new(p.position[0], IND_DOT_Y, p.position[1]);
+                let tier = sim.world.shot_indicator_tier(s);
+                if let Some(mut mat) = materials.get_mut(&mat_handle.0) {
+                    mat.base_color = shot_dot_colour(tier);
+                }
                 Visibility::Visible
             }
             None => Visibility::Hidden,
@@ -4828,24 +5011,8 @@ pub fn spawn_hud(
     if cheats.0.no_hud() {
         return;
     }
-    // 1P..6P's badges, placed over their players by `sync_indicator`.
-    if let Some(art) = art.as_ref() {
-        for (k, badge) in art.badges.iter().take(MAX_PEOPLE).enumerate() {
-            commands.spawn((
-                ImageNode::new(badge.clone()).with_mode(NodeImageMode::Stretch),
-                Node {
-                    position_type: PositionType::Absolute,
-                    width: Val::Px(BADGE_SIZE.x),
-                    height: Val::Px(BADGE_SIZE.y),
-                    ..default()
-                },
-                Visibility::Hidden,
-                Badge(k),
-                DespawnOnExit(Screen::Playing),
-            ));
-        }
-    }
-    // With the game's fonts and HUD art, `hud::draw` draws the rest.
+    // With the game's fonts and HUD art, `hud::draw` draws the HUD and
+    // off-screen player indicators (`OFFIND.SSH`).
     if look.is_some() && art.as_ref().is_some_and(|a| a.hud.is_some()) {
         return;
     }
@@ -7762,5 +7929,59 @@ mod camera_pose_tests {
         let pred = super::native_held_attachment(hand_t, hand_r, body_scale_x, ball_r, 2);
         let err = (pred - observed_ball).length();
         assert!(err < 1e-6, "attachment error {err} exceeds tolerance");
+    }
+
+    #[test]
+    fn on_court_indicator_colours_and_team_selection_match_native() {
+        // `INDICATOR_CIRCLE 146 32 32 32` (`0x313ed8`): RGB / 128, (a >> 1) / 128.
+        let c = super::indicator_circle_colour([146, 32, 32, 32]).to_linear();
+        assert!((c.red - 32.0 / 128.0).abs() < 1e-6);
+        assert!((c.green - 32.0 / 128.0).abs() < 1e-6);
+        assert!((c.blue - 32.0 / 128.0).abs() < 1e-6);
+        assert!((c.alpha - 73.0 / 128.0).abs() < 1e-6);
+        // `INDICATOR_STAR 200 140 153 190` (`0x313f18`): * 3 / 5 then / 128.
+        let s = super::indicator_star_colour([200, 140, 153, 190]).to_linear();
+        assert!((s.red - 84.0 / 128.0).abs() < 1e-6);
+        assert!((s.green - 91.0 / 128.0).abs() < 1e-6);
+        assert!((s.blue - 114.0 / 128.0).abs() < 1e-6);
+        assert!((s.alpha - 60.0 / 128.0).abs() < 1e-6);
+        // Shot-range dot tiers: red, yellow, green.
+        assert_eq!(
+            super::shot_dot_colour(0),
+            Color::linear_rgba(1.0, 0.0, 0.0, 1.0)
+        );
+        assert_eq!(
+            super::shot_dot_colour(1),
+            Color::linear_rgba(1.0, 1.0, 0.0, 1.0)
+        );
+        assert_eq!(
+            super::shot_dot_colour(2),
+            Color::linear_rgba(0.0, 1.0, 0.0, 1.0)
+        );
+        // Team indicator side (`0x314a0c`): prefers team 1, else team 0, else None.
+        let hoops = [
+            street_sim::Hoop {
+                rim: [36.95, 11.75, 0.0],
+                rim_radius: 0.75,
+            },
+            street_sim::Hoop {
+                rim: [-36.96, 11.75, 0.0],
+                rim_radius: 0.75,
+            },
+        ];
+        let mut players = Vec::new();
+        for team in 0..2 {
+            for slot in 0..3 {
+                players.push(street_sim::Player::new(team, [0.0, slot as f32], 0.0));
+            }
+        }
+        let w = street_sim::World::new(hoops, players, street_sim::Rules::default(), 7);
+        assert_eq!(super::team_indicator_side(&[], &w), None);
+        assert_eq!(super::team_indicator_side(&[(0, 0, 0)], &w), Some(0));
+        assert_eq!(super::team_indicator_side(&[(0, 0, 3)], &w), Some(1));
+        assert_eq!(
+            super::team_indicator_side(&[(0, 0, 0), (1, 1, 3)], &w),
+            Some(1)
+        );
     }
 }

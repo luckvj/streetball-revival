@@ -701,6 +701,48 @@ pub(crate) fn base_percent(distance: f32, long: bool, rating: i32) -> (i32, f32)
     }
 }
 
+/// Thresholds (`0x49a278`) for the under-foot shot-range indicator dot
+/// (`0x313b10`): `[low, high]` for short range (`[48, 61]`) and long range
+/// (`[20, 30]`). Below `low` is red (0), `low..high` yellow (1), `>= high`
+/// green (2).
+pub(crate) const SHOT_INDICATOR_THRESHOLDS: [[i32; 2]; 2] = [[48, 61], [20, 30]];
+
+impl World {
+    /// Under-foot shot-range dot tier (`0x313b10`, `FUN_00171690`, `0x49a278`):
+    /// `0` red (cold), `1` yellow (mid), `2` green (hot).
+    pub fn shot_indicator_tier(&self, player: usize) -> u8 {
+        let Some(p) = self.players.get(player) else {
+            return 0;
+        };
+        let hoop = crate::target_hoop(p.team);
+        let rim = self.rim_spot(hoop);
+        let dist = distance(p.position, rim);
+        let long = match p.action {
+            Action::Dunking { .. } | Action::Layup { .. } => false,
+            _ => !(p.position[1].abs() < 22.5 && dist < 23.75),
+        };
+        let rating = if !long {
+            p.ratings.shots
+        } else if self.rules.easy_2_pointers {
+            1.0
+        } else if self.rules.hard_2_pointers {
+            0.0
+        } else {
+            p.ratings.threes
+        };
+        let rating = (rating * 99.0).round().clamp(0.0, 99.0) as i32;
+        let (percent, _) = base_percent(dist, long, rating);
+        let [lo, hi] = SHOT_INDICATOR_THRESHOLDS[usize::from(long)];
+        if percent < lo {
+            0
+        } else if percent < hi {
+            1
+        } else {
+            2
+        }
+    }
+}
+
 /// The release callback's make percentage (`0x172a44..0x1731a4`) for a
 /// jump shot or lay-up. On Easy, with a person playing, the person's team
 /// gets twice the catch-up bonus and +40 within 33.75, the computer's none
@@ -1615,6 +1657,43 @@ mod tests {
         assert_eq!(base_percent(24.0, true, 99), (35, 24.0));
         assert_eq!(base_percent(31.0, true, 50), (22 - 7, 31.0));
         assert_eq!(base_percent(40.0, true, 0), (0, 40.0));
+    }
+
+    #[test]
+    fn shot_indicator_tier_matches_native_thresholds() {
+        let mut players = Vec::new();
+        for team in 0..2 {
+            for slot in 0..3 {
+                players.push(crate::Player::new(team, [0.0, (slot as f32) * 3.0], 0.0));
+            }
+        }
+        let mut w = World::new(crate::tests::hoops(), players, crate::Rules::default(), 7);
+        let rim = w.rim_spot(crate::target_hoop(0));
+        // Inside the arc: 0.0 Shots at 20 ft -> base 45 (< 48, red);
+        // 0.35 Shots at 20 ft -> base 50 (48..61, yellow);
+        // 0.99 Shots at 4 ft -> base 94 (>= 61, green).
+        w.players[0].position = [rim[0] - 20.0, rim[1]];
+        w.players[0].ratings.shots = 0.0;
+        assert_eq!(w.shot_indicator_tier(0), 0);
+        w.players[0].ratings.shots = 0.35;
+        assert_eq!(w.shot_indicator_tier(0), 1);
+        w.players[0].position = [rim[0] - 4.0, rim[1]];
+        w.players[0].ratings.shots = 0.99;
+        assert_eq!(w.shot_indicator_tier(0), 2);
+        // Beyond the arc: 0.0 Threes at 26 ft -> red;
+        // 0.60 Threes at 24 ft -> 25 (20..30, yellow);
+        // 0.99 Threes at 24 ft -> 35 (>= 30, green).
+        w.players[0].position = [rim[0] - 26.0, rim[1]];
+        w.players[0].ratings.threes = 0.0;
+        assert_eq!(w.shot_indicator_tier(0), 0);
+        w.players[0].position = [rim[0] - 24.0, rim[1]];
+        w.players[0].ratings.threes = 0.60;
+        assert_eq!(w.shot_indicator_tier(0), 1);
+        w.players[0].ratings.threes = 0.99;
+        assert_eq!(w.shot_indicator_tier(0), 2);
+        // Hard 2-Pointers forces Threes = 0 -> red even for a 99 shooter.
+        w.rules.hard_2_pointers = true;
+        assert_eq!(w.shot_indicator_tier(0), 0);
     }
 
     #[test]

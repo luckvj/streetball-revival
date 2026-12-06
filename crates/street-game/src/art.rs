@@ -18,8 +18,11 @@
 
 use std::io::BufReader;
 
-use bevy::prelude::*;
-use street_assets::{fe, ssh};
+use bevy::{
+    image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
+    prelude::*,
+};
+use street_assets::{eagl, fe, ssh};
 use street_render::convert;
 
 use street_assets::iso::Iso;
@@ -81,6 +84,9 @@ pub struct Art {
     /// 1P..6P's numbered badges: the disc's four, then [`people_badge`]'s
     /// 5P and 6P for three on three online.
     pub badges: Vec<Handle<Image>>,
+    /// The full off-screen indicator atlas (`/FE/OFFIND.SSH`, 256×128):
+    /// 1P..4P badges and their directional arrows (`0x22eb40`).
+    pub offind: Option<(Handle<Image>, Vec2)>,
     /// The match HUD's atlas (`/FE/HUD.SSH`): meters, turbo bars, frames.
     pub hud: Option<Handle<Image>>,
     /// The atlas again in 5P's and 6P's colours ([`PEOPLE_SHIFTS`]), for
@@ -119,6 +125,26 @@ pub struct Art {
     /// Street School's Player Indicator page's pictures (`onscr2.ssh` in
     /// `/XF/XF000003`: entries 0, 2 and 3, `FUN_00251538`).
     pub indicator: Option<[(Handle<Image>, Vec2); 3]>,
+    /// On-court 3D player indicator meshes and display-space textures
+    /// (`ind1.o`, `ind4.o`, `onscr2.ssh` in `/XF/XF000003`, `0x313840`).
+    pub indicator_3d: Option<Indicator3dArt>,
+}
+
+/// On-court 3D player indicator assets (`0x313840`, `0x313d58`, `0x314390`).
+#[derive(Clone)]
+pub struct Indicator3dArt {
+    /// Single floor quad (`ind1.o`, `[-12.215..12.215]` in XZ): used at scale
+    /// `0.145` for the team disc & star, and `0.05` for the shot-range dot.
+    pub ind1: Handle<Mesh>,
+    /// 4-quadrant ring (`ind4.o`, `[-12.215..12.215]` in XZ): rotated 45°
+    /// around Y and scaled `0.2` for 1P..4P's outer pad ring.
+    pub ind4: Handle<Mesh>,
+    /// `onscr2.ssh` entry 0 (soft disc), display-space `ClampToEdge`.
+    pub disc: Handle<Image>,
+    /// `onscr2.ssh` entry 2 (ring quadrant), display-space `ClampToEdge`.
+    pub quarter: Handle<Image>,
+    /// `onscr2.ssh` entry 3 (star), display-space `ClampToEdge`.
+    pub star: Handle<Image>,
 }
 
 /// The Rewards screen's sprites (`FUN_002bfe10`, `FUN_0021b550`).
@@ -166,6 +192,7 @@ pub fn start(
     mut commands: Commands,
     mut disc: ResMut<crate::setup::Disc>,
     mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let backdrops = match backdrops(&mut disc.iso) {
         Ok(all) => all
@@ -243,31 +270,37 @@ pub fn start(
     let numerals = street_assets::font::fonts(&mut disc.iso)
         .ok()
         .and_then(|mut f| (f.len() > 5).then(|| f.swap_remove(5)));
-    let badges: Vec<Handle<Image>> = match fe::sheet(&mut disc.iso, "/FE/OFFIND.SSH") {
-        Ok(sheet) => sheet
-            .textures
-            .first()
-            .map(|t| {
-                let four: Vec<ssh::Texture> =
-                    (0..4).map(|k| crop(t, 2 + 41 * k, 1, 38, 40)).collect();
-                let more: Vec<ssh::Texture> = PEOPLE_SHIFTS
-                    .iter()
-                    .enumerate()
-                    .map(|(k, &(from, shift))| {
-                        people_badge(&four[from], shift, numerals.as_ref(), 5 + k as u32)
-                    })
-                    .collect();
-                four.iter()
-                    .chain(&more)
-                    .map(|t| images.add(convert::image(t)))
-                    .collect()
-            })
-            .unwrap_or_default(),
-        Err(e) => {
-            warn!("player badges: {e}");
-            Vec::new()
-        }
-    };
+    let (badges, offind): (Vec<Handle<Image>>, Option<(Handle<Image>, Vec2)>) =
+        match fe::sheet(&mut disc.iso, "/FE/OFFIND.SSH") {
+            Ok(sheet) => match sheet.textures.first() {
+                Some(t) => {
+                    let four: Vec<ssh::Texture> =
+                        (0..4).map(|k| crop(t, 2 + 41 * k, 1, 38, 40)).collect();
+                    let more: Vec<ssh::Texture> = PEOPLE_SHIFTS
+                        .iter()
+                        .enumerate()
+                        .map(|(k, &(from, shift))| {
+                            people_badge(&four[from], shift, numerals.as_ref(), 5 + k as u32)
+                        })
+                        .collect();
+                    let badges = four
+                        .iter()
+                        .chain(&more)
+                        .map(|t| images.add(convert::image(t)))
+                        .collect();
+                    let atlas = (
+                        images.add(convert::image(t)),
+                        Vec2::new(t.width as f32, t.height as f32),
+                    );
+                    (badges, Some(atlas))
+                }
+                None => (Vec::new(), None),
+            },
+            Err(e) => {
+                warn!("player badges: {e}");
+                (Vec::new(), None)
+            }
+        };
     let (hud, hud_people) = match fe::sheet(&mut disc.iso, "/FE/HUD.SSH") {
         Ok(sheet) => match sheet.textures.first() {
             Some(t) => (
@@ -370,9 +403,10 @@ pub fn start(
                 (Vec::new(), Vec::new())
             }
         };
-    // The School's Player Indicator page (`FUN_00251538` reads
-    // `onscr2.ssh` from the game's shared archive).
-    let indicator = (|| {
+    // Street School's Player Indicator page (`FUN_00251538`) and the on-court
+    // 3D indicator models (`0x313840`, `0x313d58`, `0x314390`), all in
+    // `/XF/XF000003`.
+    let (indicator, indicator_3d) = (|| {
         let shared = disc.iso.read("/XF/XF000003").ok()?;
         let shared = street_assets::big::Big::parse(&shared).ok()?;
         let sheet = ssh::parse(shared.get("onscr2.ssh").ok()?).ok()?;
@@ -383,8 +417,46 @@ pub fn start(
                 Vec2::new(t.width as f32, t.height as f32),
             ))
         };
-        Some([picture(0)?, picture(2)?, picture(3)?])
-    })();
+        let page = Some([picture(0)?, picture(2)?, picture(3)?]);
+        let indicator_3d = (|| {
+            let mut clamped_display = |k: usize| {
+                let t = sheet.textures.get(k)?;
+                let mut img = convert::display_image(t);
+                if let ImageSampler::Descriptor(ref mut d) = img.sampler {
+                    d.address_mode_u = ImageAddressMode::ClampToEdge;
+                    d.address_mode_v = ImageAddressMode::ClampToEdge;
+                } else {
+                    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                        address_mode_u: ImageAddressMode::ClampToEdge,
+                        address_mode_v: ImageAddressMode::ClampToEdge,
+                        ..default()
+                    });
+                }
+                Some(images.add(img))
+            };
+            let parse_ind = |name: &str| {
+                let m = eagl::parse(shared.get(name).ok()?).ok()?;
+                let first = m.meshes.first()?;
+                let mut mesh = convert::mesh(first, false);
+                // Native `0x3137d0` overwrites `Colour::Colours` at run time;
+                // remove static vertex colours so `StandardMaterial::base_color`
+                // tints the texture directly.
+                mesh.remove_attribute(Mesh::ATTRIBUTE_COLOR);
+                Some(mesh)
+            };
+            let ind1 = meshes.add(parse_ind("ind1.o")?);
+            let ind4 = meshes.add(parse_ind("ind4.o")?);
+            Some(Indicator3dArt {
+                ind1,
+                ind4,
+                disc: clamped_display(0)?,
+                quarter: clamped_display(2)?,
+                star: clamped_display(3)?,
+            })
+        })();
+        Some((page, indicator_3d))
+    })()
+    .unwrap_or((None, None));
     let courts: Vec<Option<CourtArt>> = match fe::read(&mut disc.iso, "/FE/XACOURTS.BIN") {
         Ok(sheets) => sheets
             .iter()
@@ -492,6 +564,7 @@ pub fn start(
         logos_big,
         logos_wide,
         badges,
+        offind,
         hud,
         hud_people,
         cards,
@@ -505,6 +578,7 @@ pub fn start(
         loading,
         school,
         indicator,
+        indicator_3d,
     });
 }
 

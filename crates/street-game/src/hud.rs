@@ -181,6 +181,80 @@ pub mod data {
         pub const PANEL_RIGHT: Vec2 = Vec2::new(590.0, 424.0);
     }
 
+    /// `OFFIND.SSH` (256×128) off-screen player indicator rects and 8-direction
+    /// arrow offsets (`0x22eb40`, `0x22f2c0`, `0x22fb68`, `0x2b64b0`).
+    pub mod offind {
+        use bevy::prelude::{Rect, Vec2};
+
+        const fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Rect {
+            Rect {
+                min: Vec2::new(x0, y0),
+                max: Vec2::new(x1, y1),
+            }
+        }
+
+        /// 1P..4P numbered badges (`0x4cd378` sub 0).
+        pub const BADGE: [Rect; 4] = [
+            rect(2.0, 1.0, 39.0, 41.0),
+            rect(43.0, 1.0, 81.0, 41.0),
+            rect(84.0, 1.0, 122.0, 41.0),
+            rect(125.0, 1.0, 163.0, 40.0),
+        ];
+        /// Vertical chevron pointing North (`0x4cd378` sub 1; flip Y for South).
+        pub const ARROW_VERT: [Rect; 4] = [
+            rect(4.0, 45.0, 34.0, 62.0),
+            rect(50.0, 45.0, 80.0, 61.0),
+            rect(90.0, 45.0, 120.0, 61.0),
+            rect(135.0, 45.0, 165.0, 61.0),
+        ];
+        /// Diagonal chevron pointing NE (`0x4cd378` sub 2; flip X/Y for NW/SW/SE).
+        pub const ARROW_DIAG: [Rect; 4] = [
+            rect(4.0, 67.0, 26.0, 91.0),
+            rect(50.0, 67.0, 72.0, 91.0),
+            rect(90.0, 67.0, 112.0, 91.0),
+            rect(135.0, 67.0, 158.0, 91.0),
+        ];
+        /// Horizontal chevron pointing East (`0x4cd378` sub 3; flip X for West).
+        pub const ARROW_HORIZ: [Rect; 4] = [
+            rect(4.0, 95.0, 21.0, 125.0),
+            rect(50.0, 95.0, 67.0, 125.0),
+            rect(90.0, 95.0, 107.0, 125.0),
+            rect(135.0, 95.0, 152.0, 125.0),
+        ];
+        /// Arrow center offsets relative to the badge (`0x4cd488`, `w = 37`),
+        /// indexed by `dir ∈ 0..8` (NW, N, NE, W, E, SW, S, SE).
+        pub const OFFSET: [Vec2; 8] = [
+            Vec2::new(-34.0, -34.0),
+            Vec2::new(0.0, -39.0),
+            Vec2::new(34.0, -34.0),
+            Vec2::new(-39.0, 0.0),
+            Vec2::new(39.0, 0.0),
+            Vec2::new(-34.0, 34.0),
+            Vec2::new(0.0, 39.0),
+            Vec2::new(34.0, 34.0),
+        ];
+        /// `(kind, flip_x, flip_y)` per direction `0..8` (`0x22f2c0` jump table
+        /// `0x46b160`): kind 0 = vertical, 1 = diagonal, 2 = horizontal.
+        pub const DIR: [(usize, bool, bool); 8] = [
+            (1, true, false),  // 0: NW
+            (0, false, false), // 1: N
+            (1, false, false), // 2: NE
+            (2, true, false),  // 3: W
+            (2, false, false), // 4: E
+            (1, true, true),   // 5: SW
+            (0, false, true),  // 6: S
+            (1, false, true),  // 7: SE
+        ];
+        /// On-screen test bounds (`0x2b6640..0x2b66a8`, NTSC 470×670).
+        pub const SCREEN_MAX_X: f32 = 670.0;
+        pub const SCREEN_MAX_Y: f32 = 470.0;
+        /// Clamped indicator box (`0x2b66b8..0x2b6758`).
+        pub const CLAMP_MIN_X: f32 = 107.0;
+        pub const CLAMP_MAX_X: f32 = 558.0;
+        pub const CLAMP_MIN_Y: f32 = 107.0;
+        pub const CLAMP_MAX_Y: f32 = 403.0;
+    }
+
     /// The pop-ups' paths (`FUN_002ad190` writes them at `+0x104..+0x158`).
     pub mod popup {
         use bevy::prelude::Vec2;
@@ -1649,7 +1723,7 @@ pub(crate) fn draw(
     sim: Res<Sim>,
     cheats: Res<crate::setup::MatchCheats>,
     control: Res<Control>,
-    (setup, disc, gm, tape, boards, opts, play_by_play, paused, lessons, prompt): (
+    (setup, disc, gm, tape, boards, opts, play_by_play, paused, lessons, prompt, cameras): (
         Res<MatchSetup>,
         Res<Disc>,
         Option<Res<Gm>>,
@@ -1660,6 +1734,7 @@ pub(crate) fn draw(
         Option<Res<crate::game::Paused>>,
         Option<Res<crate::school_menu::LessonMenu>>,
         Option<Res<crate::school_prompt::Prompt>>,
+        Query<(&Camera, &GlobalTransform), With<crate::view::SidelineCamera>>,
     ),
     running: Option<Res<crate::story::Running>>,
     mut commands: Commands,
@@ -1706,6 +1781,14 @@ pub(crate) fn draw(
     };
 
     if !hud.hidden {
+        let replaying = tape.as_deref().is_some_and(|t| t.replaying());
+        if !control.demo
+            && !replaying
+            && w.sequence.is_none()
+            && let Ok((camera, eye)) = cameras.single()
+        {
+            offscreen_indicators(&mut out, art, w, &control, camera, eye);
+        }
         let people = &art.hud_people[..];
         pictures(
             &mut out,
@@ -1948,6 +2031,105 @@ pub(crate) fn draw(
     }
 
     look::show(&mut commands, &mut slots, &out, Screen::Playing);
+}
+
+/// Exact PS2 off-screen indicator bounds and clamping (`0x2b6634..0x2b67dc`).
+/// Returns `Some((pos_in_layout_space, dir))` with `dir ∈ 0..8` (NW, N, NE, W,
+/// E, SW, S, SE) when the projected player is outside `[0, 670] × [0, 470]` or
+/// behind the camera, else `None`.
+pub fn offscreen_placement(x: f32, y: f32, behind: bool) -> Option<(Vec2, usize)> {
+    use data::offind::*;
+    let (mut x, mut y) = if behind {
+        let dx = 320.0 - x;
+        let dy = 240.0 - y;
+        (320.0 + dx * 100.0, 240.0 + dy * 100.0)
+    } else {
+        (x, y)
+    };
+    if (0.0..=SCREEN_MAX_X).contains(&x) && (0.0..=SCREEN_MAX_Y).contains(&y) {
+        return None;
+    }
+    let row = if y < CLAMP_MIN_Y {
+        y = CLAMP_MIN_Y;
+        0
+    } else if y > CLAMP_MAX_Y {
+        y = CLAMP_MAX_Y;
+        2
+    } else {
+        1
+    };
+    let col = if x < CLAMP_MIN_X {
+        x = CLAMP_MIN_X;
+        0
+    } else if x > CLAMP_MAX_X {
+        x = CLAMP_MAX_X;
+        2
+    } else {
+        1
+    };
+    let mut dir = row * 3 + col;
+    if dir >= 5 {
+        dir -= 1;
+    }
+    Some((Vec2::new(x, y), dir.min(7)))
+}
+
+/// Draw 1P..6P's off-screen indicators (`0x2b64b0..0x2b6800`, `OFFIND.SSH`).
+fn offscreen_indicators(
+    out: &mut Vec<Piece>,
+    art: &Art,
+    w: &street_sim::World,
+    control: &Control,
+    camera: &Camera,
+    eye: &GlobalTransform,
+) {
+    use data::offind;
+    let forward = eye.forward().as_vec3();
+    for (pad, _, slot) in control.people() {
+        let Some(p) = w.players.get(slot) else {
+            continue;
+        };
+        let pos = Vec3::new(p.position[0], p.height, p.position[1]);
+        let behind = (pos - eye.translation()).dot(forward) <= 0.0;
+        let Some(ndc) = camera.world_to_ndc(eye, pos) else {
+            continue;
+        };
+        let lx = (ndc.x * 0.5 + 0.5) * 640.0;
+        let ly = (0.5 - ndc.y * 0.5) * 480.0;
+        let Some((at, dir)) = offscreen_placement(lx, ly, behind) else {
+            continue;
+        };
+        if pad < 4 {
+            let Some((atlas, _)) = art.offind.as_ref() else {
+                continue;
+            };
+            let badge = offind::BADGE[pad];
+            out.push(Piece::part(
+                atlas.clone(),
+                badge,
+                Rect::from_center_size(at, badge.size()),
+            ));
+            let (kind, flip_x, flip_y) = offind::DIR[dir];
+            let arrow = match kind {
+                0 => offind::ARROW_VERT[pad],
+                1 => offind::ARROW_DIAG[pad],
+                _ => offind::ARROW_HORIZ[pad],
+            };
+            let mut piece = Piece::part(
+                atlas.clone(),
+                arrow,
+                Rect::from_center_size(at + offind::OFFSET[dir], arrow.size()),
+            );
+            piece.flip = flip_x;
+            piece.flip_y = flip_y;
+            out.push(piece);
+        } else if let Some(badge) = art.badges.get(pad) {
+            out.push(Piece::new(
+                badge.clone(),
+                Rect::from_center_size(at, Vec2::new(38.0, 40.0)),
+            ));
+        }
+    }
 }
 
 /// The HUD atlas's pictures and the logos, back to front (the layout lists
@@ -2950,5 +3132,48 @@ mod tests {
             24
         );
         assert!(names.layups[24].eq_ignore_ascii_case("barry"));
+    }
+
+    #[test]
+    fn offscreen_placement_matches_native_bounds_and_8_directions() {
+        // Inside [0, 670] x [0, 470]: on-screen, hidden.
+        assert_eq!(offscreen_placement(320.0, 240.0, false), None);
+        assert_eq!(offscreen_placement(0.0, 0.0, false), None);
+        assert_eq!(offscreen_placement(670.0, 470.0, false), None);
+        // All 8 compass directions and exact clamped box [107, 558] x [107, 403].
+        assert_eq!(
+            offscreen_placement(-50.0, -20.0, false),
+            Some((Vec2::new(107.0, 107.0), 0)) // NW
+        );
+        assert_eq!(
+            offscreen_placement(320.0, -10.0, false),
+            Some((Vec2::new(320.0, 107.0), 1)) // N
+        );
+        assert_eq!(
+            offscreen_placement(700.0, -10.0, false),
+            Some((Vec2::new(558.0, 107.0), 2)) // NE
+        );
+        assert_eq!(
+            offscreen_placement(-10.0, 240.0, false),
+            Some((Vec2::new(107.0, 240.0), 3)) // W
+        );
+        assert_eq!(
+            offscreen_placement(700.0, 240.0, false),
+            Some((Vec2::new(558.0, 240.0), 4)) // E
+        );
+        assert_eq!(
+            offscreen_placement(-10.0, 500.0, false),
+            Some((Vec2::new(107.0, 403.0), 5)) // SW
+        );
+        assert_eq!(
+            offscreen_placement(320.0, 500.0, false),
+            Some((Vec2::new(320.0, 403.0), 6)) // S
+        );
+        assert_eq!(
+            offscreen_placement(700.0, 500.0, false),
+            Some((Vec2::new(558.0, 403.0), 7)) // SE
+        );
+        // Behind camera always shows clamped to the opposite edge.
+        assert!(offscreen_placement(300.0, 200.0, true).is_some());
     }
 }

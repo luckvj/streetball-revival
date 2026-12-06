@@ -901,6 +901,7 @@ fn spawn_scene(
     mut lesson_passed: ResMut<LessonPassed>,
     mut lesson_run: ResMut<school::LessonRun>,
     sim: Res<Sim>,
+    art: Option<Res<crate::art::Art>>,
 ) {
     *paused = Paused::default();
     *finished = Finished::default();
@@ -995,7 +996,13 @@ fn spawn_scene(
         );
         commands.entity(net).insert(scoped.clone());
     }
-    view::spawn_indicator(&mut commands, &mut meshes, &mut materials);
+    view::spawn_indicator(
+        &mut commands,
+        &mut meshes,
+        &mut materials,
+        art.as_deref().and_then(|a| a.indicator_3d.as_ref()),
+        &scene.fx,
+    );
     view::spawn_camera(&mut commands);
 }
 
