@@ -5,6 +5,7 @@ its version's part.
 
 ## Unreleased
 
+- `World::radius_toward` (`contact.rs`, `FUN_001337e0` at `0x13388c`) now reads the pre-step pair-angle table via `self.pair_word(me, other, &t.places)` (`FUN_0016f508`) instead of live post-step positions, eliminating `p0`'s single-tick missed contact push at third demo update 1517 (`0.07335` ft -> `0.00000` ft).
 - `World::step` (`lib.rs`, `LatePress::Pick` before `0x15b6c0`) now updates `wanted` (`actor+0xb0`) and `course` (`actor+0xb4`) from the moving stick (`FUN_00163d40` at `0x167d34..0x167d38`) before `pick_press` starts the pick reaction and skips `Player::walk`, eliminating `p4`'s 14-word heading offset across all 30 ticks of his screen at third demo updates 1868–1897 (`0.04386` ft -> `0.00000` ft).
 - Added `button::NO_TURBO` (`input.rs`, `ai/pad.rs`, `FUN_00182280` at `0x1823f4..0x182438` and `FUN_00163d40` at `0x167c0c`) so AI pads that hold trick/dunk combo shoulder bits (`0x4000..0x20000`) without `bits::TURBO` (`0x2000`) still select their combo slot (`input.turbos()`) without triggering turbo locomotion speed or turbo drain (`input.turbo()`), eliminating `p3`'s trick coast speed error at third demo updates 2024–2027 & 2029 (`0.02637` ft -> `0.00000` ft).
 - `World::step` (`lib.rs`, `FUN_00163d40` at `0x16755c..0x16785c` before `0x167d10`) now updates a guarding defender's `wanted` (`actor+0xb0`) to `pair_word(i, nearest_opponent)` when moving the stick while `holds_post` holds him in post defence (`718 | 719`).

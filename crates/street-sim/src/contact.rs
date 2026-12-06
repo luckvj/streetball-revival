@@ -506,8 +506,16 @@ impl World {
             return radius;
         }
         let (pm, po) = (self.players[me].position, self.players[other].position);
+        // `0x13388c` calls `FUN_0016f508(me, other)`, reading the pre-step
+        // pair-angle table (`control.tables.places`, upper-triangle + 512).
+        let pair_angle = match self.control.tables.as_ref() {
+            Some(t) if me < t.places.len() && other < t.places.len() => {
+                self.pair_word(me, other, &t.places)
+            }
+            _ => angle(pm, po),
+        };
         let wanted = crate::timing::facing_word(self.players[me].wanted);
-        if crate::guard::turn(wanted, angle(pm, po)).abs() >= LIMB_ARC {
+        if crate::guard::turn(wanted, pair_angle).abs() >= LIMB_ARC {
             return radius;
         }
         // The swipe's bit 6: a swipe, or the take after a counter
@@ -1052,5 +1060,45 @@ mod hoop_tests {
         );
         // Feet above the plane: clear of it.
         assert!(rim_push(12.5, 18.0, [36.25, 0.0], 1.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn radius_toward_reads_pre_step_pair_word_table() {
+        // `FUN_001337e0` (`0x13388c`) calls `FUN_0016f508(me, other)`, reading
+        // the pre-step pair-angle table (`control.tables.places`) rather than
+        // live post-step positions.
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [0.0, 0.0], crate::restart::heading_radians(0)),
+                crate::Player::new(1, [0.0, -2.5], crate::restart::heading_radians(512)),
+            ],
+            crate::Rules::default(),
+            1,
+        );
+        w.game_phase.phase = crate::game_phase::phase::FRONT_COURT;
+        w.players[0].wanted = crate::restart::heading_radians(0); // facing -z (word 0)
+        // Pre-step table puts player 1 straight ahead (-z, word 0 -> turn 0 < 257).
+        w.control.tables = Some(crate::control::Tables {
+            places: vec![[0.0, 0.0], [0.0, -2.5]],
+            ball: [0.0; 3],
+        });
+        // Live post-step puts player 1 behind player 0 (+z, word 512 -> turn 512 >= 257),
+        // with a pose whose head/foot reaches 2.0 ft toward player 1's live position.
+        w.players[1].position = [0.0, 2.5];
+        let mut pose = crate::pose::Pose {
+            joints: [crate::pose::Joint {
+                position: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            }; crate::pose::BONES],
+        };
+        pose.joints[crate::pose::PELVIS].position = [0.0, 3.0, 0.0];
+        // Bone 1 (torso/foot in LIMBS): reach toward live player 1 at (0, 2.5).
+        pose.joints[LIMBS[0].0].position = [0.0, 3.0, 1.8];
+        let r = w.radius_toward(0, 1, 2.5, Some(&pose));
+        assert!(
+            r > RADIUS,
+            "pre-step pair_word is inside LIMB_ARC so limbs must widen radius (got {r})"
+        );
     }
 }
