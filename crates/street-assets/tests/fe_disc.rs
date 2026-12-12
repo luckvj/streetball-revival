@@ -173,7 +173,8 @@ fn the_team_logos_decode() {
     }
 }
 
-/// The plain SHPS files: the HUD atlas and the off-screen indicator.
+/// The plain SHPS files: the HUD atlas, off-screen indicator atlas, and
+/// `/XF/XF000003`'s on-court 3D player indicator meshes & textures.
 #[test]
 fn the_hud_atlas_decodes() {
     let Some(mut iso) = disc() else { return };
@@ -181,6 +182,51 @@ fn the_hud_atlas_decodes() {
     assert!(!hud.textures.is_empty());
     let indicator = fe::sheet(&mut iso, "/FE/OFFIND.SSH").unwrap();
     assert!(!indicator.textures.is_empty());
+    assert_eq!(
+        (indicator.textures[0].width, indicator.textures[0].height),
+        (256, 128)
+    );
+
+    let shared_bytes = iso.read("/XF/XF000003").unwrap();
+    let shared = street_assets::big::Big::parse(&shared_bytes).unwrap();
+    let onscr2 = street_assets::ssh::parse(shared.get("onscr2.ssh").unwrap()).unwrap();
+    assert!(onscr2.textures.len() >= 4);
+    for idx in [0, 2, 3] {
+        let t = &onscr2.textures[idx];
+        assert!(t.width > 0 && t.height > 0, "onscr2[{idx}] empty");
+    }
+    for (name, expected_verts, expected_tris) in [("ind1.o", 4usize, 2usize), ("ind4.o", 16, 8)] {
+        let model = street_assets::eagl::parse(shared.get(name).unwrap()).unwrap();
+        assert_eq!(model.stats.skipped_batches, 0, "{name} skipped batches");
+        assert_eq!(model.stats.triangles, expected_tris, "{name} triangles");
+        let mesh = model.meshes.first().expect(name);
+        assert_eq!(mesh.positions.len(), expected_verts, "{name} vertex count");
+        assert_eq!(mesh.indices.len(), expected_tris * 3, "{name} index count");
+        assert_eq!(mesh.uvs.len(), mesh.positions.len(), "{name} UVs mismatch");
+        let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
+        let (mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY);
+        let (mut min_z, mut max_z) = (f32::INFINITY, f32::NEG_INFINITY);
+        for p in &mesh.positions {
+            min_x = min_x.min(p[0]);
+            max_x = max_x.max(p[0]);
+            min_y = min_y.min(p[1]);
+            max_y = max_y.max(p[1]);
+            min_z = min_z.min(p[2]);
+            max_z = max_z.max(p[2]);
+        }
+        assert!(
+            (min_x + 12.215).abs() < 0.05 && (max_x - 12.215).abs() < 0.05,
+            "{name} X bounds [{min_x}, {max_x}]"
+        );
+        assert!(
+            min_y.abs() < 0.05 && max_y.abs() < 0.05,
+            "{name} Y bounds [{min_y}, {max_y}]"
+        );
+        assert!(
+            (min_z + 12.215).abs() < 0.05 && (max_z - 12.215).abs() < 0.05,
+            "{name} Z bounds [{min_z}, {max_z}]"
+        );
+    }
 }
 
 /// The pre-match screens' layouts and sprites as their constructors read

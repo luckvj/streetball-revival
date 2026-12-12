@@ -1789,6 +1789,7 @@ pub(crate) fn draw(
         {
             offscreen_indicators(&mut out, art, w, &control, camera, eye);
         }
+        let pictures_start = out.len();
         let people = &art.hud_people[..];
         pictures(
             &mut out,
@@ -1800,7 +1801,7 @@ pub(crate) fn draw(
             &disc,
             hud_art,
         );
-        for p in &mut out {
+        for p in &mut out[pictures_start..] {
             p.rect.min += school_shift;
             p.rect.max += school_shift;
         }

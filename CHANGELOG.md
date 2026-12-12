@@ -5,6 +5,13 @@ its version's part.
 
 ## Unreleased
 
+- **On-court indicator mesh decoding (`Color_ClipTexture`).** Added support for
+  EAGL's `Color_ClipTexture` VU layout (`V4-32` positions at `0x17`, `V4-32` STQ
+  UVs at `0x5f`) so `/XF/XF000003`'s `ind1.o` and `ind4.o` floor indicator
+  meshes decode cleanly instead of falling back to the placeholder ring, and
+  stopped Street School's HUD vertical shift from offsetting screen-projected
+  off-screen indicators.
+
 ## v0.1.10-beta
 
 Authentic PS2 on-court and off-screen player indicators, plus a major leap in

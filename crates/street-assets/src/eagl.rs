@@ -456,8 +456,9 @@ fn decode_chain(
         Event::Execute => {
             let number = stats.batches as u32;
             stats.batches += 1;
-            let batch =
-                static_batch(&vu).or_else(|| half_extent.and_then(|h| skinned_batch(&vu, h)));
+            let batch = static_batch(&vu)
+                .or_else(|| color_clip_texture_batch(&vu))
+                .or_else(|| half_extent.and_then(|h| skinned_batch(&vu, h)));
             match batch {
                 Some(batch) => {
                     batch_sizes.push(batch.input_count as u16);
@@ -564,6 +565,48 @@ fn static_batch(vu: &HashMap<u16, Unpack>) -> Option<Batch> {
         normals: None,
         blend: None,
         restart: restart_bits(vu, at, n)?,
+        inputs: (0..n as u16).collect(),
+        input_count: n,
+    })
+}
+
+/// Uniformly coloured static geometry (`Color_ClipTexture`, e.g. `ind1.o`,
+/// `ind4.o`): V4-32 positions at VU `0x17`, V4-32 STQ UVs at VU `0x5f`, and
+/// the three strip-mark quadwords at `0x14..=0x16`. Vertex colour comes from
+/// the runtime material (`Colour::Colours`), so vertices emit GS-neutral 128.
+fn color_clip_texture_batch(vu: &HashMap<u16, Unpack>) -> Option<Batch> {
+    let pos = vu.get(&0x17)?;
+    if pos.components != 4 || pos.bits != 32 {
+        return None;
+    }
+    if pos.offset_row.is_some_and(|r| r[..3] != [0; 3]) {
+        return None;
+    }
+    let n = pos.count;
+    let uv = vu.get(&0x5f)?;
+    if uv.components != 4 || uv.bits != 32 || uv.count != n {
+        return None;
+    }
+    let f = |d: &[u8], i: usize| bytes::f32_le(d, i * 4).ok();
+    let positions = (0..n)
+        .map(|i| {
+            Some([
+                f(pos.data, 4 * i)?,
+                f(pos.data, 4 * i + 1)?,
+                f(pos.data, 4 * i + 2)?,
+            ])
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let uvs = (0..n)
+        .map(|i| Some([f(uv.data, 4 * i)?, f(uv.data, 4 * i + 1)?]))
+        .collect::<Option<Vec<_>>>()?;
+    Some(Batch {
+        positions,
+        uvs,
+        colors: vec![[128, 128, 128, 128]; n],
+        normals: None,
+        blend: None,
+        restart: restart_bits(vu, 0x17, n)?,
         inputs: (0..n as u16).collect(),
         input_count: n,
     })
@@ -998,5 +1041,38 @@ mod tests {
         let bad = [7u8, 0, 0, 0];
         vu.insert(0x14, unpack(0x14, 4, 8, true, &bad));
         assert!(restart_bits(&vu, 0x17, 8).is_none());
+    }
+
+    #[test]
+    fn color_clip_texture_batch_decodes_v4_32_positions_and_uvs() {
+        let zero = [0u8; 4];
+        let pos: Vec<u8> = [
+            -12.0f32, 0.0, 12.0, 1.0, 12.0, 0.0, 12.0, 1.0, -12.0, 0.0, -12.0, 1.0, 12.0, 0.0,
+            -12.0, 1.0,
+        ]
+        .iter()
+        .flat_map(|f| f.to_le_bytes())
+        .collect();
+        let uv: Vec<u8> = [
+            1.0f32, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0,
+        ]
+        .iter()
+        .flat_map(|f| f.to_le_bytes())
+        .collect();
+        let mut vu = HashMap::new();
+        for a in 0x14..=0x16 {
+            vu.insert(a, unpack(a, 4, 8, true, &zero));
+        }
+        vu.insert(0x17, unpack(0x17, 4, 32, true, &pos));
+        vu.insert(0x5f, unpack(0x5f, 4, 32, true, &uv));
+
+        let b = color_clip_texture_batch(&vu).expect("Color_ClipTexture batch");
+        assert_eq!(b.positions.len(), 4);
+        assert_eq!(b.positions[0], [-12.0, 0.0, 12.0]);
+        assert_eq!(b.positions[3], [12.0, 0.0, -12.0]);
+        assert_eq!(b.uvs[0], [1.0, 0.0]);
+        assert_eq!(b.uvs[3], [0.0, 1.0]);
+        assert_eq!(b.colors, vec![[128, 128, 128, 128]; 4]);
+        assert_eq!(b.restart, [true, true, false, false]);
     }
 }
