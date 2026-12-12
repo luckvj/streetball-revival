@@ -5,12 +5,21 @@ its version's part.
 
 ## Unreleased
 
+## v0.1.11-beta
+
+Fixes decoding of the disc's `ind1.o` and `ind4.o` floor indicator meshes so
+the authentic four-layer PS2 under-foot player indicators render in-game
+instead of falling back to the placeholder ring, and fixes off-screen indicator
+alignment in Street School. Online-compatible with `v0.1.10-beta` (protocol 28).
+
 - **On-court indicator mesh decoding (`Color_ClipTexture`).** Added support for
   EAGL's `Color_ClipTexture` VU layout (`V4-32` positions at `0x17`, `V4-32` STQ
   UVs at `0x5f`) so `/XF/XF000003`'s `ind1.o` and `ind4.o` floor indicator
-  meshes decode cleanly instead of falling back to the placeholder ring, and
-  stopped Street School's HUD vertical shift from offsetting screen-projected
-  off-screen indicators.
+  meshes decode cleanly instead of falling back to the placeholder ring, along
+  with disc-backed verification tests against the retail ISO.
+- **Street School off-screen indicator alignment.** Stopped Street School's
+  vertical HUD bar shift from offsetting screen-projected `OFFIND.SSH`
+  off-screen player indicators.
 
 ## v0.1.10-beta
 
