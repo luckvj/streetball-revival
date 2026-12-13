@@ -779,33 +779,10 @@ mod callback_effects_tests {
 }
 
 /// Native polynomial approximation of atan(x), using the 4 single-precision
-/// coefficients at 0x004b3160: [0x3e2bba25, 0x3d8a908b, 0x3d55033a, 0x3d6137ab].
+/// coefficients at 0x004b3160: [0x3e2bba25, 0x3d8a908b, 0x3d55033a, 0x3d6137ab],
+/// evaluated with PS2 EE chop-toward-zero rounding.
 pub fn native_atan(x: f32) -> f32 {
-    let c0 = f32::from_bits(0x3e2bba25);
-    let c1 = f32::from_bits(0x3d8a908b);
-    let c2 = f32::from_bits(0x3d55033a);
-    let c3 = f32::from_bits(0x3d6137ab);
-
-    let x_abs = x.abs();
-    let x2 = x * x;
-    let t = if x_abs > 1.0 {
-        1.0 / (x2 + 1.0)
-    } else {
-        x2 / (x2 + 1.0)
-    };
-    let poly = c0 + t * (c1 + t * (c2 + t * c3));
-    let term = t.sqrt() * (1.0 + t * poly);
-    let pi_half = f32::from_bits(0x3fc90fdb); // 1.5707964
-
-    if x < -1.0 {
-        term - pi_half
-    } else if x > 1.0 {
-        pi_half - term
-    } else if x < 0.0 {
-        -term
-    } else {
-        term
-    }
+    crate::math::ee_atan(x)
 }
 
 /// Native look-angle / heading calculation FUN_0018ce78.
@@ -814,34 +791,11 @@ pub fn native_atan(x: f32) -> f32 {
 /// The angle in radians is scaled by 162.97466 (1024 / (2*PI)), offset by 0.5,
 /// and converted to integer (truncation / cvt.w.s) before 10-bit masking.
 pub fn native_heading(position: [f32; 3], target: [f32; 3]) -> i32 {
-    let dx = position[0] - target[0];
-    let dz = position[2] - target[2];
-    let pi = f32::from_bits(0x40490fdb); // 3.1415927
-    let pi_half = f32::from_bits(0x3fc90fdb); // 1.5707964
-
-    let angle = if dz == 0.0 {
-        if dx == 0.0 {
-            0.0
-        } else if dx >= 0.0 {
-            pi_half
-        } else {
-            -pi_half
-        }
-    } else {
-        let r = dx / dz;
-        let mut a = native_atan(r);
-        if dz < 0.0 {
-            if dx > 0.0 {
-                a += pi;
-            } else {
-                a -= pi;
-            }
-        }
-        a
-    };
-
+    let dx = crate::math::ee_add(position[0], -target[0]);
+    let dz = crate::math::ee_add(position[2], -target[2]);
+    let angle = crate::math::ee_atan2(dx, dz);
     let scale = f32::from_bits(0x4322f983); // 162.97466
-    let scaled = angle * scale + 0.5;
+    let scaled = crate::math::ee_add(crate::math::ee_mul(angle, scale), 0.5);
     (scaled as i32) & 0x3ff
 }
 

@@ -5,6 +5,12 @@ its version's part.
 
 ## Unreleased
 
+- **EE chop-toward-zero rounding in `native_heading` / `native_atan` (`FUN_0018ce78`).**
+  Switched `ordinary::native_atan` and `ordinary::native_heading` to PS2 EE
+  chop-toward-zero arithmetic (`math::ee_atan`/`ee_atan2`/`ee_mul`/`ee_add`),
+  eliminating a 1-unit heading boundary error at `attract3` `u=2291` (`667` vs
+  PS2's `668`) and extending the `DBGSYNC=1280` draw horizon from `u=2397` to
+  `u=2503` (+106 updates, `0.00000–0.00001` ft across all six players).
 - **Formation restart placement script (`0x4574e2`).** Started `stand::PLACEMENT`
   on `snap_formation` and its one-update `snap_hold` (`FUN_001704e0`), restoring
   native clip-65 root sway during inbound waits and extending the `attract3`

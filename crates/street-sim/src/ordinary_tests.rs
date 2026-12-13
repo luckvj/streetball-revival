@@ -462,3 +462,13 @@ fn ordinary_gait_channel_row_selection_and_stepping() {
     assert_eq!(channel.row, PLACEMENT_ROW);
     assert_eq!(channel.blend_counter, 6);
 }
+
+#[test]
+fn native_heading_uses_ee_chop_rounding_at_integer_boundary() {
+    // At attract3 u=2291, p5 steers toward its defense spot: IEEE
+    // round-to-nearest produces scaled = -357.000000 (667), whereas PS2 EE
+    // chop-toward-zero (`FUN_0018ce78`) produces -356.9999... (668).
+    let p5 = [-19.998_665_f32, 0.0, -9.381_954];
+    let spot = [-15.042_166_f32, 0.0, -5.822_426];
+    assert_eq!(native_heading(p5, spot), 668);
+}
