@@ -188,6 +188,9 @@ fn step_net(
     for &(a, b, rest) in links {
         let d = points[b] - points[a];
         let len = d.length();
+        if len <= 0.0 {
+            continue;
+        }
         let d = d * ((len - rest) / len * 0.5);
         if a < AROUND {
             points[b] -= d * 2.0;
@@ -201,7 +204,7 @@ fn step_net(
         for p in points.iter_mut().skip(AROUND) {
             let v = *p - centre;
             let len = v.length();
-            if len < reach {
+            if len < reach && len > 0.0 {
                 *p = centre + v * (reach / len);
             }
         }
@@ -306,5 +309,15 @@ mod tests {
             .map(|(a, b)| a.distance(*b))
             .fold(0.0, f32::max);
         assert!(out > 0.05, "{out}");
+    }
+
+    #[test]
+    fn ball_centered_on_a_net_point_stays_finite() {
+        let rest = rest_points(Vec3::new(0.0, 10.0, 0.0));
+        let l = links(&rest);
+        let (mut p, mut q) = (rest.clone(), rest.clone());
+        let centre = p[25];
+        step_net(&mut p, &mut q, &l, &[(centre, 0.39)]);
+        assert!(p.iter().all(|v| v.is_finite()));
     }
 }
