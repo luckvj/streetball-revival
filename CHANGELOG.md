@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Formation restart placement script (`0x4574e2`).** Started `stand::PLACEMENT`
+  on `snap_formation` and its one-update `snap_hold` (`FUN_001704e0`), restoring
+  native clip-65 root sway during inbound waits and extending the `attract3`
+  `DBGSYNC=1280` draw horizon from `u=2300` to `u=2397` (+97 updates,
+  `0.00000` ft across standing players).
 - **Crowd cheer parity for diving steals and intercepted passes.** Wired diving
   steals (`dive.rs`) and intercepted passes (`crowd.rs`) through the slot-15
   crowd cheer call (`FUN_0014cb28` -> `FUN_001a63e0`, `0x27`), matching the

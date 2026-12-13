@@ -6225,6 +6225,7 @@ fn snap_formation_resets_channel_and_arms_one_update_snap_hold() {
     w.snap_formation(0);
     assert_eq!(w.players[5].barred, 0);
     assert_eq!(w.players[5].gait_channel.row, 65);
+    assert_eq!(w.players[5].stand.map(|s| s.script), Some(stand::PLACEMENT));
     assert!(w.snap_hold[5].is_some());
 }
 

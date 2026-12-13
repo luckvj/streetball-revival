@@ -2612,6 +2612,7 @@ impl World {
                 p.gait_channel.phase = 0.0;
                 p.gait_channel.blend_counter = 0;
                 p.barred = 0;
+                self.start_stand(i, stand::PLACEMENT);
             }
             // The head's look ([`look`], `0x157d9c`).
             self.head_look(i);
@@ -4975,6 +4976,7 @@ impl World {
                 p.gait_channel.blend_counter = 0;
                 p.barred = 0;
                 self.snap_hold[actor] = Some((p.position, heading));
+                self.start_stand(actor, stand::PLACEMENT);
             }
         }
         let inbounder = actors[possessing_team][plan.order[0]];
