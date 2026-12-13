@@ -4508,11 +4508,13 @@ const IND_RING_SCALE: f32 = 0.2;
 const IND_DOT_SCALE: f32 = 0.05;
 /// Scale of the team disc and star (`ind1.o`, `0x313d9c`: `0.145f`).
 const IND_TEAM_SCALE: f32 = 0.145;
-/// Y heights stacked above the court floor and shadows so layers never Z-fight.
-const IND_DISC_Y: f32 = 0.03;
-const IND_STAR_Y: f32 = 0.04;
-const IND_RING_Y: f32 = 0.05;
-const IND_DOT_Y: f32 = 0.06;
+/// Y heights stacked above the `y = 0` court floor and below `shadow::LIFT`
+/// (`0.03`) so all 4 indicator layers sort cleanly back-to-front and draw
+/// before the player's shadow writes depth.
+const IND_DISC_Y: f32 = 0.008;
+const IND_STAR_Y: f32 = 0.011;
+const IND_RING_Y: f32 = 0.014;
+const IND_DOT_Y: f32 = 0.017;
 
 /// PS2 GS color conversion for `COURTFX` `INDICATOR_CIRCLE [a, r, g, b]`
 /// (`0x313ed8..0x313f14`): RGB in GS `0..128 = 1.0` modulation space, alpha

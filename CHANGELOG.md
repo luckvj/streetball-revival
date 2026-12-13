@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **On-court indicator / shadow depth layering.** Placed the four under-foot
+  indicator layers at `y = 0.008..0.017` below `shadow::LIFT` (`0.03`) and
+  aligned the shadow child's sort origin to `LIFT`, so player shadows blend
+  cleanly over the under-foot indicators instead of depth-clipping them.
+
 ## v0.1.11-beta
 
 Fixes decoding of the disc's `ind1.o` and `ind4.o` floor indicator meshes so

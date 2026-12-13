@@ -219,7 +219,11 @@ fn attach(
                 Name::new("shadow"),
                 Mesh3d(mesh),
                 MeshMaterial3d(material.clone()),
-                Transform::default(),
+                // Place the shadow's sort origin at `LIFT` (matching its lowest
+                // projected vertex) so floor-level transparent overlays below
+                // `LIFT` (such as under-foot player indicators) draw before the
+                // shadow writes depth.
+                Transform::from_xyz(0.0, LIFT, 0.0),
                 NoFrustumCulling,
             ))
             .id();
@@ -259,8 +263,9 @@ fn project(
             _ => Vec::new(),
         };
         let root_matrix = root.to_matrix();
-        // The shadow is the root's child: express it in the root's space.
-        let to_local = root.to_matrix().inverse();
+        // The shadow is the root's child offset by `(0, LIFT, 0)`: express
+        // projected world vertices in the shadow child's local space.
+        let to_local = (root_matrix * Mat4::from_translation(Vec3::Y * LIFT)).inverse();
         let Some(mut mesh) = meshes.get_mut(handle) else {
             continue;
         };
