@@ -44,6 +44,9 @@ fn fold(x: i32) -> i32 {
 
 /// The stick's word (actor+0x88).
 pub(crate) fn stick_word(input: &Input) -> i32 {
+    if let Some(w) = input.word {
+        return i32::from(w) & 0x3ff;
+    }
     let [sx, sz] = input.stick();
     timing::facing_word(crate::math::atan2(sx, sz))
 }

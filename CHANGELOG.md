@@ -5,6 +5,12 @@ its version's part.
 
 ## Unreleased
 
+- **Exact AI stick word in `stick_word` and `guard_stance` (`actor+0x88`).**
+  Used `input.word` directly in `backdown::stick_word` and wired `guard_stance`
+  through it instead of recomputing `atan2` from the quantized `i8` stick,
+  eliminating a 1-unit boundary flip (`726` → `727`) at `attract3` `u=2503` and
+  extending the `DBGSYNC=1280` draw horizon from `u=2503` to `u=2553` (+50
+  updates; +253 updates total past `u=2300`).
 - **EE chop-toward-zero rounding in `native_heading` / `native_atan` (`FUN_0018ce78`).**
   Switched `ordinary::native_atan` and `ordinary::native_heading` to PS2 EE
   chop-toward-zero arithmetic (`math::ee_atan`/`ee_atan2`/`ee_mul`/`ee_add`),

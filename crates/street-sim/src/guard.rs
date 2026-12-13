@@ -166,7 +166,6 @@ impl crate::World {
         if p.action != crate::Action::None {
             return None;
         }
-        let [sx, sz] = input.stick();
         if !input.moves() {
             // The stand path forgets the mode (`0x168170`).
             let g = &mut self.players[i].guard;
@@ -194,7 +193,7 @@ impl crate::World {
         // truncated as `native_heading` is: 224, not the float's 223, for
         // the third attract match's guard at update 654.
         let toward = self.pair_word(i, h, start);
-        let stick = crate::timing::facing_word(crate::math::atan2(sx, sz));
+        let stick = crate::backdown::stick_word(input);
         let still = self.holder_velocity(h) == [0.0; 2];
         let g = &mut self.players[i].guard;
         match record(g, now, stick, toward, still) {
@@ -407,5 +406,24 @@ mod tests {
         assert_eq!(turn_toward(1000, 20, 46), 20);
         assert_eq!(turn_toward(20, 900, 46), 998);
         assert_eq!(turn_toward(20, 30, 46), 30);
+    }
+
+    #[test]
+    fn stick_word_keeps_exact_ai_word_without_stick_quantization() {
+        // At attract3 u=2503, AI pad angle 726 at walk strength 38 quantizes
+        // to an i8 stick whose atan2 rounds to 727, crossing the 415 SIDE_A /
+        // BACK boundary one tick early against toward = 312.
+        let input = crate::Input {
+            stick: [-73, -19],
+            word: Some(726),
+            ..crate::Input::default()
+        };
+        let stick = crate::backdown::stick_word(&input);
+        assert_eq!(stick, 726);
+        let g = Guard {
+            entered: 0,
+            ..Guard::default()
+        };
+        assert_eq!(record(&g, 100, stick, 312, false), Some(flags::SIDE_A));
     }
 }
