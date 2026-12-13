@@ -1649,10 +1649,11 @@ fn whole(
 /// The persons' turbo bars by screen side, `(pad, player)` for up to two
 /// a side, the lower pad first; a side without one shows the first free
 /// pad (from pad 0 on the left, from pad 2 on the right) with its first
-/// player (`FUN_002ad190`, `FUN_002b7498`; the original reads a computer
-/// side's turbo through game `+0xb0`/`+0xbc`, which is not traced: the
-/// rewrite takes the side's first player). Online, where a side seats
-/// three, every person's bar shows, 5P and 6P in the rewrite's colours.
+/// player (`FUN_002ad190`, `FUN_002b7498`: the original reads a computer
+/// side's shared turbo bar through game `+0xb0`/`+0xbc`, which
+/// `street_sim::turbo` keeps synced across all three players on the team,
+/// so the side's first player carries the exact bar). Online, where a side
+/// seats three, every person's bar shows, 5P and 6P in the rewrite's colours.
 pub fn turbo_slots(w: &street_sim::World, control: &Control) -> [Vec<(usize, usize)>; 2] {
     let mut out: [Vec<(usize, usize)>; 2] = Default::default();
     let mut used = [false; MAX_PEOPLE];
