@@ -205,7 +205,7 @@ impl World {
                 }
                 if self.rng.next_u32() % 100 < 11 {
                     self.take_ball(i);
-                    self.events.push(crate::Event::Steal {
+                    self.post(crate::Event::Steal {
                         player: i,
                         from: h,
                         intercepted_pass: false,

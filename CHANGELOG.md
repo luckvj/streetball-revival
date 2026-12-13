@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Crowd cheer parity for diving steals and intercepted passes.** Wired diving
+  steals (`dive.rs`) and intercepted passes (`crowd.rs`) through the slot-15
+  crowd cheer call (`FUN_0014cb28` -> `FUN_001a63e0`, `0x27`), matching the
+  PS2 sound listener's unconditional crowd call on every steal.
 - **On-court indicator / shadow depth layering.** Placed the four under-foot
   indicator layers at `y = 0.008..0.017` below `shadow::LIFT` (`0.03`) and
   aligned the shadow child's sort origin to `LIFT`, so player shadows blend

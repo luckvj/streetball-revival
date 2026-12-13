@@ -23,7 +23,7 @@
 //! | a gamebreaker basket, also | `FUN_001a3b10` → `FUN_001a6b80` | 0x27 |
 //! | a passout's second leg | slot 39 `FUN_001a5d50` | 0x25 |
 //! | a block or goaltend | slot 16 `FUN_001a4ce8` | 0x27 |
-//! | a held-ball steal or a counter | slot 15 `FUN_001a63e0` | 0x27 |
+//! | a steal, intercepted pass, or counter | slot 15 `FUN_001a63e0` | 0x27 |
 //! | a loose ball picked up | slot 17 `FUN_001a65c0` | 0x27 |
 //! | a trick that fakes a defender out | slot 13 `FUN_001a5a78` | 0x29 |
 //! | the tip-off's take | slot 22 `FUN_001a5d10` | 0x25 |
@@ -126,10 +126,7 @@ impl World {
             Event::PassoutBounce { .. }
             | Event::Block { .. }
             | Event::Goaltend { .. }
-            | Event::Steal {
-                intercepted_pass: false,
-                ..
-            }
+            | Event::Steal { .. }
             | Event::Counter { .. }
             | Event::Rebound { .. } => 1,
             _ => 0,
@@ -201,5 +198,27 @@ mod tests {
         assert_eq!(fraction(21, 21), 1.0);
         assert_eq!(fraction(30, 21), 1.0);
         assert_eq!(fraction(7, 0), 7.0 / 21.0 * 0.5 + 0.5);
+    }
+
+    #[test]
+    fn intercepted_pass_steal_cheers_the_crowd() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [0.0, 0.0], 0.0),
+                crate::Player::new(1, [4.0, 0.0], 0.0),
+            ],
+            crate::Rules::default(),
+            7,
+        );
+        w.crowd.groups = 6;
+        w.post(Event::Steal {
+            player: 1,
+            from: 0,
+            intercepted_pass: true,
+        });
+        assert_eq!(w.crowd.calls.len(), 1);
+        assert!(w.crowd.calls[0].cheer);
+        assert_eq!(w.crowd.calls[0].picks.len(), 3);
     }
 }
