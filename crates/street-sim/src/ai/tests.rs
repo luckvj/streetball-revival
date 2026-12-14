@@ -2135,6 +2135,36 @@ fn the_pass_targets_near_the_rim_stand_7_from_it_on_his_line() {
 }
 
 #[test]
+fn predicted_uses_front_pass_target_for_net_in_cut() {
+    let mut w = three_on_three(1);
+    w.players[0].position = [35.7, -1.5];
+    let mut brains: Vec<Brain> = (0..w.players.len()).map(|_| Brain::default()).collect();
+    brains[0].push(Act::CutMove(spots::CutMove {
+        kind: spots::CutKind::NetIn,
+        spot: [19.56, 14.28],
+        stage: true,
+        ..Default::default()
+    }));
+
+    // While within 10 ft of the rim, `predicted` (`FUN_0013b900` -> vt+0x24)
+    // clamps to 10 ft from the rim toward the cut spot (<= 11.0 ft), holding
+    // the PICK_OFF_BALL pass.
+    let (d_near, _) = with_tracked_ctx(&w, |ctx| {
+        let rim = ctx.goal(0);
+        court::dist(rim, plays::predicted(ctx, &brains, 0))
+    });
+    assert!(
+        (d_near - 10.0).abs() < 1e-4,
+        "expected predicted point 10 ft from rim, got {d_near}"
+    );
+
+    // Once beyond 10 ft of the rim, `predicted` returns the cut spot itself.
+    w.players[0].position = [24.0, 10.0];
+    let (ahead_far, _) = with_tracked_ctx(&w, |ctx| plays::predicted(ctx, &brains, 0));
+    assert_eq!(ahead_far, [19.56, 14.28]);
+}
+
+#[test]
 fn the_fast_breaks_pass_wait_runs_through_a_pass_in_the_air() {
     // `FUN_00125c70` runs its checks whoever holds the ball, and
     // `FUN_00126288` counts its wait down before it looks for the holder

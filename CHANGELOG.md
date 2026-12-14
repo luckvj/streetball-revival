@@ -5,6 +5,13 @@ its version's part.
 
 ## Unreleased
 
+- **Front-behavior pass target in `PICK_OFF_BALL` (`FUN_0013b900` -> `vt+0x24`).**
+  Wired `plays::predicted` through `Brain::front_pass_target` (`FUN_00133380`,
+  `vt+0x24`) instead of `ctx.heading_for` (`vt+0x1c`), so `CutKind::NetIn`
+  clamps its predicted point to 10 ft from the rim while the cutter is still
+  within 10 ft (`FUN_00110ae8`). Eliminated the premature `PICK_OFF_BALL` pass
+  at `attract3` `u=2553` and extended the `DBGSYNC=1280` draw horizon from
+  `u=2553` to `u=2635` (+82 updates; +335 updates total past `u=2300`).
 - **Exact AI stick word in `stick_word` and `guard_stance` (`actor+0x88`).**
   Used `input.word` directly in `backdown::stick_word` and wired `guard_stance`
   through it instead of recomputing `atan2` from the quantized `i8` stick,

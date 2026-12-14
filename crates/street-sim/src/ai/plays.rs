@@ -1246,7 +1246,7 @@ impl Play {
                 return;
             }
             let rim = ctx.goal(team);
-            let ahead = predicted(ctx, q);
+            let ahead = predicted(ctx, brains, q);
             let headed = ctx.heading_for(q);
             if super::court::dist(rim, ahead) <= 11.0 || super::court::dist(rim, headed) <= 11.0 {
                 return;
@@ -1987,13 +1987,16 @@ pub(super) fn can_pass_now(ctx: &Ctx, b: &Brain, h: usize, q: i32) -> bool {
 
 /// `FUN_0013b900`: where a player will be: in the air, his landing (the
 /// rewrite reads his place: the sim's jumps keep no frames left); on the
-/// floor, where his front behaviour takes him (`FUN_00133380`, read as
-/// [`Ctx::heading_for`]).
-fn predicted(ctx: &Ctx, j: usize) -> [f32; 2] {
+/// floor, where his front behaviour's pass target (`FUN_00133380`, vt+0x24,
+/// [`Brain::front_pass_target`]) places him, falling back to his current
+/// position.
+pub(super) fn predicted(ctx: &Ctx, brains: &[Brain], j: usize) -> [f32; 2] {
     if ctx.airborne(j) {
         ctx.pos(j)
     } else {
-        ctx.heading_for(j)
+        brains[j]
+            .front_pass_target(ctx.pos(j), ctx.goal(ctx.team(j)))
+            .unwrap_or_else(|| ctx.pos(j))
     }
 }
 
