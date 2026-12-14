@@ -5,6 +5,17 @@ its version's part.
 
 ## Unreleased
 
+- **Running-catch gait rate (`FUN_00163d40` `0x167e8c`) and active-clip live hand (`0x14cc40..0x14cd54`).**
+  Passed the current frame's input into `touch::catching_start` / `catching_begin`
+  and updated `gait_channel.frame_step` (and `rate_store`) from `record_speed`
+  right after `select_gait` before `run_kept` locks channel 0, eliminating
+  `0.041` ft of running-catch clip-root drift on `p0` at `attract3` `u=2607..2635`.
+  Also updated `World::follow_hand` to read the active catch play-out or stand
+  script clip's own hand flags instead of falling through to `stand_hands` during
+  `stand::PLACEMENT`, preventing `p0`'s live hand from flipping from left (`2`)
+  to right (`1`) during the `u=2246` inbound hold and extending the `attract3`
+  `DBGSYNC=1280` draw horizon from `u=2635` to `u=2683` (+48 updates; +383
+  updates total past `u=2300`, with five of six players at `0.00000–0.00003` ft).
 - **Front-behavior pass target in `PICK_OFF_BALL` (`FUN_0013b900` -> `vt+0x24`).**
   Wired `plays::predicted` through `Brain::front_pass_target` (`FUN_00133380`,
   `vt+0x24`) instead of `ctx.heading_for` (`vt+0x1c`), so `CutKind::NetIn`

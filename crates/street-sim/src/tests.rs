@@ -6230,6 +6230,31 @@ fn snap_formation_resets_channel_and_arms_one_update_snap_hold() {
 }
 
 #[test]
+fn follow_hand_skips_stand_hands_while_stand_script_is_active() {
+    let mut w = live(vec![
+        Player::new(0, [-10.0, 0.0], 0.0),
+        Player::new(1, [10.0, 0.0], std::f32::consts::PI),
+    ]);
+    let config = gait_select::GaitConfig {
+        stand_hands: vec![gait_select::HAND_RIGHT; 8],
+        ..Default::default()
+    };
+    w.gait = Some(std::sync::Arc::new(config));
+    w.ball.state = BallState::Held(0);
+    w.players[0].gait_channel.moving = false;
+    w.players[0].gait_channel.hand = 2;
+    w.start_stand(0, stand::PLACEMENT);
+    w.follow_hand(0, None);
+    assert_eq!(
+        w.players[0].gait_channel.hand, 2,
+        "active stand script must not fall through to stand_hands"
+    );
+    w.players[0].stand = None;
+    w.follow_hand(0, None);
+    assert_eq!(w.players[0].gait_channel.hand, 1);
+}
+
+#[test]
 fn air_pass_sets_wanted_to_pelvis_except_when_diving() {
     // `0x1603d4..0x160414` + `0x160eb0`: only a dive in the air
     // (`FUN_0016eab0`: channel 0 on record 71 or 72, with height > 0) keeps

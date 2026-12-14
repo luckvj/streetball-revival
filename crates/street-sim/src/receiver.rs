@@ -374,7 +374,7 @@ impl World {
             p.catch = STAND_ROW as u8;
         }
         if let Some(c) = self.catching.filter(|c| c.player == i) {
-            self.catching_begin(i, c, false);
+            self.catching_begin(i, c, false, None);
         }
         true
     }

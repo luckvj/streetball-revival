@@ -389,7 +389,7 @@ impl World {
     /// his update (`0x15a974`, in the side's update before its tail) and
     /// its first step runs at once (its bits and the blend's start, which
     /// shows the clip it starts from). True when it started this update.
-    pub(crate) fn catching_start(&mut self, i: usize) -> bool {
+    pub(crate) fn catching_start(&mut self, i: usize, current: &crate::Input) -> bool {
         let Some(c) = self.catching_kept(i) else {
             return false;
         };
@@ -408,7 +408,7 @@ impl World {
         if left > p.received_flight || p.height > 0.0 {
             return false;
         }
-        self.catching_begin(i, c, true);
+        self.catching_begin(i, c, true, Some(current));
         true
     }
 
@@ -418,12 +418,19 @@ impl World {
     /// (`0x15a950..0x15a96c`: the script alone, then `0x15ab44`'s clears,
     /// no face: the third attract match's receiver at his spot at update
     /// 1098).
-    pub(crate) fn catching_begin(&mut self, i: usize, mut c: Catching, parked: bool) {
+    pub(crate) fn catching_begin(
+        &mut self,
+        i: usize,
+        mut c: Catching,
+        parked: bool,
+        current: Option<&crate::Input>,
+    ) {
         c.parked = false;
         self.players[i].received_flight = -1;
         // A running catch with `DAT_003d70b0` set (1 on the disc) runs his
         // locomotion first (`FUN_00163d40(actor, 0, 1)`, `0x15aac0`): his
-        // record's selection on the run's stick, its draw before the face's.
+        // record's selection on the run's stick and this update's buttons
+        // (`actor+0x78`), its draw before the face's.
         if parked
             && self.running_catch(i, c.floor)
             && let Some(stick) = self.steer_stick(i)
@@ -431,9 +438,28 @@ impl World {
             let input = crate::Input {
                 stick,
                 word: self.steer_word(i),
-                ..self.previous_inputs[i]
+                ..current.copied().unwrap_or(self.previous_inputs[i])
             };
             self.select_gait(i, &input, false, None);
+            // `FUN_00163d40` (`0x167e8c`) updates channel 0's playback rate
+            // from the selected record's locomotion speed without overwriting
+            // the nonzero velocity (`0x167d58..0x167d80`). Since `run_kept`
+            // locks channel 0 before `players[i].step()` runs, apply that rate
+            // here so channel 0's locked cycle and clip root motion match PS2.
+            let p = &mut self.players[i];
+            if p.gait_channel.moving && p.gait_channel.record.is_some() {
+                let speed = p.record_speed(&input);
+                let scale = p.body().height;
+                let step = crate::ordinary::calculate_gait_frame_step(
+                    p.gait_channel.root_distance,
+                    speed,
+                    scale,
+                );
+                p.gait_channel.frame_step = step;
+                if p.gait_channel.blend_counter == 0 {
+                    p.gait_channel.rate_store = step;
+                }
+            }
         }
         self.begin_script(i, CATCH_ROWS[usize::from(c.row)].script);
         // His face (`FUN_00159190(receiver, 1, fps × 2)`, `0x15ab24..

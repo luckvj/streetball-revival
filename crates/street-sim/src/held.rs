@@ -304,7 +304,7 @@ fn scripted(action: &Action) -> Option<Scripted> {
 /// `land_at` (-1: one update), callback 28's answer `hang`, and what the
 /// last update ran.
 #[allow(clippy::too_many_arguments)]
-fn replay(
+pub(crate) fn replay(
     steps: &'static [Step],
     updates: i32,
     left: bool,

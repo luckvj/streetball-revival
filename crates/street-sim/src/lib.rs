@@ -1939,7 +1939,7 @@ impl World {
                 })
             };
             let run_kept = running(self);
-            let caught_started = self.catching_start(i) || started_at_once;
+            let caught_started = self.catching_start(i, &input) || started_at_once;
             let run_kept = run_kept.or_else(|| running(self));
             // A receiver on a standing catch row (0x4000) stands for it:
             // the row's script, started at the release (`FUN_001611d8`),
@@ -2779,31 +2779,72 @@ impl World {
         if self.ball.state != BallState::Held(i) {
             return;
         }
+        // A caught pass's row plays out on channel 2 (or channel 0 when
+        // standing) while the receiver holds the ball: `0x14cc40..0x14cd54`
+        // reads the ball-holding channel's clip hand flags every update.
+        let clip_flags = if matches!(self.players[i].action, Action::None)
+            && let Some(poses) = self.poses.get()
+        {
+            if let Some(c) = self.catch.filter(|c| c.player == i && self.tick <= c.until)
+                && let Some(row) = timing::CATCH_ROWS.get(usize::from(c.row))
+            {
+                let steps = crate::touch::CATCH_SCRIPTS[usize::from(c.row)];
+                let first = self.players[i]
+                    .channel_start
+                    .filter(|s| s.script == row.script);
+                let (left, side) = first.map_or((false, false), |s| (s.left, s.side));
+                let updates = (self.tick as i64 - c.since as i64 + 1).clamp(0, 600) as i32;
+                let flight = i32::from(c.flight);
+                let shown = crate::held::replay(steps, updates, left, false, side, -1, None, |k| {
+                    (flight - k).clamp(1, 255) as u8
+                })
+                .0
+                .shown();
+                Some(shown.record.filter(|_| shown.blend.is_none()).map(|rec| {
+                    gait_select::hand_flags(poses.state(rec, shown.frame.max(0.0) as i32))
+                }))
+            } else if let Some(s) = self.players[i].stand {
+                let shown = s.run.shown();
+                Some(shown.record.filter(|_| shown.blend.is_none()).map(|rec| {
+                    gait_select::hand_flags(poses.state(rec, shown.frame.max(0.0) as i32))
+                }))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let p = &mut self.players[i];
         let channel = &mut p.gait_channel;
-        let flags = match (ended, &p.action) {
-            // A trick ends on its last wait's frame.
-            (Some((script, frame)), action) if !matches!(action, Action::Trick { .. }) => {
-                config.trick_hand_at(script, channel.trick_side, frame as usize)
+        let flags = if let Some(flags) = clip_flags {
+            flags
+        } else {
+            match (ended, &p.action) {
+                // A trick ends on its last wait's frame.
+                (Some((script, frame)), action) if !matches!(action, Action::Trick { .. }) => {
+                    config.trick_hand_at(script, channel.trick_side, frame as usize)
+                }
+                // Under way: the frame its script shows, on the side the live
+                // hand picked when it started (`FUN_001978b0`'s 0xf8).
+                (_, Action::Trick { id, play }) => {
+                    channel.trick_side = u8::from(play.run.left);
+                    let shown = play.run.shown();
+                    config.trick_hand_at(id.script, channel.trick_side, shown.frame as usize)
+                }
+                // Through a gait blend channel 0 still shows the outgoing
+                // clip (`0x14cc90..0x14cd54` read `+0x50`).
+                (_, Action::None) if channel.moving && channel.blend_counter > 0 => None,
+                (_, Action::None) if channel.moving && channel.record.is_some() => {
+                    config.row_hand(channel.record_row(), channel.phase.max(0.0) as usize)
+                }
+                (_, Action::None)
+                    if !channel.moving && p.stand.is_none() && !config.stand_hands.is_empty() =>
+                {
+                    let frames = &config.stand_hands;
+                    Some(frames[channel.phase.max(0.0) as usize % frames.len()])
+                }
+                _ => None,
             }
-            // Under way: the frame its script shows, on the side the live
-            // hand picked when it started (`FUN_001978b0`'s 0xf8).
-            (_, Action::Trick { id, play }) => {
-                channel.trick_side = u8::from(play.run.left);
-                let shown = play.run.shown();
-                config.trick_hand_at(id.script, channel.trick_side, shown.frame as usize)
-            }
-            // Through a gait blend channel 0 still shows the outgoing
-            // clip (`0x14cc90..0x14cd54` read `+0x50`).
-            (_, Action::None) if channel.moving && channel.blend_counter > 0 => None,
-            (_, Action::None) if channel.moving && channel.record.is_some() => {
-                config.row_hand(channel.record_row(), channel.phase.max(0.0) as usize)
-            }
-            (_, Action::None) if !channel.moving && !config.stand_hands.is_empty() => {
-                let frames = &config.stand_hands;
-                Some(frames[channel.phase.max(0.0) as usize % frames.len()])
-            }
-            _ => None,
         };
         if let Some(flags) = flags {
             channel.hand = gait_select::live_hand(channel.hand, flags);
