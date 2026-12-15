@@ -723,11 +723,13 @@ impl World {
                     None => self.gait_local(i),
                 },
             });
-        let base = {
-            let c = &self.players[i].gait_channel;
-            (self.players[i].stand.is_none() && c.blend_counter > 0)
-                .then(|| c.base.or(c.blend_from.map(|f| f.0)))
-                .flatten()
+        let base = match self.players[i].stand {
+            Some(prev) if prev.run.shown().blend.is_some() => prev.base.or(prev.from.map(|f| f.0)),
+            None if caught.is_none() && self.players[i].gait_channel.blend_counter > 0 => {
+                let c = &self.players[i].gait_channel;
+                c.base.or(c.blend_from.map(|f| f.0))
+            }
+            _ => None,
         };
         self.players[i].stand = Some(Standing {
             script,

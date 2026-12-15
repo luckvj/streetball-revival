@@ -6124,8 +6124,9 @@ fn stand_blend_from_script(s: &stand::Standing) -> bool {
 
 fn stand_blend_from_gait(s: &stand::Standing) -> bool {
     let from_moving = s
-        .from
-        .is_some_and(|(row, _)| gait_select::MOVING_ROWS.contains(&row));
+        .base
+        .or(s.from.map(|(row, _)| row))
+        .is_some_and(|row| gait_select::MOVING_ROWS.contains(&row));
     from_moving && (s.run.tick <= 0 || s.run.blend_counter().is_some())
 }
 

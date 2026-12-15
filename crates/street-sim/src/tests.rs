@@ -6769,3 +6769,35 @@ fn box_out_contact_holds_locomotion_while_steering_toward_boxer() {
     assert_eq!(w.players[1].box_cooldown, (TICK_HZ / 10) as u8);
     assert_eq!(w.players[0].partner, None);
 }
+
+#[test]
+fn interrupted_stand_blend_preserves_gait_base_row() {
+    // On PS2, `channel+0x50` is not overwritten while a blend is in progress.
+    // When a second stand interrupts a first stand that is still blending in
+    // from a moving gait row (e.g. `BOX_OUT` -> `READY` at attract3 u=3301),
+    // `Standing::base` must carry the original moving row forward so a
+    // subsequent walk still enters `RecordStart::Share`.
+    let mut w = live(vec![
+        Player::new(0, [20.0, 0.0], 0.0),
+        Player::new(1, [20.0, 10.0], 0.0),
+    ]);
+    w.players[0].gait_channel.row = 0;
+    w.players[0].gait_channel.blend_counter = 2;
+    w.players[0].gait_channel.blend_from = Some((0, 25.0));
+
+    w.start_stand(0, stand::BOX_OUT);
+    assert_eq!(w.players[0].stand.and_then(|s| s.base), Some(0));
+    // Step once so `BOX_OUT` enters its 6-frame blend (`blend.is_some()`).
+    let _ = w.stand_tick_turning(0, true);
+    assert!(
+        w.players[0]
+            .stand
+            .is_some_and(|s| s.run.shown().blend.is_some())
+    );
+
+    // Interrupt with `READY` before the blend finishes: `base` stays `Some(0)`.
+    w.start_stand(0, stand::READY);
+    let ready = w.players[0].stand.expect("READY stand");
+    assert_eq!(ready.base, Some(0));
+    assert!(crate::stand_blend_from_gait(&ready));
+}

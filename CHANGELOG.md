@@ -5,6 +5,15 @@ its version's part.
 
 ## Unreleased
 
+- **Preserve `channel+0x50` (`Standing::base`) across interrupted stand blends.**
+  Updated `start_stand` to carry `prev.base.or(prev.from.map(|f| f.0))` forward
+  when a new stand interrupts an in-progress stand blend (and gated gait-channel
+  `base` inheritance on `caught.is_none()` so stands starting from action clips
+  do not inherit stale gait rows), and updated `stand_blend_from_gait` to check
+  `s.base.or(s.from)`. Fixed `p4`'s `u=3301..3335` `BOX_OUT` → `READY` →
+  walk row `2` `RecordStart::Share` frame offset and extended the `attract3`
+  `DBGSYNC=1280` draw horizon from `u=3355` to `u=3375` (+20 updates; +1,075
+  updates past `u=2300`, 2,095 consecutive matching updates from `u=1280`).
 - **Box-out locomotion hold (`0x16719c..0x167250`), `box_cooldown` (`actor+0x238`), and `stand_path_with` script row.**
   Passed the ending script's clip row (`script_row`) into `stand_path_with`
   when a callback-1 action (such as a block jump) finishes so defenders do not
