@@ -6338,6 +6338,30 @@ fn dribble_stop_carry_preserves_displacement_across_blend() {
 }
 
 #[test]
+fn stand_script_refreshes_live_hand_before_second_blend() {
+    // `8e f8` reads `actor+0x25c` (live hand) at the moment each blend starts,
+    // so a dribble-stop script that switches hands before jumping into its
+    // idle dribble (`673`/`672`) must pick the updated hand rather than the
+    // stale `s.run.left` from when the script started.
+    let mut w = live(vec![
+        Player::new(0, [8.0, -2.5], 0.0),
+        Player::new(1, [20.0, 0.0], std::f32::consts::PI),
+    ]);
+    w.ball.state = BallState::Held(0);
+    w.players[0].gait_channel.hand = 2;
+    w.start_stand(0, stand::DRIBBLE_STOP_FIRST);
+    // Simulate the stop clip switching live hand from left (2) to right (1).
+    w.players[0].gait_channel.hand = 1;
+    let s = w.players[0].stand.as_mut().unwrap();
+    s.run.pc = 8;
+    s.run.tick = 40;
+    s.run.span = None;
+    w.stand_tick_turning(0, true);
+    let shown = w.players[0].stand.unwrap().run.shown();
+    assert_eq!(shown.record, Some(673));
+}
+
+#[test]
 fn air_pass_sets_wanted_to_pelvis_except_when_diving() {
     // `0x1603d4..0x160414` + `0x160eb0`: only a dive in the air
     // (`FUN_0016eab0`: channel 0 on record 71 or 72, with height > 0) keeps

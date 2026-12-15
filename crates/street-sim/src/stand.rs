@@ -939,6 +939,10 @@ impl World {
             let (body, place) = (self.players[i].body(), self.place(i));
             s.pose(&poses, body, place)
         };
+        // `8e f8` reads the actor's live hand (`actor+0x25c`) when a blend
+        // starts inside a multi-clip stand script (e.g. a dribble stop that
+        // switches hands before blending into its idle dribble).
+        s.run.left = self.players[i].gait_channel.hand == 2;
         let before = s.run.shown();
         let steps = s.steps();
         let height = self.players[i].height;
@@ -980,6 +984,10 @@ impl World {
         if matches!(s.script, WARMUP | KICK | STRETCH) {
             s.run.asked = self.opening_quiet();
         }
+        // `8e f8` reads the actor's live hand (`actor+0x25c`) when a blend
+        // starts inside a multi-clip stand script (e.g. a dribble stop that
+        // switches hands before blending into its idle dribble).
+        s.run.left = self.players[i].gait_channel.hand == 2;
         let before = s.run.shown();
         let steps = s.steps();
         let height = self.players[i].height;

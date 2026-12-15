@@ -5,6 +5,14 @@ its version's part.
 
 ## Unreleased
 
+- **Refresh live hand (`actor+0x25c`) before stepping multi-clip stand scripts.**
+  Updated `stand_first_output` and `stand_tick_turning` to sync `s.run.left`
+  from `gait_channel.hand == 2` before each step so `8e f8` blends inside
+  multi-clip stand scripts (such as dribble stops that switch hands before
+  blending into `673`/`672`) pick the current live hand. Eliminated `p2`'s
+  `u=2919` wrong-hand dribble flip and extended the `attract3` `DBGSYNC=1280`
+  draw horizon from `u=2956` to `u=3289` (+333 updates; +989 updates past
+  `u=2300`, 2,009 consecutive matching updates from `u=1280` to `u=3288`).
 - **Dribble-stop `Step::Carry(1.0)` (`0xaa`) and pre-step `Call(7)` pelvis heading in `stand_tick_turning`.**
   Decoded opcode `0xaa` (`FUN_00194848`) in `trick_disc.rs` and added
   `Carry(1.0)` to all three dribble-stop scripts (`0x443ad4`, `0x443b1e`,
