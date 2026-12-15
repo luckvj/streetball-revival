@@ -5,6 +5,12 @@ its version's part.
 
 ## Unreleased
 
+- **Match PS2 limb trail colour, state bits, and suppression gates (`0x204ff0..0x2051f8`).**
+  Fixed `trails::PASSOUT_BLUE` from `[100, 169, 220, 245]` to the native
+  `[100, 169, 245, 220]` (`0x205048..0x20507c`), added actor state bit 15
+  (`Player::leaping`, `0x16e9e0`) and bit 6 (`Action::Passing`, `0x16e9a0`) to
+  combo-coloured limb trails, and suppressed trails during staged sequences /
+  intros (`FUN_0013e358`) and `Phase::Over` (`game+0xf4 == 9`).
 - **Match PS2 behind-camera off-screen indicator projection (`0x2b6530..0x2b6630`) and Trick Point Challenge game-point hoop check (`0x2b3604..0x2b36ac`).**
   Updated `hud::offscreen_indicators` and `hud::offscreen_placement` to project
   behind-camera players directly from camera-space 2D direction, normalizing

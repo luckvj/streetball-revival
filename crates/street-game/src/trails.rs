@@ -51,8 +51,9 @@ fn level_colour(level: usize) -> [f32; 4] {
     }
 }
 
-/// A passout special's blue (0x204ff0 with the slot-15 flag).
-const PASSOUT_BLUE: [f32; 4] = [100.0, 169.0, 220.0, 245.0];
+/// A passout special's blue (`0x205048..0x20507c`, `0x2051bc..0x2051c8`:
+/// RGBA 100, 169, 245, 220 with the slot-15 flag).
+const PASSOUT_BLUE: [f32; 4] = [100.0, 169.0, 245.0, 220.0];
 
 /// One player's limb ribbon: its bones' past positions, newest first.
 #[derive(Component)]
@@ -130,8 +131,12 @@ fn empty_mesh() -> Mesh {
     .with_inserted_indices(Indices::U32(vec![0, 1, 2]))
 }
 
-/// The colour a player's ribbons glow in now, if they glow.
+/// The colour a player's ribbons glow in now, if they glow (`0x2050e0..0x2051f8`).
 fn glow(w: &street_sim::World, pass_style: &[PassStyle], i: usize) -> Option<[f32; 4]> {
+    // `0x2050f8` (`FUN_0013e358`: staged script) and `0x205108` (`game+0xf4 == 9`: over).
+    if w.sequence.is_some() || matches!(w.phase, street_sim::Phase::Over { .. }) {
+        return None;
+    }
     let p = w.players.get(i)?;
     let passout = matches!(p.action, Action::Passing { .. })
         && matches!(
@@ -141,14 +146,16 @@ fn glow(w: &street_sim::World, pass_style: &[PassStyle], i: usize) -> Option<[f3
     if passout {
         return Some(PASSOUT_BLUE);
     }
-    let moving = match p.action {
-        // Bit 10: a trick move, not the clearout.
-        Action::Trick { .. } => p.action.juking(),
-        Action::Stealing { .. } | Action::Layup { .. } => true,
-        Action::Jumping { .. } => w.ball.state != street_sim::BallState::Loose,
-        Action::Dunking { style, .. } => style != DunkStyle::Putback,
-        _ => false,
-    };
+    // `0x205138..0x205194`: actor+0xa4 bits 6, 12, 7, 13, 15, 10.
+    let moving = p.leaping()
+        || match p.action {
+            // Bit 10: a trick move, not the clearout.
+            Action::Trick { .. } => p.action.juking(),
+            Action::Passing { .. } | Action::Stealing { .. } | Action::Layup { .. } => true,
+            Action::Jumping { .. } => w.ball.state != street_sim::BallState::Loose,
+            Action::Dunking { style, .. } => style != DunkStyle::Putback,
+            _ => false,
+        };
     let level = if w.combo.side == p.team {
         w.combo.ring.depth()
     } else {
@@ -157,11 +164,13 @@ fn glow(w: &street_sim::World, pass_style: &[PassStyle], i: usize) -> Option<[f3
     (moving && level >= 1).then(|| level_colour(level))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sweep(
     time: Res<Time>,
     mut clock: ResMut<Clock>,
     sim: Res<Sim>,
     replay: Res<Replay>,
+    intro: Option<Res<crate::intro::MatchIntro>>,
     players: Query<(&SimPlayer, &Rig)>,
     joints: Query<&GlobalTransform>,
     mut ribbons: Query<(&mut Ribbon, &Mesh3d, &mut Visibility)>,
@@ -177,9 +186,9 @@ fn sweep(
         return;
     }
     let w = &sim.world;
-    let replaying = replay.playing.is_some();
+    let suppressed = replay.playing.is_some() || !crate::intro::finished(intro);
     for (mut ribbon, mesh, mut visibility) in &mut ribbons {
-        let colour = if replaying {
+        let colour = if suppressed {
             None
         } else {
             glow(w, &sim.pass_style, ribbon.player)
@@ -281,5 +290,66 @@ mod tests {
         build(&mut mesh, &ribbon);
         assert_eq!(mesh.count_vertices(), 8);
         assert_eq!(mesh.indices().map(|i| i.len()), Some(3 * 6));
+    }
+
+    #[test]
+    fn glow_matches_native_passout_blue_states_and_gates() {
+        use street_sim::{Hoop, Phase, Player, Rules, World, combo::Slot};
+
+        assert_eq!(PASSOUT_BLUE, [100.0, 169.0, 245.0, 220.0]);
+
+        let mut w = World::new(
+            Hoop::native(),
+            vec![
+                Player::new(0, [-10.0, 0.0], 0.0),
+                Player::new(1, [10.0, 0.0], 0.0),
+            ],
+            Rules::default(),
+            1,
+        );
+        let styles = [PassStyle::Normal, PassStyle::Normal];
+
+        // Seed a 1-link combo on team 0.
+        w.combo.side = 0;
+        w.combo.ring.push(Slot {
+            class: 10,
+            extra: 0,
+            tick: 1,
+            value: 500,
+            span: 0,
+        });
+
+        // Bit 6: ordinary pass glows in combo colour during an active chain.
+        w.players[0].action = Action::Passing {
+            elapsed: 0.0,
+            row: 0,
+            tick: 1,
+        };
+        assert_eq!(glow(&w, &styles, 0), Some(level_colour(1)));
+
+        // Passout special glows PASSOUT_BLUE (`0x205048..0x20507c`).
+        let passout_styles = [PassStyle::Glass, PassStyle::Normal];
+        assert_eq!(glow(&w, &passout_styles, 0), Some(PASSOUT_BLUE));
+
+        // Bit 15: alley-oop leaper glows during a combo (`0x16e9e0`).
+        w.players[0].action = Action::Dunking {
+            hoop: 0,
+            elapsed: 0.0,
+            from: [0.0; 2],
+            to: [0.0; 2],
+            style: DunkStyle::Putback,
+            layup: false,
+            tick: 1,
+            release: 20,
+            end: 30,
+            row: street_sim::timing::MOVE_ROWS.len() as u8,
+            hang: None,
+        };
+        assert!(w.players[0].leaping());
+        assert_eq!(glow(&w, &styles, 0), Some(level_colour(1)));
+
+        // `game+0xf4 == 9` (`Phase::Over`) suppresses trails (`0x205108`).
+        w.phase = Phase::Over { winner: 0 };
+        assert_eq!(glow(&w, &styles, 0), None);
     }
 }
