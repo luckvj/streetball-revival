@@ -6801,3 +6801,29 @@ fn interrupted_stand_blend_preserves_gait_base_row() {
     assert_eq!(ready.base, Some(0));
     assert!(crate::stand_blend_from_gait(&ready));
 }
+
+#[test]
+fn block_jump_clears_active_stand_and_box_out() {
+    // `FUN_0015d3a0` / `FUN_0019c2f8` replaces channel 0's stand script when a
+    // block jump starts, just like the rebound jump branch (`lib.rs:3878`).
+    // Leaving `p.stand` active let `stand_tick` / `stand_replant` swing a
+    // blocking defender around his old stand's planted foot on the first tick
+    // of the jump (attract3 p5 at u=3185).
+    let mut w = live(vec![
+        Player::new(0, [20.0, 0.0], restart::heading_radians(768)),
+        Player::new(1, [18.0, 0.0], restart::heading_radians(256)),
+    ]);
+    w.possession = 0;
+    w.ball.hold(0);
+    w.start_stand(1, stand::READY);
+    w.players[1].boxing = true;
+    assert!(w.players[1].stand.is_some());
+
+    // Without disc poses, `jump_press` takes the fallback block branch; verify
+    // the fallback branch also clears `stand` / `boxing` / `boxed`.
+    step_all(&mut w, &[(1, buttons(button::JUMP))], 1);
+    assert!(matches!(w.players[1].action, Action::Jumping { .. }));
+    assert!(w.players[1].stand.is_none());
+    assert!(!w.players[1].boxing);
+    assert!(!w.players[1].boxed);
+}

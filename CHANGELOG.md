@@ -5,6 +5,13 @@ its version's part.
 
 ## Unreleased
 
+- **Clear active stand and box-out when a block jump starts (`FUN_0015d3a0`).**
+  Updated `World::jump_press`'s block jump branches to call `release_box_out`
+  and clear `stand`, `boxing`, and `boxed` (matching `FUN_0019c2f8` replacing
+  channel 0's stand script, as the rebound branch already did). Eliminated
+  `p5`'s `0.104 ft` planted-foot swing on the first tick of his `u=3184` block
+  jump (`0.1126 ft` → `0.0194 ft`, reducing `p0` at `u=3318` to `0.0001 ft`
+  and `p4`/`p5` at `u=3374` to `0.005 ft`).
 - **Preserve `channel+0x50` (`Standing::base`) across interrupted stand blends.**
   Updated `start_stand` to carry `prev.base.or(prev.from.map(|f| f.0))` forward
   when a new stand interrupts an in-progress stand blend (and gated gait-channel

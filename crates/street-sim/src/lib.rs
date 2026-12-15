@@ -3883,14 +3883,24 @@ impl World {
             // `FUN_0015d3a0`'s script ([`block`]); the turbo block
             // without half a bar is no jump at all.
             let jump = self.start_block_jump(i, turbos)?;
-            self.players[i].action = Action::Jumping {
+            self.release_box_out(i);
+            let p = &mut self.players[i];
+            p.stand = None;
+            p.boxing = false;
+            p.boxed = false;
+            p.action = Action::Jumping {
                 elapsed: 0.0,
                 high: jump.turbo,
                 block: Some(jump),
             };
         } else {
             let high = turbos >= 2 && self.spend_turbo(i, TURBO_BLOCK_TURBO);
-            self.players[i].action = Action::Jumping {
+            self.release_box_out(i);
+            let p = &mut self.players[i];
+            p.stand = None;
+            p.boxing = false;
+            p.boxed = false;
+            p.action = Action::Jumping {
                 elapsed: 0.0,
                 high,
                 block: None,
