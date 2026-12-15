@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Suppress head-turn overrides during staged sequences/intros and reset on new matches (`head_turn.rs`).**
+  Updated `head_turn::turn_heads` to skip bone-21 head-look overrides while a
+  staged Level 2 Gamebreaker sequence (`w.sequence.is_some()`) or court intro
+  is playing, and to reset per-player `Turn` state when `w.tick < t.tick` so
+  a new match never inherits stale head rotations from the previous match.
 - **Record and slerp ball orientation in instant and gamebreaker replays (`tape.rs`, `view::sync_ball`).**
   Added `ball_rotation: Option<Quat>` to `tape::Frame` and slerped it between
   recorded replay frames in `view::sync_ball` so the ball continues spinning

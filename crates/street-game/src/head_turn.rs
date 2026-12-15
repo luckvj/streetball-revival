@@ -45,12 +45,16 @@ pub(crate) fn world_of(
 pub fn turn_heads(
     sim: Res<Sim>,
     tape: Option<Res<Tape>>,
+    intro: Option<Res<crate::intro::MatchIntro>>,
     players: Query<(&SimPlayer, &Rig)>,
     mut nodes: Query<(&mut Transform, Option<&ChildOf>)>,
     cameras: Query<&GlobalTransform, With<Camera3d>>,
     mut turns: Local<Vec<Turn>>,
 ) {
-    if tape.as_deref().is_some_and(|t| t.replaying()) {
+    if tape.as_deref().is_some_and(|t| t.replaying())
+        || sim.world.sequence.is_some()
+        || !crate::intro::finished(intro)
+    {
         return;
     }
     let w = &sim.world;
@@ -78,6 +82,9 @@ pub fn turn_heads(
         }
         let look = player.look;
         let t = &mut turns[i];
+        if w.tick < t.tick {
+            *t = Turn::default();
+        }
         if t.picks != look.picks {
             t.picks = look.picks;
             if look.aim == Aim::Clear {
@@ -138,5 +145,60 @@ pub fn turn_heads(
         if let Ok((mut transform, _)) = nodes.get_mut(joint) {
             transform.rotation = q;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+    use street_sim::{Hoop, Player, Rules, World};
+
+    #[test]
+    fn turn_heads_skips_staged_sequences() {
+        let mut app = App::new();
+        let mut w = World::new(
+            Hoop::native(),
+            vec![Player::new(0, [0.0, 0.0], 0.0)],
+            Rules::default(),
+            1,
+        );
+        w.players[0].look.aim = Aim::Point([10.0, 6.0, 0.0]);
+        w.players[0].look.picks = 1;
+        w.tick = 1;
+        w.sequence = Some(street_sim::gamebreaker::Sequence {
+            script: 0,
+            shooter: 0,
+            team: 0,
+            level: 2,
+            frame: 0,
+            held: 0,
+            actors: [None; 7],
+            native_clocks: [None; 7],
+            resume_pending: false,
+            finishing: 0,
+        });
+        app.insert_resource(Sim {
+            world: w,
+            inputs: Vec::new(),
+            call: String::new(),
+            pass_style: Vec::new(),
+        });
+        let world = app.world_mut();
+        let joints: Vec<Entity> = (0..=HEAD)
+            .map(|_| world.spawn(Transform::default()).id())
+            .collect();
+        let sentinel = Quat::from_rotation_x(0.42);
+        world.get_mut::<Transform>(joints[HEAD]).unwrap().rotation = sentinel;
+        world.spawn((
+            SimPlayer(0),
+            Transform::default(),
+            Rig::new(joints.clone(), &street_assets::eagl::Skeleton::default()),
+        ));
+        world.run_system_once(turn_heads).unwrap();
+        assert_eq!(
+            world.get::<Transform>(joints[HEAD]).unwrap().rotation,
+            sentinel
+        );
     }
 }
