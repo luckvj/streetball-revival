@@ -1349,13 +1349,12 @@ fn reset_meter(m: &mut MeterView) {
     m.drain = None;
 }
 
-/// The game-point line's condition (`FUN_002b3048`): Onscreen Help on and
-/// not over the combo line or the violation; in a points game (kind 1)
-/// both sides a point from the target ("win by two"); in a Trick Point
-/// Challenge (kind 2) the person's side with the ball holding the target's
-/// trick points and more than the other ("score now for win"; the original
-/// also asks which side stands nearer the ball, the rewrite takes the
-/// possession).
+/// The game-point line's condition (`FUN_002b3048`, `0x2b3548..0x2b36ac`):
+/// Onscreen Help on and not over the combo line or the violation; in a points
+/// game (kind 1) both sides a point from the target ("win by two"); in a Trick
+/// Point Challenge (kind 2) the person's side with the ball holding the target's
+/// trick points, more than the other, and with the ball closer to its attack
+/// hoop (`FUN_00140518`) than the other hoop ("score now for win").
 fn game_point(
     w: &street_sim::World,
     control: &Control,
@@ -1371,7 +1370,13 @@ fn game_point(
         Goal::TrickPoints(n) => {
             let us = w.teams[w.possession].trick_points;
             let them = w.teams[1 - w.possession].trick_points;
-            w.teams[w.possession].human && us >= n && us > them
+            let attack = w.hoops[w.possession].rim[0];
+            let own = w.hoops[1 - w.possession].rim[0];
+            let bx = w.ball.position[0];
+            w.teams[w.possession].human
+                && us >= n
+                && us > them
+                && (bx - attack).abs() < (bx - own).abs()
         }
         Goal::Gamebreaker(_) => false,
     }
@@ -2042,9 +2047,18 @@ pub(crate) fn draw(
 pub fn offscreen_placement(x: f32, y: f32, behind: bool) -> Option<(Vec2, usize)> {
     use data::offind::*;
     let (mut x, mut y) = if behind {
-        let dx = 320.0 - x;
-        let dy = 240.0 - y;
-        (320.0 + dx * 100.0, 240.0 + dy * 100.0)
+        let mut dx = 320.0 - x;
+        let mut dy = 240.0 - y;
+        let len = dx.hypot(dy);
+        if len < 0.001 {
+            // `0x2b65c0..0x2b65d0`: fallback to South (`vy = -1.0` scaled by `-1260.0`).
+            dx = 0.0;
+            dy = 1.0;
+        } else {
+            dx /= len;
+            dy /= len;
+        }
+        (320.0 + dx * 1260.0, 240.0 + dy * 1260.0)
     } else {
         (x, y)
     };
@@ -2092,12 +2106,21 @@ fn offscreen_indicators(
             continue;
         };
         let pos = Vec3::new(p.position[0], p.height, p.position[1]);
-        let behind = (pos - eye.translation()).dot(forward) <= 0.0;
-        let Some(ndc) = camera.world_to_ndc(eye, pos) else {
-            continue;
+        let rel = pos - eye.translation();
+        let behind = rel.dot(forward) <= 0.0;
+        let (lx, ly) = if behind {
+            // `0x2b6530..0x2b6630`: project camera-space 2D direction directly so
+            // players on or behind the camera plane never disappear when `world_to_ndc`
+            // fails or nears `(320, 240)`.
+            let vx = rel.dot(eye.right().as_vec3());
+            let vy = -rel.dot(eye.up().as_vec3());
+            (320.0 - vx, 240.0 - vy)
+        } else {
+            let Some(ndc) = camera.world_to_ndc(eye, pos) else {
+                continue;
+            };
+            ((ndc.x * 0.5 + 0.5) * 640.0, (0.5 - ndc.y * 0.5) * 480.0)
         };
-        let lx = (ndc.x * 0.5 + 0.5) * 640.0;
-        let ly = (0.5 - ndc.y * 0.5) * 480.0;
         let Some((at, dir)) = offscreen_placement(lx, ly, behind) else {
             continue;
         };
@@ -3175,7 +3198,54 @@ mod tests {
             offscreen_placement(700.0, 500.0, false),
             Some((Vec2::new(558.0, 403.0), 7)) // SE
         );
-        // Behind camera always shows clamped to the opposite edge.
+        // Behind camera always shows clamped to the opposite edge, including directly behind.
         assert!(offscreen_placement(300.0, 200.0, true).is_some());
+        assert_eq!(
+            offscreen_placement(320.0, 240.0, true),
+            Some((Vec2::new(320.0, 403.0), 6)) // S fallback (`0x2b65c0..0x2b65d0`)
+        );
+        assert_eq!(
+            offscreen_placement(319.5, 240.0, true),
+            Some((Vec2::new(558.0, 240.0), 4)) // E
+        );
+    }
+
+    #[test]
+    fn trick_point_game_point_requires_ball_closer_to_attack_hoop() {
+        let mut w = street_sim::World::new(
+            street_sim::Hoop::native(),
+            vec![
+                street_sim::Player::new(0, [-10.0, 0.0], 0.0),
+                street_sim::Player::new(1, [10.0, 0.0], 0.0),
+            ],
+            street_sim::Rules {
+                goal: Goal::TrickPoints(100_000),
+                ..Default::default()
+            },
+            1,
+        );
+        w.possession = 0;
+        w.teams[0].human = true;
+        w.teams[0].trick_points = 100_000;
+        w.teams[1].trick_points = 50_000;
+        let control = Control::new(&[], false, &w);
+        let opts = street_sim::records::Settings {
+            help: true,
+            ..Default::default()
+        };
+
+        // Ball in own backcourt (closer to own hoop): hidden.
+        let own = w.hoops[1].rim[0];
+        let attack = w.hoops[0].rim[0];
+        w.ball.position[0] = own * 0.5;
+        assert!(!game_point(&w, &control, &opts, false, false));
+
+        // Ball at midcourt (equidistant): hidden (`c.olt.s`).
+        w.ball.position[0] = 0.0;
+        assert!(!game_point(&w, &control, &opts, false, false));
+
+        // Ball in attack frontcourt (closer to attack hoop): shown.
+        w.ball.position[0] = attack * 0.5;
+        assert!(game_point(&w, &control, &opts, false, false));
     }
 }

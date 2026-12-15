@@ -5,6 +5,14 @@ its version's part.
 
 ## Unreleased
 
+- **Match PS2 behind-camera off-screen indicator projection (`0x2b6530..0x2b6630`) and Trick Point Challenge game-point hoop check (`0x2b3604..0x2b36ac`).**
+  Updated `hud::offscreen_indicators` and `hud::offscreen_placement` to project
+  behind-camera players directly from camera-space 2D direction, normalizing
+  and scaling by `1260.0` with the PS2 South fallback (`len < 0.001`) so
+  players directly behind or on the camera plane never disappear. Updated
+  `hud::game_point` for Trick Point Challenge (`Goal::TrickPoints`) to require
+  the ball to be strictly closer to the possessing side's attack hoop than the
+  other hoop (`FUN_00140518` + `0x18cdb0`).
 - **Track actor pelvis XZ (`FUN_0019cce8`, `0x314ab8` / `0x314b0c`) for 3D on-court player indicators.**
   Updated `view::sync_indicator` to place the team disc/star, 1P..4P 4-quadrant
   ring, and shot-range center dot at `World::actor_pose(slot)`'s root/pelvis XZ
