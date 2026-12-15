@@ -4562,6 +4562,19 @@ pub fn shot_dot_colour(tier: u8) -> Color {
     }
 }
 
+/// Floor XZ for an actor's 3D on-court indicators (`0x314ab8`, `0x314b0c`):
+/// reads the actor's model world root/pelvis XZ (`FUN_0019cce8(actor+0x108)`,
+/// `model+0x20` with `y = 0`) so the ring, shot dot, and team disc/star stay
+/// centered under the player's body during dunks, dives, tricks, and stands;
+/// falls back to `p.position` when disc poses are unavailable.
+pub fn indicator_xz(world: &street_sim::World, slot: usize) -> [f32; 2] {
+    if let Some(pose) = world.actor_pose(slot) {
+        let root = pose.joints[0].position;
+        return [root[0], root[2]];
+    }
+    world.players[slot].position
+}
+
 /// Which team gets the 3 under-foot team discs + stars (`0x314a0c`):
 /// team 1 if any human controls a player on team 1, else team 0 if any
 /// human controls a player on team 0, else `None` (demo / CPU vs CPU).
@@ -4725,12 +4738,23 @@ pub fn sync_indicator(
             }
         }
     }
+    let mut xz_cache: [Option<[f32; 2]>; 6] = [None; 6];
+    let mut xz_of = |s: usize| -> [f32; 2] {
+        if let Some(cached) = xz_cache.get(s).and_then(|c| *c) {
+            return cached;
+        }
+        let xz = indicator_xz(&sim.world, s);
+        if let Some(slot) = xz_cache.get_mut(s) {
+            *slot = Some(xz);
+        }
+        xz
+    };
     for (ti, mut transform, mut visibility) in &mut team_inds {
         *visibility = match team_slots[ti.slot] {
             Some(s) => {
-                let p = &sim.world.players[s];
+                let xz = xz_of(s);
                 let y = if ti.star { IND_STAR_Y } else { IND_DISC_Y };
-                transform.translation = Vec3::new(p.position[0], y, p.position[1]);
+                transform.translation = Vec3::new(xz[0], y, xz[1]);
                 Visibility::Visible
             }
             None => Visibility::Hidden,
@@ -4739,8 +4763,8 @@ pub fn sync_indicator(
     for (Indicator(k), mut transform, mut visibility) in &mut rings {
         *visibility = match seat(*k).filter(|_| !staged) {
             Some(s) => {
-                let p = &sim.world.players[s];
-                transform.translation = Vec3::new(p.position[0], IND_RING_Y, p.position[1]);
+                let xz = xz_of(s);
+                transform.translation = Vec3::new(xz[0], IND_RING_Y, xz[1]);
                 Visibility::Visible
             }
             None => Visibility::Hidden,
@@ -4749,8 +4773,8 @@ pub fn sync_indicator(
     for (ShotDot(k), mat_handle, mut transform, mut visibility) in &mut dots {
         *visibility = match seat(*k).filter(|&s| !staged && sim.world.handler() == Some(s)) {
             Some(s) => {
-                let p = &sim.world.players[s];
-                transform.translation = Vec3::new(p.position[0], IND_DOT_Y, p.position[1]);
+                let xz = xz_of(s);
+                transform.translation = Vec3::new(xz[0], IND_DOT_Y, xz[1]);
                 let tier = sim.world.shot_indicator_tier(s);
                 if let Some(mut mat) = materials.get_mut(&mat_handle.0) {
                     mat.base_color = shot_dot_colour(tier);
@@ -7985,5 +8009,7 @@ mod camera_pose_tests {
             super::team_indicator_side(&[(0, 0, 0), (1, 1, 3)], &w),
             Some(1)
         );
+        // Without disc poses, `indicator_xz` falls back to `p.position`.
+        assert_eq!(super::indicator_xz(&w, 2), [0.0, 2.0]);
     }
 }

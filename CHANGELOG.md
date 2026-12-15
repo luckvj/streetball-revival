@@ -5,6 +5,12 @@ its version's part.
 
 ## Unreleased
 
+- **Track actor pelvis XZ (`FUN_0019cce8`, `0x314ab8` / `0x314b0c`) for 3D on-court player indicators.**
+  Updated `view::sync_indicator` to place the team disc/star, 1P..4P 4-quadrant
+  ring, and shot-range center dot at `World::actor_pose(slot)`'s root/pelvis XZ
+  (`model+0x20`, `y = 0`), falling back to `p.position` without disc poses, so
+  on-court indicators stay centered under the player's body through dunks,
+  layups, dives, tricks, and stands.
 - **Clear active stand and box-out when a block jump starts (`FUN_0015d3a0`).**
   Updated `World::jump_press`'s block jump branches to call `release_box_out`
   and clear `stand`, `boxing`, and `boxed` (matching `FUN_0019c2f8` replacing
