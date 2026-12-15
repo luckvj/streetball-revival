@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Match PS2 gamebreaker ball streamer UV scroll rate (`0x1f856c..0x1f85a4`).**
+  Fixed `ballfx.rs` to advance the streamer UV phase by `0.6 / 60.0` (`0.01`
+  per frame, 0.6 repeats/second) rather than `1.0 / 60.0 / 0.6` (`0.0278` per
+  frame, 2.78× too fast).
 - **Match PS2 limb trail colour, state bits, and suppression gates (`0x204ff0..0x2051f8`).**
   Fixed `trails::PASSOUT_BLUE` from `[100, 169, 220, 245]` to the native
   `[100, 169, 245, 220]` (`0x205048..0x20507c`), added actor state bit 15

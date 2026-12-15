@@ -26,8 +26,9 @@
 //! its heading, drawn while the ball's state is 2 (a gamebreaker) as a
 //! ribbon faced to the camera: over its first 6.25 feet it widens from 0.25
 //! to 1.5, waves across by `0.2 (1 - t) sin(3 pi t)`, and fades from half
-//! opacity to nothing; `flag.ssh` runs along it, scrolling one repeat every
-//! 0.6 seconds. Normal alpha blending (GS ALPHA 0x44).
+//! opacity to nothing; `flag.ssh` runs along it, scrolling 0.6 repeats a
+//! second (`0x1f856c..0x1f85a4`: `0.6 / fps` per frame). Normal alpha blending
+//! (GS ALPHA 0x44).
 //!
 //! None of these shows in replays. The sparks' update runs once a frame
 //! after the gameplay and draws from the game's shared generator in the
@@ -66,7 +67,14 @@ const STREAMER_POINTS: usize = 40;
 const STREAMER_LENGTH: f32 = 6.25;
 const STREAMER_WIDTH: (f32, f32) = (0.25, 1.5);
 const STREAMER_ALPHA: f32 = 0.5;
+/// Repeats per second (`0x1f8570`: `0.6 / fps` per frame).
 const STREAMER_SCROLL: f32 = 0.6;
+
+/// Advance the streamer's UV phase by one 60 Hz frame (`0x1f856c..0x1f85a4`).
+fn streamer_phase_step(phase: f32) -> f32 {
+    let next = phase + STREAMER_SCROLL / RATE;
+    if next > 1.0 { next - 1.0 } else { next }
+}
 
 /// What the ball is doing, for the sparks (the ball's +0x1a0).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -403,7 +411,7 @@ fn step(
                 s.past.insert(0, (at, moved.normalize()));
                 s.past.truncate(STREAMER_POINTS);
             }
-            s.phase = (s.phase + 1.0 / RATE / STREAMER_SCROLL).fract();
+            s.phase = streamer_phase_step(s.phase);
         }
         // The trail: a point a frame while a special pass flies.
         let on = !replaying && trailing(w, &sim.pass_style);
@@ -628,5 +636,12 @@ mod tests {
         let width = |k: usize| Vec3::from(p[2 * k]).distance(Vec3::from(p[2 * k + 1]));
         assert!((width(0) - 0.25).abs() < 1e-4);
         assert!((width(13) - 1.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn streamer_phase_advances_by_native_0_6_per_second() {
+        // `0x1f856c..0x1f85a4`: `phase += 0.6 / 60.0`, wrapping past 1.0.
+        assert!((streamer_phase_step(0.0) - 0.01).abs() < 1e-6);
+        assert!((streamer_phase_step(0.995) - 0.005).abs() < 1e-6);
     }
 }
