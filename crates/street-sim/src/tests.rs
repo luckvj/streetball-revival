@@ -6312,6 +6312,32 @@ fn post_call_start_runs_after_stand_path_on_press_update() {
 }
 
 #[test]
+fn dribble_stop_carry_preserves_displacement_across_blend() {
+    // Dribble-stop scripts (`0x443ad4`, `0x443b1e`, `0x443b68`) execute
+    // `aa 00 00 80 3f` (`Step::Carry(1.0)`, `FUN_00194848`) after `Call(7)`,
+    // carrying `flight.moved` (`actor+0x220`) into `coast` through the 6-frame
+    // blend into the idle dribble stand.
+    let mut w = live(vec![
+        Player::new(0, [9.0, -6.0], 0.0),
+        Player::new(1, [20.0, 0.0], std::f32::consts::PI),
+    ]);
+    w.ball.state = BallState::Held(0);
+    w.start_stand(0, stand::DRIBBLE_STOP_FIRST + 1);
+    let s = w.players[0].stand.as_mut().unwrap();
+    // Advance directly to the `Call(7)` / `Carry(1.0)` / `Jump(11)` transition.
+    s.run.pc = 8;
+    s.run.tick = 60;
+    s.run.span = None;
+    w.players[0].flight.moved = [-0.005, 0.0, -0.007];
+    w.stand_tick_turning(0, true);
+    let coast = w.players[0].stand.unwrap().coast;
+    assert!((coast[0] - -0.005).abs() < 1e-6);
+    assert!((coast[1] - -0.007).abs() < 1e-6);
+    assert!((w.players[0].position[0] - 8.995).abs() < 1e-5);
+    assert!((w.players[0].position[1] - -6.007).abs() < 1e-5);
+}
+
+#[test]
 fn air_pass_sets_wanted_to_pelvis_except_when_diving() {
     // `0x1603d4..0x160414` + `0x160eb0`: only a dive in the air
     // (`FUN_0016eab0`: channel 0 on record 71 or 72, with height > 0) keeps

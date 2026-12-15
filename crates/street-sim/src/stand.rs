@@ -965,6 +965,7 @@ impl World {
         let Some(mut s) = self.players[i].stand else {
             return false;
         };
+        let before_pos = self.players[i].position;
         let poses = self.poses.arc();
         // The model as the channel shows it: before the first blend, the
         // clip the script started on.
@@ -1039,6 +1040,12 @@ impl World {
                 // `97` (`FUN_001947a0`): the velocity zeroed.
                 Step::Stop => s.coast = [0.0; 2],
                 Step::Scale(k) => s.coast = s.coast.map(|c| c * k),
+                // `aa k` (`FUN_00194848`): velocity = k * last update's
+                // displacement (actor+0x220).
+                Step::Carry(k) => {
+                    let m = self.players[i].flight.moved;
+                    s.coast = [m[0] * k, m[2] * k];
+                }
                 _ => {}
             }
         }
@@ -1080,13 +1087,21 @@ impl World {
             p.position[1] += at[1] - (a[2] + b[2]) * 0.5;
         }
         if ran.face
-            && let Some(poses) = self.poses.get()
-            && let Some(pose) = s.pose(poses, self.players[i].body(), self.place(i))
+            && let Some(pose) = prev.or_else(|| {
+                let poses = self.poses.get()?;
+                s.pose(poses, self.players[i].body(), self.place(i))
+            })
         {
             self.players[i].wanted =
                 crate::restart::heading_radians(crate::trick::pelvis_word(&pose));
         }
-        self.players[i].stand = (!s.run.done).then_some(s);
+        let p = &mut self.players[i];
+        p.flight.moved = [
+            p.position[0] - before_pos[0],
+            0.0,
+            p.position[1] - before_pos[1],
+        ];
+        p.stand = (!s.run.done).then_some(s);
         // Its last steps' callback 1 runs the locomotion in this channel
         // step (the hand switch's `83 01`: the third attract match's faker
         // at update 866 picks his run again).

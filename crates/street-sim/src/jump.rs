@@ -646,13 +646,21 @@ impl World {
     pub(crate) fn flight_tick(&mut self, i: usize, at: [f32; 2]) {
         let action = self.players[i].action;
         if !scripted(&action) {
-            self.players[i].flight = Flight::default();
+            let moved = self.players[i].flight.moved;
+            self.players[i].flight = Flight {
+                moved,
+                ..Flight::default()
+            };
             self.rim_hands(i, false);
             return;
         }
         let mut f = self.players[i].flight;
         let Some(mut m) = self.move_steps(i, f.landing) else {
-            self.players[i].flight = Flight::default();
+            let moved = self.players[i].flight.moved;
+            self.players[i].flight = Flight {
+                moved,
+                ..Flight::default()
+            };
             self.rim_hands(i, false);
             return;
         };

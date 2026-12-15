@@ -5,6 +5,16 @@ its version's part.
 
 ## Unreleased
 
+- **Dribble-stop `Step::Carry(1.0)` (`0xaa`) and pre-step `Call(7)` pelvis heading in `stand_tick_turning`.**
+  Decoded opcode `0xaa` (`FUN_00194848`) in `trick_disc.rs` and added
+  `Carry(1.0)` to all three dribble-stop scripts (`0x443ad4`, `0x443b1e`,
+  `0x443b68`) in `stand_tables.rs`, preserved `flight.moved` (`actor+0x220`)
+  across `Action::None` in `jump::flight_tick`, and updated `stand_tick_turning`
+  to handle `Step::Carry` and read the pre-step pose (`prev`, `FUN_00154230`)
+  for `Call(7)` (`ran.face`). Eliminated `p0`'s `u=2750..2800` dribble-stop
+  position and heading drift (`0.00000` ft) and extended the `attract3`
+  `DBGSYNC=1280` draw horizon from `u=2873` to `u=2956` (+83 updates; +656
+  updates total past `u=2300`, 1,676 consecutive matching updates from `u=1280`).
 - **Split `post_call_release` (`0x15ad84`) and `post_call_start` (`0x15b544`) around locomotion (`0x15b084`).**
   Moved `post_call_start` (`post_call_for_ball_2`) after `stand_path` while
   keeping `post_call_release` before locomotion, matching the PS2 update order

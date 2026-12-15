@@ -714,7 +714,12 @@ impl Disc {
                 out.push(Step::StayUp(self.unaligned(p) as u16));
                 p + 4
             }
-            0x86 | 0x91 | 0xa2 | 0xa4 | 0xaa => p + 4,
+            // `aa k` (`FUN_00194848`): carry last update's displacement into velocity.
+            0xaa => {
+                out.push(Step::Carry(f32::from_bits(self.unaligned(p))));
+                p + 4
+            }
+            0x86 | 0x91 | 0xa2 | 0xa4 => p + 4,
             0x9f
             | 0x8b
             | 0xa3
