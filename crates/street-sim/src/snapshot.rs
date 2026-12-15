@@ -130,7 +130,7 @@ use crate::{
 /// 127: the restart's hold on a recovering man's stick
 /// ([`crate::World::recover_count`]); 128: the gait channel's stored rate
 /// ([`crate::ordinary::PlayerGaitChannel::rate_store`]).
-const VERSION: u8 = 141;
+const VERSION: u8 = 142;
 
 impl World {
     /// The whole world as bytes ([`World::from_snapshot`] reads it back).
@@ -1255,6 +1255,7 @@ fn player(w: &mut Writer, p: &Player) {
         boxed,
         partner,
         boxer,
+        box_cooldown,
         face_wait,
         look,
         left_handed,
@@ -1390,6 +1391,7 @@ fn player(w: &mut Writer, p: &Player) {
     w.bool(*boxed);
     w.u8(partner.unwrap_or(u8::MAX));
     w.u8(boxer.unwrap_or(u8::MAX));
+    w.u8(*box_cooldown);
     w.iv(i64::from(*face_wait));
     w.u8(look.situation);
     w.u8(look.target);
@@ -1970,6 +1972,7 @@ fn player_in(r: &mut Reader) -> Result<Player, String> {
             u8::MAX => None,
             k => Some(k),
         },
+        box_cooldown: r.u8()?,
         face_wait: r.i32()?,
         look: crate::look::Look {
             situation: r.u8()?,

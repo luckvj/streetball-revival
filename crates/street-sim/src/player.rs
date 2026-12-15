@@ -617,6 +617,9 @@ pub struct Player {
     /// holds him ([`crate::stand`]'s contact).
     pub partner: Option<u8>,
     pub boxer: Option<u8>,
+    /// Actor+0x238: updates before a man who just broke out of a box-out
+    /// may be boxed out again (`0x16724c`: fps / 10; `0x134fa0`).
+    pub box_cooldown: u8,
     /// Actor+0x244: updates his face has left (`FUN_00159190`, counted
     /// down by `FUN_00159240`, [`crate::World::face`]); the actors' reset
     /// (`FUN_00156870`, `0x156a94`) starts it at fps.
@@ -725,6 +728,7 @@ impl Player {
             boxed: false,
             partner: None,
             boxer: None,
+            box_cooldown: 0,
             face_wait: crate::TICK_HZ as i32,
             look: crate::look::Look::default(),
             left_handed: false,

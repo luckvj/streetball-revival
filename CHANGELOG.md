@@ -5,6 +5,17 @@ its version's part.
 
 ## Unreleased
 
+- **Box-out locomotion hold (`0x16719c..0x167250`), `box_cooldown` (`actor+0x238`), and `stand_path_with` script row.**
+  Passed the ending script's clip row (`script_row`) into `stand_path_with`
+  when a callback-1 action (such as a block jump) finishes so defenders do not
+  skip starting a defence stand when stale `gait_channel.row` is already in
+  `DEFENCE_ROWS` (`65`). Wired `FUN_00163d40`'s box-out locomotion hold
+  (`0x16719c..0x167218`), `actor+0x238` (`box_cooldown = fps / 10` on breakout,
+  checked in `boxable` at `0x134fa0`), `release_box_out` on breakout, and
+  immediate `boxing`/`boxed`/`speed = 0` initialization in `box_out_contact`
+  (matching `FUN_0019c2f8`). Extended the `attract3` `DBGSYNC=1280` draw
+  horizon from `u=3289` to `u=3355` (+66 updates; +1,055 updates past
+  `u=2300`, 2,075 consecutive matching updates from `u=1280` to `u=3354`).
 - **Refresh live hand (`actor+0x25c`) before stepping multi-clip stand scripts.**
   Updated `stand_first_output` and `stand_tick_turning` to sync `s.run.left`
   from `gait_channel.hand == 2` before each step so `8e f8` blends inside

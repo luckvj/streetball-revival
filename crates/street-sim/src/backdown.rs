@@ -450,11 +450,46 @@ impl World {
             && crate::distance(self.players[i].position, self.players[o].position) <= 5.0
     }
 
+    /// The moving path's box-out hold (`FUN_00163d40`, `0x16719c..0x167218`):
+    /// in live play, without the ball, a boxer holding a partner (bit 17 +
+    /// `+0x234`) or a boxed man held by a boxer (bit 18 + `+0x230`) whose
+    /// stick steers within 90° (`< 0x100`) of the pair word to the other
+    /// (`FUN_0016f508`) stays in the box-out and skips locomotion.
+    pub(crate) fn holds_box_out(&self, i: usize, stick: i32) -> bool {
+        if !self.game_phase.live() || self.ball.state == crate::BallState::Held(i) {
+            return false;
+        }
+        let p = &self.players[i];
+        let other = if p.boxing && p.partner.is_some() {
+            p.partner
+        } else if p.boxed && p.boxer.is_some() {
+            p.boxer
+        } else {
+            None
+        };
+        let Some(other) = other.map(usize::from) else {
+            return false;
+        };
+        let places = self
+            .control
+            .tables
+            .as_ref()
+            .map(|t| t.places.clone())
+            .filter(|pl| pl.len() == self.players.len())
+            .unwrap_or_else(|| self.floor_positions());
+        let word = self.pair_word(i, other, &places);
+        timing::angle_diff(word, stick).abs() < 0x100
+    }
+
     /// Whether `i`'s locomotion is off this update: a backdown move under
     /// way ([`World::backdown_holds`]) or, with his stick out, the post
-    /// defence's hold ([`World::holds_post`]).
+    /// defence's hold ([`World::holds_post`]) or box-out hold
+    /// ([`World::holds_box_out`]).
     pub(crate) fn locomotion_held(&self, i: usize, input: &Input) -> bool {
-        self.backdown_holds(i) || (input.moves() && self.holds_post(i, stick_word(input)))
+        self.backdown_holds(i)
+            || (input.moves()
+                && (self.holds_post(i, stick_word(input))
+                    || self.holds_box_out(i, stick_word(input))))
     }
 
     /// The defence's update for a man on the post defence's rows

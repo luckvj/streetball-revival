@@ -322,6 +322,16 @@ impl World {
     /// floor with nothing else on his channel and his stick under 16 (or
     /// [`World::held_still`]); `input` his pad. Otherwise any stand stops.
     pub(crate) fn stand_path(&mut self, i: usize, input: &Input, start: &[[f32; 2]]) {
+        self.stand_path_with(i, input, start, None);
+    }
+
+    pub(crate) fn stand_path_with(
+        &mut self,
+        i: usize,
+        input: &Input,
+        start: &[[f32; 2]],
+        script_row: Option<u16>,
+    ) {
         let p = &self.players[i];
         let free = matches!(p.action, Action::None)
             && p.height == 0.0
@@ -340,13 +350,24 @@ impl World {
             return;
         }
         if !free || (input.moves() && !self.held_still(i)) {
+            if input.moves()
+                && !self.held_still(i)
+                && self.game_phase.live()
+                && self.ball.state != BallState::Held(i)
+                && self.players[i].boxed
+            {
+                // `0x16721c..0x16724c`: breaking out of a box-out grants
+                // fps / 10 updates of box-out immunity (`actor+0x238`).
+                self.players[i].box_cooldown = (crate::TICK_HZ / 10) as u8;
+            }
+            self.release_box_out(i);
             let p = &mut self.players[i];
             p.stand = None;
             p.boxing = false;
             p.boxed = false;
             return;
         }
-        let row = self.channel_row(i);
+        let row = script_row.unwrap_or_else(|| self.channel_row(i));
         if self.ball.state == BallState::Held(i) {
             self.holder_stand(i, input, row);
             return;
@@ -558,7 +579,8 @@ impl World {
     /// stand on his channel.
     fn boxable(&self, x: usize) -> bool {
         let p = &self.players[x];
-        matches!(p.action, Action::None)
+        p.box_cooldown == 0
+            && matches!(p.action, Action::None)
             && p.height == 0.0
             && p.rise == 0.0
             && !p.boxing
@@ -603,6 +625,13 @@ impl World {
         self.players[b].boxer = None;
         self.start_stand(boxer, clips.0);
         self.start_stand(boxed, clips.1);
+        // `FUN_0019c2f8` runs the script's opening `Stop` and `Bits` right
+        // away during contact resolution, so both players enter the next
+        // update's locomotion already stopped with bits 17/18 set.
+        self.players[boxer].boxing = true;
+        self.players[boxer].speed = 0.0;
+        self.players[boxed].boxed = true;
+        self.players[boxed].speed = 0.0;
         self.players[boxer].partner = Some(boxed as u8);
         self.players[boxed].boxer = Some(boxer as u8);
         let fps3 = 3 * crate::TICK_HZ as i32;

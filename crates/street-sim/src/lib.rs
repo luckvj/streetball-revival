@@ -2320,7 +2320,11 @@ impl World {
                 let to = self.pair_word(i, o, &start);
                 self.players[i].wanted = restart::heading_radians(to);
             }
-            let moved = if self.backdown_holds(i) || post_held {
+            let box_held = !self.backdown_holds(i)
+                && !post_held
+                && input.moves()
+                && self.holds_box_out(i, backdown::stick_word(&input));
+            let moved = if self.backdown_holds(i) || post_held || box_held {
                 Input {
                     stick: [0, 0],
                     ..input
@@ -2567,6 +2571,7 @@ impl World {
                 } else {
                     stance
                 };
+                let script_row = shown.as_ref().map(|s| s.from.0);
                 self.select_gait_with(i, &walk, held, stance, false, shown);
                 // The record's blend (counted from 7 for the update's step
                 // to take to 6) begins in this channel step, after the
@@ -2583,7 +2588,7 @@ impl World {
                 (p.speed, p.course, p.wanted, p.gait) =
                     (ran.speed, ran.course, ran.wanted, ran.gait);
                 let stood = self.players[i].stand.map(|s| s.script);
-                self.stand_path(i, &input, &start);
+                self.stand_path_with(i, &input, &start, script_row);
                 // A stand it starts runs on in this channel step (the third
                 // attract match's dunker into his flair at update 1049: its
                 // blend and its turn there, not an update later).
@@ -4723,6 +4728,7 @@ impl World {
     fn count_down_bars(&mut self, i: usize) {
         self.players[i].barred = self.players[i].barred.saturating_sub(1);
         self.players[i].cooldown = self.players[i].cooldown.saturating_sub(1);
+        self.players[i].box_cooldown = self.players[i].box_cooldown.saturating_sub(1);
     }
 
     /// The end of the game's basket listener (`FUN_00141818`, raw

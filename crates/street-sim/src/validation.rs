@@ -588,6 +588,7 @@ impl World {
                 restart_walk: _,
                 partner,
                 boxer,
+                box_cooldown: _,
                 face_wait,
                 look,
                 left_handed: _,

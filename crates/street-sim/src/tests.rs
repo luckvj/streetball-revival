@@ -6707,3 +6707,65 @@ fn trick_outgoing_preserves_pre_press_gait_blend_pose() {
     // `blend_counter == 7` returns `blend_from` and `blend_held` directly.
     assert_eq!(w.trick_outgoing(0), (Some((65, 4.5)), Some(held)));
 }
+
+#[test]
+fn stand_path_with_uses_script_row_after_non_defence_clip() {
+    // When a block jump finishes on callback 1 (`called_block`), channel 0
+    // still shows the block clip (`script_row = Some(443)`) even though the
+    // stale gait channel row is already 65 (`DEFENCE_ROWS`). Passing
+    // `script_row` into `stand_path_with` starts a defence stand (`breathe_1`)
+    // instead of thinking the defender is already on a defence stand row.
+    let mut w = live(vec![
+        Player::new(0, [20.0, 0.0], 0.0),
+        Player::new(1, [20.0, 10.0], 0.0),
+    ]);
+    w.possession = 0;
+    w.ball.state = BallState::Loose;
+    w.players[1].gait_channel.row = 65;
+    w.players[1].stand = None;
+
+    let start = w.floor_positions();
+    w.stand_path_with(1, &Input::default(), &start, Some(443));
+    assert!(
+        w.players[1].stand.is_some(),
+        "expected defence stand to start when script_row is non-defence clip 443"
+    );
+}
+
+#[test]
+fn box_out_contact_holds_locomotion_while_steering_toward_boxer() {
+    // `0x16719c..0x167250`: after `box_out_contact` pairs a boxer (p0) and a
+    // boxed defender (p1), steering within 90° (`< 0x100`) of the boxer holds
+    // locomotion so the boxed stand is not cancelled, while steering away
+    // (`>= 0x100`) breaks out, releases the boxer, and sets `box_cooldown`.
+    let mut w = live(vec![
+        Player::new(0, [34.0, 8.0], restart::heading_radians(768)),
+        Player::new(1, [32.0, 8.0], restart::heading_radians(256)),
+    ]);
+    w.game_phase.phase = crate::game_phase::phase::LOOSE;
+    w.possession = 0;
+    w.ball.state = BallState::Loose;
+    w.start_stand(0, stand::BOX_OUT);
+    w.players[0].boxing = true;
+    w.players[1].speed = 20.0;
+
+    assert!(w.box_out_contact(1, 0));
+    assert!(w.players[0].boxing);
+    assert!(w.players[1].boxed);
+    assert_eq!(w.players[1].speed, 0.0);
+    assert_eq!(w.players[0].partner, Some(1));
+    assert_eq!(w.players[1].boxer, Some(0));
+
+    // Steering toward the boxer (+x) is within 90° of pair_word(1, 0) -> held.
+    let toward_boxer = Input::moving([1.0, 0.0]);
+    assert!(w.locomotion_held(1, &toward_boxer));
+
+    // Steering away (-x) is 180° from pair_word(1, 0) -> breaks out with cooldown.
+    let away = Input::moving([-1.0, 0.0]);
+    assert!(!w.locomotion_held(1, &away));
+    let start = w.floor_positions();
+    w.stand_path(1, &away, &start);
+    assert!(!w.players[1].boxed);
+    assert_eq!(w.players[1].box_cooldown, (TICK_HZ / 10) as u8);
+    assert_eq!(w.players[0].partner, None);
+}
