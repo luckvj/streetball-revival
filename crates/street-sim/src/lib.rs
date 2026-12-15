@@ -2041,7 +2041,7 @@ impl World {
             if self.players[i].team != self.possession {
                 self.post_slide(i, &start);
             }
-            self.post_call(i, &input);
+            self.post_call_release(i, &input);
             self.pick_stance_release(i, &input);
             self.players[i].restart_walk = self.game_phase.phase == game_phase::phase::RESTART;
             // A computer's pad points its stick at the receiver on a pass
@@ -2137,6 +2137,10 @@ impl World {
             if run_kept.is_none() && !waiting && steered.is_none() {
                 self.stand_path(i, &stand_input, &start);
             }
+            // `0x15b544..0x15b5bc`: starting `post_call_for_ball_2` comes after
+            // locomotion (`0x15b084`), so `stand_path` still runs on the press
+            // update before the post call locks the channel.
+            self.post_call_start(i, &press_input);
             // A free holder's pass goes in after his locomotion
             // (`FUN_0015a060` calls `FUN_0015f930` at `0x15b9c0`, after its
             // `FUN_00163d40`): the stand or walk his stick asked for draws

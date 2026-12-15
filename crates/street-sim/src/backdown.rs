@@ -349,7 +349,16 @@ impl World {
     /// (with the ball or not, of either side: `0x15ad84..0x15adc0` comes
     /// before the update splits them) posting on its rows 728/729
     /// without the button stands ready and the bit clears.
+    #[cfg(test)]
     pub(crate) fn post_call(&mut self, i: usize, input: &Input) {
+        self.post_call_release(i, input);
+        self.post_call_start(i, input);
+    }
+
+    /// `0x15ad84..0x15adc0`: runs before locomotion (`0x15b084`). Any actor
+    /// posting on `post_call_for_ball_2` rows 728/729 without the button stands
+    /// ready and clears bit 11.
+    pub(crate) fn post_call_release(&mut self, i: usize, input: &Input) {
         // A catch row on his channel (started this update, which ends his
         // update at `0x15ab48`, or playing since) is no post call row.
         if self.catch_row_playing(i).is_some() {
@@ -361,7 +370,17 @@ impl World {
             self.players[i].posting = false;
             self.start_stand(i, crate::stand::READY);
         }
+    }
+
+    /// `0x15b544..0x15b5bc`: runs after locomotion (`0x15b084`). An offence
+    /// player off the ball holding the juke/trick button in the dunking area
+    /// starts `post_call_for_ball_2`.
+    pub(crate) fn post_call_start(&mut self, i: usize, input: &Input) {
+        if self.catch_row_playing(i).is_some() {
+            return;
+        }
         let p = &self.players[i];
+        let held = input.held(crate::button::TRICK);
         if !held || p.team != self.possession || self.ball.state == crate::BallState::Held(i) {
             return;
         }

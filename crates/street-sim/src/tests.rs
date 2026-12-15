@@ -6286,6 +6286,32 @@ fn stick_run_keeps_counting_through_running_catch_playout() {
 }
 
 #[test]
+fn post_call_start_runs_after_stand_path_on_press_update() {
+    // `0x15b544..0x15b5bc` runs after locomotion (`0x15b084`), so pressing the
+    // trick button off the ball in the dunking area still runs `stand_path`'s
+    // offence draw on that update before `post_call_for_ball_2` locks the channel.
+    let mut w = live(vec![
+        Player::new(0, [10.0, 0.0], 0.0),
+        Player::new(0, [26.0, -8.0], 0.0),
+        Player::new(1, [29.0, -7.0], std::f32::consts::PI),
+    ]);
+    w.ball.state = BallState::Held(0);
+    w.possession = 0;
+    let juke = Input {
+        buttons: button::TRICK,
+        ..Default::default()
+    };
+    let before = w.rng.state();
+    w.step(&[Input::default(), juke, Input::default()]);
+    assert_eq!(w.players[1].stand.map(|s| s.script), Some(stand::POST_CALL));
+    assert_ne!(
+        w.rng.state(),
+        before,
+        "stand_path must run its offence draw before post_call_start locks the channel"
+    );
+}
+
+#[test]
 fn air_pass_sets_wanted_to_pelvis_except_when_diving() {
     // `0x1603d4..0x160414` + `0x160eb0`: only a dive in the air
     // (`FUN_0016eab0`: channel 0 on record 71 or 72, with height > 0) keeps

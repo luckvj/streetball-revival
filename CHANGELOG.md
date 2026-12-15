@@ -5,6 +5,14 @@ its version's part.
 
 ## Unreleased
 
+- **Split `post_call_release` (`0x15ad84`) and `post_call_start` (`0x15b544`) around locomotion (`0x15b084`).**
+  Moved `post_call_start` (`post_call_for_ball_2`) after `stand_path` while
+  keeping `post_call_release` before locomotion, matching the PS2 update order
+  so an off-ball offence player still runs `stand_path`'s draw (`0x1682dc`) on
+  the update `post_call_for_ball_2` starts. Fixed the `attract3` `u=2748`
+  divergence and extended the `DBGSYNC=1280` draw horizon from `u=2748` to
+  `u=2873` (+125 updates; +573 updates total past `u=2300`, 1,593 consecutive
+  matching updates from `u=1280`).
 - **Keep `stick_run` (`actor+0xa0`) counting through running catches (`0x1589d0..0x1589e8`).**
   Preserved the unmasked pad stick strength for `stick_run` while `run_kept`
   holds channel 0 during a running catch (`0x15aabc..0x15aae0`), while keeping
