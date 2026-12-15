@@ -1045,22 +1045,43 @@ pub(crate) fn step(
             m.pulse -= 1;
         }
     }
+    // The panel (`FUN_002b2690`), held back or dismissed while the shot
+    // clock, violation, or combo line shows (`0x2b3300..0x2b3388`), before
+    // the game-point line checks element `0x3f` (`0x2b358c`, `0x2b3750`).
+    let busy = hud.clock.is_some() || hud.violation > 0 || hud.combo.is_some();
+    step_panel(hud, busy);
     // The game-point line (`0xd`).
-    let point = game_point(w, &control, &opts, hud.combo.is_some(), hud.violation > 0);
+    let point = game_point(
+        w,
+        &control,
+        &opts,
+        hud.combo.is_some(),
+        hud.violation > 0,
+        hud.panel.is_some(),
+    );
     hud.game_point = match (point, hud.game_point) {
         (false, _) => None,
         (true, None) => Some(0xff),
         (true, Some(a)) => Some(a.wrapping_sub(3)),
     };
-    // The panel (`FUN_002b2690`), held back while the shot clock, the
-    // violation or the combo line shows (`FUN_002b3048`).
-    let busy = hud.clock.is_some() || hud.violation > 0 || hud.combo.is_some();
+}
+
+/// Steps the Track Info / Opposition panel (`0x3f`, `0x2b3300..0x2b3388`,
+/// `FUN_002b2690`): while `busy` (shot clock, violation, or combo line
+/// visible), a panel in its first two seconds resets to `counter = 0`
+/// (alpha 0) to fade back in once clear, whereas a panel already past two
+/// seconds or leaving is dismissed immediately.
+fn step_panel(hud: &mut HudState, busy: bool) {
     let pending = hud.pending_song.take();
     let mut next = None;
     let mut gone = false;
     if let Some(p) = hud.panel.as_mut() {
-        if busy && !p.leaving && p.counter < 2 * FPS {
-            p.counter = 0;
+        if busy {
+            if !p.leaving && p.counter < 2 * FPS {
+                p.counter = 0;
+            } else {
+                gone = true;
+            }
         } else if p.leaving && p.counter >= FPS / 6 {
             gone = true;
         } else if !p.leaving && p.counter >= 3 * FPS {
@@ -1068,11 +1089,12 @@ pub(crate) fn step(
                 (true, Some(lines)) => next = Some(lines.clone()),
                 _ => {
                     p.leaving = true;
-                    p.counter = -1;
+                    p.counter = 0;
                 }
             }
+        } else {
+            p.counter += 1;
         }
-        p.counter += 1;
     }
     if next.is_none() {
         hud.pending_song = pending;
@@ -1361,8 +1383,15 @@ fn game_point(
     opts: &street_sim::records::Settings,
     combo: bool,
     violation: bool,
+    panel: bool,
 ) -> bool {
-    if !opts.help || control.demo || combo || violation || matches!(w.phase, Phase::Over { .. }) {
+    if !opts.help
+        || control.demo
+        || combo
+        || violation
+        || panel
+        || matches!(w.phase, Phase::Over { .. })
+    {
         return false;
     }
     match w.rules.goal {
@@ -1866,9 +1895,12 @@ pub(crate) fn draw(
             ink.text(&mut out, &s, style, at + shift, align, 1.0);
         }
         // Street School's lesson prompt (elements 0x20..0x25 at the points
-        // `FUN_002ba3b0` sets, GUI ones).
+        // `FUN_002ba3b0` sets, GUI ones), with the active user's controller
+        // layout (`FUN_002b4288`).
         if let Some(p) = prompt.as_deref().filter(|_| school) {
-            p.draw(&mut out, &mut ink, &word, RUNTIME);
+            let pad = control.people().first().map_or(0, |p| p.0).min(3);
+            let layout = opts.layouts[pad].min(2);
+            p.draw(&mut out, &mut ink, &word, RUNTIME, layout);
         }
         if let Some(c) = hud.court {
             draw_place(&mut out, &setup, &disc, c, &mut ink, hud_art);
@@ -2569,10 +2601,14 @@ fn draw_place(
 /// are one text (a line height apart) with "TRAX" 4 below; the
 /// Opposition's are four texts, each 4 below the last.
 fn draw_panel(out: &mut Vec<Piece>, p: &Panel, ink: &mut Writer, art: Option<&HudArt>) {
+    let alpha = p.alpha();
+    if alpha == 0 {
+        return;
+    }
     let Some(font) = ink.look.fonts.get(data::font::PANEL) else {
         return;
     };
-    let a = f32::from(p.alpha()) / 255.0;
+    let a = f32::from(alpha) / 255.0;
     let box_size = art
         .and_then(|a| a.panel_box.as_ref())
         .map_or(Vec2::new(183.0, 98.0), |(_, s)| *s);
@@ -3238,14 +3274,51 @@ mod tests {
         let own = w.hoops[1].rim[0];
         let attack = w.hoops[0].rim[0];
         w.ball.position[0] = own * 0.5;
-        assert!(!game_point(&w, &control, &opts, false, false));
+        assert!(!game_point(&w, &control, &opts, false, false, false));
 
         // Ball at midcourt (equidistant): hidden (`c.olt.s`).
         w.ball.position[0] = 0.0;
-        assert!(!game_point(&w, &control, &opts, false, false));
+        assert!(!game_point(&w, &control, &opts, false, false, false));
 
-        // Ball in attack frontcourt (closer to attack hoop): shown.
+        // Ball in attack frontcourt (closer to attack hoop): shown unless
+        // element 0x3f (Track Info / Opposition panel) is visible.
         w.ball.position[0] = attack * 0.5;
-        assert!(game_point(&w, &control, &opts, false, false));
+        assert!(game_point(&w, &control, &opts, false, false, false));
+        assert!(!game_point(&w, &control, &opts, false, false, true));
+    }
+
+    #[test]
+    fn panel_busy_resets_before_two_seconds_and_dismisses_after() {
+        let mut hud = HudState {
+            panel: Some(Panel {
+                lines: vec![("Track".into(), data::colour::PANEL_TEXT)],
+                right: false,
+                counter: 40,
+                leaving: false,
+                opposition: false,
+            }),
+            ..Default::default()
+        };
+        // Under 2s while busy: holds at counter 0 (alpha 0) to fade back in.
+        step_panel(&mut hud, true);
+        let p = hud.panel.as_ref().expect("panel held before 2s");
+        assert_eq!(p.counter, 0);
+        assert_eq!(p.alpha(), 0);
+
+        // At or past 2s while busy: dismissed immediately (`0x2b3368..0x2b3380`).
+        hud.panel.as_mut().unwrap().counter = 2 * FPS;
+        step_panel(&mut hud, true);
+        assert!(hud.panel.is_none());
+
+        // Leaving while busy: dismissed immediately.
+        hud.panel = Some(Panel {
+            lines: vec![("Track".into(), data::colour::PANEL_TEXT)],
+            right: false,
+            counter: 2,
+            leaving: true,
+            opposition: false,
+        });
+        step_panel(&mut hud, true);
+        assert!(hud.panel.is_none());
     }
 }

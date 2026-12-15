@@ -35,25 +35,38 @@ use street_sim::school::page;
 const REGION: u32 = 0;
 
 /// `FUN_002b4288`: the icon frame (`XACOMMON` sheet 1, image 0) for a
-/// record's button, with the user's controller configuration 0 (the
-/// rewrite has none other) and region 0: Pass the Cross, Shoot the
-/// Circle, Trick and Steal the Square, Block the Triangle, the pocket and
-/// cancel Select's, Pick R3's, Give 'n Go the right stick's, the kick L3's.
-pub fn button_frame(button: i8) -> Option<usize> {
-    Some(match button {
-        0 => 3,
-        1 => 0,
-        2 => 1,
-        3 => 2,
-        4 => 0x12,
-        5 if REGION < 1 => 0x12,
-        5 => 0x13,
-        6 => 0xf,
-        7 => 0x11,
-        8 => 0xe,
-        9 => 0x10,
+/// record's button under controller layout `layout` (`0` Layout A /
+/// `0x48c190`, `1` Layout B / `0x48c1c0`, `2` Layout C / `0x48c1f0`) and
+/// region `REGION`: Pass, Shoot, Trick/Steal, Block vary by layout;
+/// Select, R3, Right Stick, L3, and Left Stick are shared.
+pub fn button_frame_for(button: i8, layout: u8) -> Option<usize> {
+    Some(match (layout, button) {
+        (0, 0) => 3,
+        (0, 1) => 0,
+        (0, 2) => 1,
+        (0, 3) => 2,
+        (1, 0) => 0,
+        (1, 1) => 3,
+        (1, 2) => 2,
+        (1, 3) => 3,
+        (2, 0) => 3,
+        (2, 1) => 0,
+        (2, 2) => 1,
+        (2, 3) => 0,
+        (0..=2, 4) => 0x12,
+        (0..=2, 5) if REGION < 1 => 0x12,
+        (0..=2, 5) => 0x13,
+        (0..=2, 6) => 0xf,
+        (0..=2, 7) => 0x11,
+        (0..=2, 8) => 0xe,
+        (0..=2, 9) => 0x10,
         _ => return None,
     })
+}
+
+/// `FUN_002b4288` for controller layout 0 (Layout A).
+pub fn button_frame(button: i8) -> Option<usize> {
+    button_frame_for(button, 0)
 }
 
 /// The kick pass's record (`PTR_DAT_003fb42c`) and its second button
@@ -89,10 +102,14 @@ pub struct Prompt {
     /// 0x20's text and whether it shows.
     pub name: u16,
     pub name_shown: bool,
-    /// 0x21's text and 0x24's icon frame.
+    /// 0x21's text, its raw button id (`RECORDS[..].button`), and 0x24's
+    /// layout-0 icon frame.
     pub word: u16,
+    pub button_id: i8,
     pub button: Option<usize>,
-    /// The kick pass's "+" and second icon (0x23, 0x25).
+    /// The kick pass's "+", raw second button id, and layout-0 icon frame
+    /// (0x23, 0x25).
+    pub kick_id: Option<i8>,
     pub kick: Option<usize>,
     /// Their alpha (`+0x59`).
     pub alpha: u8,
@@ -108,6 +125,7 @@ impl Prompt {
         *self = Self {
             name: r.name,
             word: r.word,
+            button_id: r.button,
             button: button_frame(r.button),
             ..Self::default()
         };
@@ -124,12 +142,16 @@ impl Prompt {
         }
         if record == KICK {
             self.word = RECORDS[KICK].word;
+            self.button_id = KICK_BUTTON;
             self.button = button_frame(KICK_BUTTON);
+            self.kick_id = Some(RECORDS[KICK].button);
             self.kick = button_frame(RECORDS[KICK].button);
             self.name_shown = true;
         } else {
             self.word = r.word;
+            self.button_id = r.button;
             self.button = button_frame(r.button);
+            self.kick_id = None;
             self.kick = None;
             // Give 'n Go's second prompt drops the name in region 2 only.
             self.name_shown = !(lesson == 0x16 && self.shows > 1 && REGION == 2);
@@ -151,13 +173,15 @@ impl Prompt {
         }
     }
 
-    /// The prompt's pieces, `shift` the HUD's runtime one.
+    /// The prompt's pieces, `shift` the HUD's runtime one and `layout` the
+    /// user's controller configuration (`0..=2`, `FUN_002b4288`).
     pub(crate) fn draw(
         &self,
         out: &mut Vec<Piece>,
         ink: &mut Writer,
         word: &dyn Fn(u16) -> String,
         shift: Vec2,
+        layout: u8,
     ) {
         if !self.shown {
             return;
@@ -200,10 +224,15 @@ impl Prompt {
             out.push(p);
             rect.width()
         };
-        if let Some(frame) = self.button {
+        let primary = button_frame_for(self.button_id, layout).or(self.button);
+        if let Some(frame) = primary {
             x += icon(out, frame, x) + ICON_GAP;
         }
-        if let Some(second) = self.kick {
+        let secondary = self
+            .kick_id
+            .and_then(|id| button_frame_for(id, layout))
+            .or(self.kick);
+        if let Some(second) = secondary {
             ink.text(out, "+", style, Vec2::new(x, at.y), ALIGN, a);
             x += measure("+") + PLUS_GAP;
             icon(out, second, x);
@@ -622,6 +651,17 @@ mod tests {
             ]
         );
         assert_eq!(button_frame(-1), None);
+        // Layout B (`0x48c1c0`): Pass=Circle(0), Shoot=Cross(3), Trick=Triangle(2), Block=Cross(3).
+        assert_eq!(
+            (0..4).map(|b| button_frame_for(b, 1)).collect::<Vec<_>>(),
+            [Some(0), Some(3), Some(2), Some(3)]
+        );
+        // Layout C (`0x48c1f0`): Pass=Cross(3), Shoot=Circle(0), Trick=Square(1), Block=Circle(0).
+        assert_eq!(
+            (0..4).map(|b| button_frame_for(b, 2)).collect::<Vec<_>>(),
+            [Some(3), Some(0), Some(1), Some(0)]
+        );
+        assert_eq!(button_frame_for(0, 3), None);
     }
 
     #[test]

@@ -5,6 +5,19 @@ its version's part.
 
 ## Unreleased
 
+- **Match PS2 Street School controller-layout button icons (`FUN_002b4288`, `0x48c190`/`0x48c1c0`/`0x48c1f0`).**
+  Added `school_prompt::button_frame_for` covering all three native controller
+  layouts (Layout A, B, and C) and wired `hud::draw` to pass the active user's
+  `opts.layouts[pad]` so Street School lesson prompts display the correct face
+  buttons when using Layout B or C.
+- **Match PS2 HUD panel busy gates (`0x2b3300..0x2b3388`) and game-point suppression (`0x2b358c`, `0x2b3750`).**
+  Updated `hud::step_panel` so that while the shot clock, violation, or combo
+  line is visible, a Track Info / Opposition panel (`0x3f`) in its first two
+  seconds holds at `counter = 0` (`alpha = 0`, skipping invisible draw calls)
+  and a panel at/past two seconds or leaving is dismissed immediately instead of
+  overlapping the bottom HUD. Updated `hud::game_point` (run after the panel
+  step, as in `FUN_002b3048`) to suppress `"WIN BY TWO!"` / `"SCORE NOW FOR WIN!"`
+  while element `0x3f` is active.
 - **Smooth Motion interpolation for 3D on-court player indicators and match-reset/suppression for sneaker squeaks (`smooth.rs`, `squeak.rs`).**
   Added `Indicator`, `TeamIndicator`, and `ShotDot` to `smooth::track` (and
   reset `Smooth::tick` while hidden so reappearing indicators snap cleanly),
