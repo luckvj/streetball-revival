@@ -5,6 +5,13 @@ its version's part.
 
 ## Unreleased
 
+- **Smooth Motion interpolation for 3D on-court player indicators and match-reset/suppression for sneaker squeaks (`smooth.rs`, `squeak.rs`).**
+  Added `Indicator`, `TeamIndicator`, and `ShotDot` to `smooth::track` (and
+  reset `Smooth::tick` while hidden so reappearing indicators snap cleanly),
+  eliminating 60 Hz indicator jitter under smoothly interpolated players on
+  high-refresh displays. Updated `squeak_system` to suppress sneaker squeaks
+  during staged sequences, intros, and `Phase::Over`, and to reset `CutState`
+  history on a new match.
 - **Suppress head-turn overrides during staged sequences/intros and reset on new matches (`head_turn.rs`).**
   Updated `head_turn::turn_heads` to skip bone-21 head-look overrides while a
   staged Level 2 Gamebreaker sequence (`w.sequence.is_some()`) or court intro

@@ -72,17 +72,30 @@ fn detect_cut(state: &mut CutState, heading: f32, speed: f32) -> bool {
     cut
 }
 
+#[allow(clippy::too_many_arguments)]
 fn squeak_system(
     fx: Option<ResMut<sfx::Effects>>,
     sim: Res<Sim>,
     tick: Res<TickEvents>,
+    intro: Option<Res<crate::intro::MatchIntro>>,
     camera: Query<&GlobalTransform, With<SidelineCamera>>,
     mut states: Local<Vec<CutState>>,
     mut cuts: Local<u32>,
     mut alternate: Local<bool>,
+    mut last_tick: Local<u64>,
 ) {
     let Some(mut fx) = fx else { return };
-    if tick.replay {
+    if sim.world.tick < *last_tick {
+        states.clear();
+        *cuts = 0;
+        *alternate = false;
+    }
+    *last_tick = sim.world.tick;
+    if tick.replay
+        || sim.world.sequence.is_some()
+        || !crate::intro::finished(intro)
+        || matches!(sim.world.phase, street_sim::Phase::Over { .. })
+    {
         return;
     }
     let Ok(cam) = camera.single() else { return };

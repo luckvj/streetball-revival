@@ -20,7 +20,7 @@ use street_render::animation::Rig;
 
 use crate::{
     game::Sim,
-    view::{BallView, SidelineCamera, SimPlayer},
+    view::{BallView, Indicator, ShotDot, SidelineCamera, SimPlayer, TeamIndicator},
 };
 
 /// A moving thing's last two updates' transforms.
@@ -70,7 +70,8 @@ fn advance(smooth: &mut Smooth, now: Transform, tick: u64) {
 }
 
 /// Tracks the court's moving things: the players and their joints, the
-/// referee and his, the ball and the camera.
+/// referee and his, the ball, the camera, and the 3D on-court player
+/// indicators.
 #[allow(clippy::type_complexity)]
 pub fn track(
     mut commands: Commands,
@@ -82,6 +83,9 @@ pub fn track(
                 With<crate::referee::RefereeView>,
                 With<BallView>,
                 With<SidelineCamera>,
+                With<Indicator>,
+                With<TeamIndicator>,
+                With<ShotDot>,
             )>,
             Without<Smooth>,
         ),
@@ -119,13 +123,22 @@ pub fn blend(
     sim: Res<Sim>,
     clock: Res<SmoothClock>,
     time: Res<Time<Real>>,
-    mut tracked: Query<(&mut Transform, &mut Smooth, Has<BallView>)>,
+    mut tracked: Query<(
+        &mut Transform,
+        &mut Smooth,
+        Has<BallView>,
+        Option<&Visibility>,
+    )>,
 ) {
     let enabled = on.is_none_or(|o| o.0.smooth);
     let held = matches!(sim.world.ball.state, street_sim::BallState::Held(_));
     let step = 1.0 / f64::from(street_sim::TICK_HZ);
     let t = ((time.elapsed_secs_f64() - clock.at) / step).clamp(0.0, 1.0) as f32;
-    for (mut transform, mut smooth, ball) in &mut tracked {
+    for (mut transform, mut smooth, ball, visibility) in &mut tracked {
+        if visibility.is_some_and(|v| *v == Visibility::Hidden) {
+            smooth.tick = None;
+            continue;
+        }
         match smooth.tick {
             Some(tick) if tick == clock.tick => {}
             // A new update (or a rewind, online): what the systems just set
@@ -170,5 +183,26 @@ mod tests {
         turned.rotate_y(std::f32::consts::FRAC_PI_2);
         advance(&mut s, turned, 4);
         assert_eq!(s.from.rotation, s.to.rotation);
+    }
+
+    #[test]
+    fn track_attaches_smooth_to_all_on_court_indicators() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let ring = world.spawn((Indicator(0), Transform::default())).id();
+        let disc = world
+            .spawn((
+                TeamIndicator {
+                    slot: 0,
+                    star: false,
+                },
+                Transform::default(),
+            ))
+            .id();
+        let dot = world.spawn((ShotDot(0), Transform::default())).id();
+        world.run_system_once(track).unwrap();
+        assert!(world.get::<Smooth>(ring).is_some());
+        assert!(world.get::<Smooth>(disc).is_some());
+        assert!(world.get::<Smooth>(dot).is_some());
     }
 }
