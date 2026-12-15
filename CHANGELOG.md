@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Match PS2 tournament-round court intro commentary word (`0x1a57dc..0x1a5840`, `audio.rs`).**
+  Added `audio::intro_stage_word` so Slot 61's court-introduction commentary
+  event (`id = 3`) passes word 2 = `2` in Be A Legend tournaments when
+  `rounds - round == 2` (`FUN_001eae48 - FUN_001e82f8 == 2`) instead of
+  hardcoding `1`.
 - **Match PS2 Street School controller-layout button icons (`FUN_002b4288`, `0x48c190`/`0x48c1c0`/`0x48c1f0`).**
   Added `school_prompt::button_frame_for` covering all three native controller
   layouts (Layout A, B, and C) and wired `hud::draw` to pass the active user's

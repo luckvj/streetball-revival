@@ -1935,6 +1935,25 @@ pub(crate) fn court_word(court: Option<usize>) -> u32 {
     }
 }
 
+/// Slot 61's second word for event 3 (`0x1a57dc..0x1a5840`): `2` in a Be A
+/// Legend tournament when `FUN_001eae48(ev) - FUN_001e82f8(career, ev) == 2`
+/// (`b.rounds() - round == 2`), else `1`.
+pub(crate) fn intro_stage_word(run: Option<story::Run>, story: &street_sim::story::Story) -> u32 {
+    if let Some(story::Run::StoryEvent(ev)) = run
+        && street_sim::story::EVENTS
+            .get(ev)
+            .is_some_and(|e| e.kind == street_sim::story::EventKind::Tournament)
+    {
+        let bracket = story.tournament(ev);
+        if let Some((round, _, _)) = bracket.current()
+            && bracket.rounds().saturating_sub(round) == 2
+        {
+            return 2;
+        }
+    }
+    1
+}
+
 /// `FUN_001a85f0`: 3 for a dunk of kind 4 on courts 2, 3, 5, 7, 8 and 9
 /// (`FUN_001a85a0`), 1 otherwise.
 pub(crate) fn court_dunk_word(court: Option<usize>, kind: u32) -> u32 {
@@ -2018,16 +2037,17 @@ fn match_sounds(
     // Slot 61's first call (the first script's end, the court's
     // presentation; play starts, `hud::INTRO_TICKS`): on the interactive
     // Music Experience speech resumes with its queue cleared and the
-    // court is introduced (event 3, which a staged script lets through).
-    // The bracket's final rounds (word 2: 2, from the tournament's rounds
-    // left) and the second call's identity words (`FUN_001a78a0` and
-    // `FUN_001a7a90` for the record at `*(game+0x428)+0x2c`) are not
-    // ported.
+    // court is introduced (event 3, which a staged script lets through,
+    // with word 2 = `2` when `rounds - round == 2` in a Be A Legend
+    // tournament, `0x1a57dc..0x1a5840`). The second call's identity words
+    // (`FUN_001a78a0` and `FUN_001a7a90` for the record at `*(game+0x428)+0x2c`)
+    // are not ported.
     if manager.scripts_ended == 0 && world.tick >= crate::hud::INTRO_TICKS {
         manager.scripts_ended = 1;
         if sounds.interactive {
             manager.resume(true);
-            packets.push((speech::words_packet(3, &[court_word(court), 1]), true));
+            let stage = intro_stage_word(run.0, &save.story);
+            packets.push((speech::words_packet(3, &[court_word(court), stage]), true));
         }
         // Then `0x1a56b0` counts the six players' star and legend bits
         // (`FUN_001a7bd0`, `FUN_001a7948`), whether or not Playlist
@@ -2618,6 +2638,38 @@ mod rotation_tests {
         assert_eq!(court_dunk_word(Some(2), 4), 3);
         assert_eq!(court_dunk_word(Some(2), 2), 1);
         assert_eq!(court_dunk_word(Some(0), 4), 1);
+        // Slot 61's stage word (`0x1a57dc..0x1a5840`): 1 outside Be A Legend
+        // tournaments and in opening rounds; 2 when `rounds - round == 2`.
+        let mut story = street_sim::story::Story::default();
+        assert_eq!(intro_stage_word(None, &story), 1);
+        let ev = street_sim::story::EVENTS
+            .iter()
+            .position(|e| {
+                e.kind == street_sim::story::EventKind::Tournament
+                    && e.format == street_sim::story::Format::SingleElimination
+            })
+            .expect("single-elimination tournament");
+        // Round 0 of 3 (`3 - 0 == 3`): stage word 1.
+        assert_eq!(
+            intro_stage_word(Some(story::Run::StoryEvent(ev)), &story),
+            1
+        );
+        // Advance past round 0 so current round is 1 of 3 (`3 - 1 == 2`): stage word 2.
+        let mut bracket = story.tournament(ev);
+        let (_, my_row, my_side) = bracket.current().unwrap();
+        let games = bracket.games(0);
+        for &r in bracket.round_rows(0) {
+            let r = usize::from(r);
+            let winner = if r == my_row { my_side } else { 0 };
+            for _ in 0..games {
+                bracket.record(r, winner);
+            }
+        }
+        story.brackets.push((ev as u8, bracket));
+        assert_eq!(
+            intro_stage_word(Some(story::Run::StoryEvent(ev)), &story),
+            2
+        );
     }
 
     /// `FUN_001ad958` and `FUN_001ad9d0`: the pause flag (+0x5c), with the
