@@ -6255,6 +6255,37 @@ fn follow_hand_skips_stand_hands_while_stand_script_is_active() {
 }
 
 #[test]
+fn stick_run_keeps_counting_through_running_catch_playout() {
+    // `FUN_001587d8` (`0x1589d0..0x1589e8`) reads `actor+0x90`: a running
+    // catch (`0x15aabc..0x15aae0`) keeps `+0x90`, while a standing catch
+    // (`0x15ab08`) clears it.
+    let run = |running: bool| -> u16 {
+        let mut w = live(vec![
+            Player::new(0, [10.0, 0.0], 0.0),
+            Player::new(1, [20.0, 0.0], std::f32::consts::PI),
+        ]);
+        w.ball.state = BallState::Held(0);
+        w.players[0].stick_run = 59;
+        w.catch = Some(Catch {
+            player: 0,
+            until: w.tick + 5,
+            row: if running { 16 } else { 17 },
+            flight: 19,
+            since: 0,
+            running,
+        });
+        let held_stick = Input {
+            stick: [0, 127],
+            ..Default::default()
+        };
+        w.step(&[held_stick, Input::default()]);
+        w.players[0].stick_run
+    };
+    assert_eq!(run(true), 60);
+    assert_eq!(run(false), 0);
+}
+
+#[test]
 fn air_pass_sets_wanted_to_pelvis_except_when_diving() {
     // `0x1603d4..0x160414` + `0x160eb0`: only a dive in the air
     // (`FUN_0016eab0`: channel 0 on record 71 or 72, with height > 0) keeps

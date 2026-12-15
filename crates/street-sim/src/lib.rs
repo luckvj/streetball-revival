@@ -1990,6 +1990,16 @@ impl World {
             // (`0x3d7080`, cleared outside a restart), then the bit goes:
             // the third attract match's dunker, his landing over at update
             // 432, runs his stand path there and walks from 433.
+            let stick_run_strength =
+                if press_input.is_computer() && press_input.buttons & button::PASS != 0 {
+                    Input {
+                        stick: self.ai.pad_stick(i).unwrap_or(input.stick),
+                        ..input
+                    }
+                    .strength()
+                } else {
+                    input.strength()
+                };
             let standing = self.recover_hold(i) || standing;
             let input = if standing {
                 Input {
@@ -2272,10 +2282,18 @@ impl World {
                 Action::Trick { id, .. } => Some(id.script),
                 _ => None,
             };
-            // Actor+0xa0 (`FUN_001587d8`): the stick's run, for the next
-            // update's stand path.
+            // Actor+0xa0 (`FUN_001587d8`, `0x1589d0..0x1589e8`): the stick's
+            // run from `actor+0x90`, for the next update's stand path. A
+            // standing catch (`0x15ab08`) and a restart recovery hold
+            // (`0x158a64`) clear `+0x90`, while a running catch (`run_kept`,
+            // `0x15aabc..0x15aae0`) leaves `+0x90` intact.
             let p = &mut self.players[i];
-            p.stick_run = if input.strength() >= 16 {
+            let run_strength = if run_kept.is_some() {
+                stick_run_strength
+            } else {
+                input.strength()
+            };
+            p.stick_run = if run_strength >= 16 {
                 p.stick_run.saturating_add(1)
             } else {
                 0

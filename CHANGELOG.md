@@ -5,6 +5,14 @@ its version's part.
 
 ## Unreleased
 
+- **Keep `stick_run` (`actor+0xa0`) counting through running catches (`0x1589d0..0x1589e8`).**
+  Preserved the unmasked pad stick strength for `stick_run` while `run_kept`
+  holds channel 0 during a running catch (`0x15aabc..0x15aae0`), while keeping
+  standing catches (`0x15ab08`) and restart recovery holds (`0x158a64`)
+  clearing it. Restored `p0`'s dribble-stop selection (`DRIBBLE_STOP_FIRST + 1`,
+  `0x443b1e`) at `attract3` `u=2683` and extended the `DBGSYNC=1280` draw
+  horizon from `u=2683` to `u=2748` (+65 updates; +448 updates total past
+  `u=2300`, 1,468 consecutive matching updates from `u=1280`).
 - **Running-catch gait rate (`FUN_00163d40` `0x167e8c`) and active-clip live hand (`0x14cc40..0x14cd54`).**
   Passed the current frame's input into `touch::catching_start` / `catching_begin`
   and updated `gait_channel.frame_step` (and `rate_store`) from `record_speed`
