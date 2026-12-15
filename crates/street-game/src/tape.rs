@@ -57,6 +57,7 @@ pub struct Frame {
     /// By player index.
     pub poses: Vec<Option<Pose>>,
     pub ball: Option<Vec3>,
+    pub ball_rotation: Option<Quat>,
 }
 
 /// The replay manager (`street_sim::replay::Manager`, which it derefs
@@ -202,6 +203,7 @@ pub fn step(
             poses
         },
         ball: balls.iter().next().map(|t| t.translation),
+        ball_rotation: balls.iter().next().map(|t| t.rotation),
     };
     let net = setup.as_ref().is_some_and(|s| s.online);
     if net {
@@ -377,6 +379,7 @@ mod tests {
             world,
             poses: Vec::new(),
             ball: None,
+            ball_rotation: None,
         }
     }
 
@@ -410,11 +413,17 @@ mod tests {
             Transform::default(),
             Rig::new(joints.clone(), &street_assets::eagl::Skeleton::default()),
         ));
+        let ball = world.spawn((BallView, Transform::default())).id();
         // Each update the elbow turns a further 0.1 about y, and moves on x.
         for k in 0..100 {
             *world.get_mut::<Transform>(joints[1]).unwrap() = Transform {
                 translation: Vec3::new(k as f32, 0.0, 0.0),
                 rotation: Quat::from_rotation_y(0.1 * k as f32),
+                ..default()
+            };
+            *world.get_mut::<Transform>(ball).unwrap() = Transform {
+                translation: Vec3::new(0.0, 10.0 + k as f32 * 0.1, 0.0),
+                rotation: Quat::from_rotation_x(0.2 * k as f32),
                 ..default()
             };
             world.resource_mut::<Sim>().world.tick = k + 1;
@@ -430,14 +439,21 @@ mod tests {
         );
         world.run_system_once(step).unwrap();
         // One more recorded (the elbow still at 99), then 0.5 into the span.
-        let (a, b, t) = {
+        let (a, b, ball_a, ball_b, t) = {
             let tape = world.resource::<Tape>();
             let (a, b, t) = tape.shown().unwrap();
             let bone = |f: &Frame| f.poses[0].as_ref().unwrap().bones[1];
-            (bone(a), bone(b), t)
+            (
+                bone(a),
+                bone(b),
+                a.ball_rotation.unwrap(),
+                b.ball_rotation.unwrap(),
+                t,
+            )
         };
         assert_eq!(t, 0.5);
         assert_eq!(b.translation.x, a.translation.x + 1.0);
+        assert!(ball_a.angle_between(ball_b) > 0.15);
         world.run_system_once(pose_bones).unwrap();
         let shown = *world.get::<Transform>(joints[1]).unwrap();
         assert!((shown.translation.x - (a.translation.x + 0.5)).abs() < 1e-5);

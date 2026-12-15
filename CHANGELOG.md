@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Record and slerp ball orientation in instant and gamebreaker replays (`tape.rs`, `view::sync_ball`).**
+  Added `ball_rotation: Option<Quat>` to `tape::Frame` and slerped it between
+  recorded replay frames in `view::sync_ball` so the ball continues spinning
+  smoothly during slow-motion replays instead of freezing at its live
+  orientation.
 - **Match PS2 gamebreaker ball streamer UV scroll rate (`0x1f856c..0x1f85a4`).**
   Fixed `ballfx.rs` to advance the streamer UV phase by `0.6 / 60.0` (`0.01`
   per frame, 0.6 repeats/second) rather than `1.0 / 60.0 / 0.6` (`0.0278` per

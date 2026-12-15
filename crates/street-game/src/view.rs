@@ -4391,12 +4391,18 @@ pub fn sync_ball(
     for mut visibility in &mut ball_shown {
         visibility.set_if_neq(shown);
     }
-    // A replay: the recorded ball, blended.
+    // A replay: the recorded ball place and orientation, blended.
     if let Some((a, b, t)) = tape.as_deref().and_then(|tape| tape.shown()) {
         if let Some(from) = a.ball {
             let at = from.lerp(b.ball.unwrap_or(from), t);
             for mut transform in &mut balls {
                 transform.translation = at;
+            }
+        }
+        if let Some(from) = a.ball_rotation {
+            let rot = from.slerp(b.ball_rotation.unwrap_or(from), t);
+            for mut transform in &mut balls {
+                transform.rotation = rot;
             }
         }
         return;
