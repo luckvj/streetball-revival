@@ -1418,6 +1418,29 @@ fn third(w: &street_sim::World, team: usize) -> usize {
         .unwrap_or(0)
 }
 
+/// Active staged script `(script_id, frame, mirrored)` whose authored AEMS
+/// sound commands (`FUN_00331630`) should dispatch this tick: a live Level 2
+/// Gamebreaker sequence or an active match intro script (`MatchIntro::current`)
+/// when not replaying. Returns `None` if replaying or if no staged script is
+/// active.
+fn active_staged_script(
+    sequence: Option<street_sim::gamebreaker::Sequence>,
+    intro: Option<&crate::intro::MatchIntro>,
+    replaying: bool,
+) -> Option<(usize, u32, bool)> {
+    if let Some(s) = sequence {
+        return (!replaying).then_some((s.script, s.frame, s.mirrored()));
+    }
+    if let Some(i) = intro
+        && let Some(part) = i.current.as_ref()
+        && !replaying
+        && !i.replaying()
+    {
+        return Some((part.script, i.frame.max(0.0) as u32, part.mirrored));
+    }
+    None
+}
+
 /// The simulation's events, as the game's listener fires them.
 pub(crate) fn fire_events(
     fx: Option<ResMut<Effects>>,
@@ -1448,38 +1471,40 @@ pub(crate) fn fire_events(
         fx.play_starts();
     }
 
-    // A staged gamebreaker's own sound commands (dispatch 2), as
-    // `FUN_00331630` posts them through `FUN_0019e840`: event 0x21 restarts
-    // the gamebreaker loop with the command's parameter; any other is
-    // [event, angle, distance, intensity, parameter, extra] from the
-    // command's spot (an intensity of 0 is 1000).
-    match (w.sequence, clips.as_ref()) {
-        (Some(s), Some(clips)) if !replay.playing.is_some() => {
-            let from = match fx.staged {
-                Some((script, done)) if script == s.script => Some(done),
-                _ => None,
-            };
-            if let Some(timeline) = clips.timeline.scripts.get(s.script) {
-                for record in &timeline.records {
-                    let street_assets::timeline::Payload::Command(c) = &record.payload else {
-                        continue;
-                    };
-                    let due = record.frame <= s.frame && from.is_none_or(|f| record.frame > f);
-                    let Some(sound) = c.sound().filter(|_| due) else {
-                        continue;
-                    };
-                    let mut spot = Vec3::from_array(sound.position);
-                    if s.mirrored() {
-                        spot.x = -spot.x;
-                    }
-                    let (a, d) = place(cam, spot);
-                    fx.staged_sound(sound, a, d);
+    // A staged script's own sound commands (dispatch 2: Level 2 Gamebreaker
+    // sequences and match intro scripts), as `FUN_00331630` posts them through
+    // `FUN_0019e840`: event 0x21 restarts the gamebreaker loop with the
+    // command's parameter; any other is [event, angle, distance, intensity,
+    // parameter, extra] from the command's spot (an intensity of 0 is 1000).
+    let intro_ref = intro.as_deref();
+    if let (Some((script, frame, mirrored)), Some(clips)) = (
+        active_staged_script(w.sequence, intro_ref, replay.playing.is_some()),
+        clips.as_ref(),
+    ) {
+        let from = match fx.staged {
+            Some((prev, done)) if prev == script => Some(done),
+            _ => None,
+        };
+        if let Some(timeline) = clips.timeline.scripts.get(script) {
+            for record in &timeline.records {
+                let street_assets::timeline::Payload::Command(c) = &record.payload else {
+                    continue;
+                };
+                let due = record.frame <= frame && from.is_none_or(|f| record.frame > f);
+                let Some(sound) = c.sound().filter(|_| due) else {
+                    continue;
+                };
+                let mut spot = Vec3::from_array(sound.position);
+                if mirrored {
+                    spot.x = -spot.x;
                 }
+                let (a, d) = place(cam, spot);
+                fx.staged_sound(sound, a, d);
             }
-            fx.staged = Some((s.script, s.frame));
         }
-        (None, _) => fx.staged = None,
-        _ => {}
+        fx.staged = Some((script, frame));
+    } else if w.sequence.is_none() && intro_ref.is_none_or(|i| i.current.is_none()) {
+        fx.staged = None;
     }
 
     // A replay's start and end (slots 58, 59: `0x1a5410`, `0x1a54d8`): a
@@ -2754,5 +2779,56 @@ mod tests {
                 "{court:?}: effects over the crowd ({loud} vs {crowd})"
             );
         }
+    }
+
+    #[test]
+    fn active_staged_script_dispatches_intro_sounds_and_suppresses_replays() {
+        let part = crate::intro::Part {
+            script: 29,
+            plan: street_sim::gamebreaker::SequencePlan {
+                script: 29,
+                kind: 0,
+                frame_count: 100,
+                actors: Vec::new(),
+                curves: Vec::new(),
+                ball_cues: Vec::new(),
+                controls: Default::default(),
+                finishes: Vec::new(),
+            },
+            actors: [None; 7],
+            mirrored: true,
+            hoop: 0,
+            cast_only: true,
+            draws: Vec::new(),
+        };
+        let mut intro = crate::intro::MatchIntro::showing(part);
+        intro.frame = 42.5;
+        assert_eq!(
+            active_staged_script(None, Some(&intro), false),
+            Some((29, 42, true))
+        );
+        // Suppressed during intro replay or match replay.
+        intro.phase = crate::intro::Phase::Replay(10.0);
+        assert_eq!(active_staged_script(None, Some(&intro), false), None);
+        intro.phase = crate::intro::Phase::Play;
+        assert_eq!(active_staged_script(None, Some(&intro), true), None);
+        // Sequence takes precedence over intro.
+        let seq = street_sim::gamebreaker::Sequence {
+            script: 3,
+            shooter: 0,
+            team: 0,
+            level: 2,
+            frame: 15,
+            held: 0,
+            actors: [None; 7],
+            native_clocks: [None; 7],
+            resume_pending: false,
+            finishing: 0,
+        };
+        assert_eq!(
+            active_staged_script(Some(seq), Some(&intro), false),
+            Some((3, 15, seq.mirrored()))
+        );
+        assert_eq!(active_staged_script(Some(seq), Some(&intro), true), None);
     }
 }

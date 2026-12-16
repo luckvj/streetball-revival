@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Dispatch authored staged-script sound commands during match intros (`FUN_00331630`, `sfx.rs`).**
+  Added `sfx::active_staged_script` and updated `sfx::fire_events` so authored
+  AEMS sound commands (`c.sound()`) in `SCRIPTS.BIN` play during court and
+  player intro scripts (`MatchIntro::current`), not only during Level 2
+  Gamebreaker sequences, while remaining suppressed during replays.
 - **Match PS2 Slot 61 player/boss/legend intro commentary (`0x1a58d8..0x1a59ec`, `intro.rs`, `audio.rs`).**
   Stored the second intro script's featured player record (`*(game+0x428)+0x2c`)
   on `MatchIntro::featured` and implemented `audio::intro_identity_packet` so
