@@ -5,6 +5,13 @@ its version's part.
 
 ## Unreleased
 
+- **Match PS2 Slot 61 player/boss/legend intro commentary (`0x1a58d8..0x1a59ec`, `intro.rs`, `audio.rs`).**
+  Stored the second intro script's featured player record (`*(game+0x428)+0x2c`)
+  on `MatchIntro::featured` and implemented `audio::intro_identity_packet` so
+  Bobbito's pre-tipoff introduction announces Streetball Bosses (`FUN_001a78a0`),
+  Legends (`FUN_001a7a90`, gated by `name_words_off`), Team Lunatics
+  (`config+0x90 == 0x2f` -> `0x40`), and Be A Legend tournament finals
+  (`rounds - round == 1` -> stage word `4`).
 - **Match PS2 tournament-round court intro commentary word (`0x1a57dc..0x1a5840`, `audio.rs`).**
   Added `audio::intro_stage_word` so Slot 61's court-introduction commentary
   event (`id = 3`) passes word 2 = `2` in Be A Legend tournaments when

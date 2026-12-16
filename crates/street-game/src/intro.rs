@@ -312,6 +312,9 @@ pub struct MatchIntro {
     /// Parts that stopped, at the frame they stopped on, whose cast's
     /// channel rates the world is still to take ([`take_draws`]).
     closed: Vec<(Part, u32)>,
+    /// The player record featured by side 0's intro script (`*(game+0x428)+0x2c`),
+    /// read by Slot 61's second call (`0x1a5970`) to introduce bosses/legends.
+    pub featured: Option<usize>,
     live: bool,
 }
 
@@ -478,9 +481,11 @@ pub fn start(
         "intro: the court's script {:?}, side 0's {:?}",
         picked.0, picked.1
     );
+    let featured = picked.1.and_then(|(_, f)| f);
     let queue = parts(&setup, &sim.world, &clips, picked);
     let mut intro = MatchIntro {
         queue,
+        featured,
         live: !setup.online,
         ..default()
     };

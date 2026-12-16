@@ -1954,6 +1954,46 @@ pub(crate) fn intro_stage_word(run: Option<story::Run>, story: &street_sim::stor
     1
 }
 
+/// Slot 61's second call (`0x1a58d8..0x1a59ec`): introduces the featured
+/// Streetball Boss (`FUN_001a78a0`), Legend (`FUN_001a7a90`, gated by
+/// `names_off`), or Team Lunatics (`config+0x90 == 0x2f` -> `0x40`), with
+/// word 2 = `4` in a Be A Legend tournament final (`rounds - round == 1`),
+/// else `1`. Returns `None` when neither identity bit is set.
+pub(crate) fn intro_identity_packet(
+    run: Option<story::Run>,
+    story: &street_sim::story::Story,
+    featured_id: Option<i16>,
+    team0: usize,
+    names_off: bool,
+) -> Option<speech::Packet> {
+    let mut stage = 1u32;
+    if let Some(story::Run::StoryEvent(ev)) = run
+        && street_sim::story::EVENTS
+            .get(ev)
+            .is_some_and(|e| e.kind == street_sim::story::EventKind::Tournament)
+    {
+        let bracket = story.tournament(ev);
+        if let Some((round, _, _)) = bracket.current()
+            && bracket.rounds().saturating_sub(round) == 1
+        {
+            stage = 4;
+        }
+    }
+    let boss = featured_id.map_or(0, speech::street_legend_word);
+    let mut legend = if names_off {
+        0
+    } else {
+        featured_id.map_or(0, speech::league_legend_word)
+    };
+    if team0 == crate::chooseteam::LUNATICS {
+        legend = 0x40;
+    }
+    if boss == 0 && legend == 0 {
+        return None;
+    }
+    Some(speech::words_packet(3, &[0, stage, boss, legend]))
+}
+
 /// `FUN_001a85f0`: 3 for a dunk of kind 4 on courts 2, 3, 5, 7, 8 and 9
 /// (`FUN_001a85a0`), 1 otherwise.
 pub(crate) fn court_dunk_word(court: Option<usize>, kind: u32) -> u32 {
@@ -2003,6 +2043,7 @@ fn match_sounds(
     setup: Res<MatchSetup>,
     run: Res<story::Running>,
     mut save: ResMut<story::Save>,
+    intro: Option<Res<crate::intro::MatchIntro>>,
 ) {
     // Commentary only on the live game, not over replays.
     if tick.replay {
@@ -2039,9 +2080,7 @@ fn match_sounds(
     // Music Experience speech resumes with its queue cleared and the
     // court is introduced (event 3, which a staged script lets through,
     // with word 2 = `2` when `rounds - round == 2` in a Be A Legend
-    // tournament, `0x1a57dc..0x1a5840`). The second call's identity words
-    // (`FUN_001a78a0` and `FUN_001a7a90` for the record at `*(game+0x428)+0x2c`)
-    // are not ported.
+    // tournament, `0x1a57dc..0x1a5840`).
     if manager.scripts_ended == 0 && world.tick >= crate::hud::INTRO_TICKS {
         manager.scripts_ended = 1;
         if sounds.interactive {
@@ -2053,6 +2092,32 @@ fn match_sounds(
         // (`FUN_001a7bd0`, `FUN_001a7948`), whether or not Playlist
         // silenced the court: fewer than two set +0x74.
         manager.name_words_off = speech::names_off((0..6).filter_map(|k| record(k).map(|p| p.id)));
+    }
+    // Slot 61's second call (`0x1a58d8..0x1a59ec`): introduces the second
+    // intro script's featured boss/legend (`*(game+0x428)+0x2c`) or Team
+    // Lunatics (`config+0x90 == 0x2f`), with word 2 = `4` in a tournament
+    // final (`rounds - round == 1`).
+    if manager.scripts_ended == 1
+        && world.tick >= crate::hud::INTRO_TICKS
+        && intro.as_deref().is_none_or(|i| i.current.is_none())
+    {
+        manager.scripts_ended = 2;
+        if sounds.interactive {
+            let featured_id = intro
+                .as_deref()
+                .and_then(|i| i.featured)
+                .and_then(|r| disc.players.get(r))
+                .map(|p| p.id);
+            if let Some(packet) = intro_identity_packet(
+                run.0,
+                &save.story,
+                featured_id,
+                setup.teams[0],
+                manager.name_words_off,
+            ) {
+                packets.push((packet, true));
+            }
+        }
     }
 
     // `0x1a83e0`: no attempt while the commentator talks (+0x14). A
@@ -2669,6 +2734,48 @@ mod rotation_tests {
         assert_eq!(
             intro_stage_word(Some(story::Run::StoryEvent(ev)), &story),
             2
+        );
+        // Slot 61's second call (`0x1a58d8..0x1a59ec`): boss, legend,
+        // Team Lunatics (`0x2f`), and tournament finals (`stage = 4`).
+        assert_eq!(
+            intro_identity_packet(None, &story, Some(145), 0, true),
+            Some(speech::words_packet(3, &[0, 1, 0x10, 0]))
+        );
+        assert_eq!(
+            intro_identity_packet(None, &story, Some(167), 0, false),
+            Some(speech::words_packet(3, &[0, 1, 0, 0x800000]))
+        );
+        assert_eq!(
+            intro_identity_packet(None, &story, Some(167), 0, true),
+            None
+        );
+        assert_eq!(
+            intro_identity_packet(None, &story, None, crate::chooseteam::LUNATICS, true),
+            Some(speech::words_packet(3, &[0, 1, 0, 0x40]))
+        );
+        assert_eq!(intro_identity_packet(None, &story, None, 0, false), None);
+        // Advance past round 1 into the Finals (round 2 of 3: `3 - 2 == 1`).
+        let mut finals = story.tournament(ev);
+        let (_, my_row, my_side) = finals.current().unwrap();
+        let games = finals.games(1);
+        for &r in finals.round_rows(1) {
+            let r = usize::from(r);
+            let winner = if r == my_row { my_side } else { 0 };
+            for _ in 0..games {
+                finals.record(r, winner);
+            }
+        }
+        story.brackets.clear();
+        story.brackets.push((ev as u8, finals));
+        assert_eq!(
+            intro_identity_packet(
+                Some(story::Run::StoryEvent(ev)),
+                &story,
+                Some(145),
+                0,
+                false
+            ),
+            Some(speech::words_packet(3, &[0, 4, 0x10, 0]))
         );
     }
 
