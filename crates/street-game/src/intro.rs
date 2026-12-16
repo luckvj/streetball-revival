@@ -348,6 +348,26 @@ impl MatchIntro {
         matches!(self.phase, Phase::Replay(_)) && self.current.is_some()
     }
 
+    /// `(script, clock)` for the staged script's screen effect players
+    /// (`screen_fx::stage`), advancing through a freeze hold just like a
+    /// Level 2 Gamebreaker's manager clock.
+    pub fn effect_clock(&self) -> Option<(usize, f32)> {
+        let part = self.current.as_ref()?;
+        let hold = part.plan.controls.hold;
+        let clock = match self.phase {
+            Phase::Play => match hold {
+                Some(h) if self.held => self.frame + h.duration as f32,
+                _ => self.frame,
+            },
+            Phase::Hold(t) => match hold {
+                Some(h) => h.frame as f32 + t,
+                None => self.frame,
+            },
+            Phase::Replay(f) => f,
+        };
+        Some((part.script, clock))
+    }
+
     /// Online: run on to `elapsed` updates since the intro began, one
     /// staged frame an update (the match's clock is the network's).
     pub fn follow(&mut self, elapsed: u32) {

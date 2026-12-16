@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Drive authored staged-script screen effect layers during match intros (`intro.rs`, `screen_fx.rs`).**
+  Added `MatchIntro::effect_clock` and wired `screen_fx::stage` to sample
+  `timeline.effect_layers(clock)` during court and player intro scripts in
+  addition to Level 2 Gamebreaker sequences, advancing through freeze holds
+  on the native manager clock.
 - **Dispatch authored staged-script sound commands during match intros (`FUN_00331630`, `sfx.rs`).**
   Added `sfx::active_staged_script` and updated `sfx::fire_events` so authored
   AEMS sound commands (`c.sound()`) in `SCRIPTS.BIN` play during court and

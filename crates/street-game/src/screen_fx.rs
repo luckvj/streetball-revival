@@ -289,10 +289,31 @@ impl ScreenFx {
         self.task = task;
     }
 
-    /// The staged script's effect players on its manager's clock; at its
+    /// The staged script's effect players on its manager's clock (both
+    /// Level 2 Gamebreaker sequences and match intro scripts); at its
     /// end (slot 62) a waiting flash goes off.
-    pub fn stage(&mut self, w: &World, clips: &crate::setup::GameClips) {
-        let Some(seq) = w.sequence.as_ref() else {
+    pub fn stage(
+        &mut self,
+        w: &World,
+        intro: Option<&crate::intro::MatchIntro>,
+        clips: &crate::setup::GameClips,
+    ) {
+        let active = if let Some(seq) = w.sequence.as_ref() {
+            let hold = w
+                .staged
+                .as_ref()
+                .and_then(|c| c.plan(seq.script))
+                .and_then(|p| p.controls.hold);
+            let clock = match hold {
+                Some(h) if seq.frame == h.frame && seq.held > 0 => h.frame + seq.held,
+                Some(h) if seq.frame > h.frame => seq.frame + h.duration,
+                _ => seq.frame,
+            };
+            Some((seq.script, clock as f32))
+        } else {
+            intro.and_then(crate::intro::MatchIntro::effect_clock)
+        };
+        let Some((script, clock)) = active else {
             if self.script.take().is_some() {
                 self.staged = [None; EFFECT_PLAYERS];
                 if std::mem::take(&mut self.flash_at_script_end) {
@@ -301,19 +322,9 @@ impl ScreenFx {
             }
             return;
         };
-        self.script = Some(seq.script);
-        let hold = w
-            .staged
-            .as_ref()
-            .and_then(|c| c.plan(seq.script))
-            .and_then(|p| p.controls.hold);
-        let clock = match hold {
-            Some(h) if seq.frame == h.frame && seq.held > 0 => h.frame + seq.held,
-            Some(h) if seq.frame > h.frame => seq.frame + h.duration,
-            _ => seq.frame,
-        };
-        if let Some(timeline) = clips.timeline.scripts.get(seq.script) {
-            self.staged = timeline.effect_layers(clock as f32);
+        self.script = Some(script);
+        if let Some(timeline) = clips.timeline.scripts.get(script) {
+            self.staged = timeline.effect_layers(clock);
         }
     }
 
@@ -364,13 +375,14 @@ pub fn step(
     mut fx: ResMut<ScreenFx>,
     sim: Res<crate::game::Sim>,
     tick: Res<crate::game::TickEvents>,
+    intro: Option<Res<crate::intro::MatchIntro>>,
     clips: Res<crate::setup::GameClips>,
 ) {
     // While a replay holds the game its world is a recorded one: the
     // listener hears nothing and the script's players stand.
     if !tick.replay {
         fx.hear(&sim.world, &tick.events);
-        fx.stage(&sim.world, &clips);
+        fx.stage(&sim.world, intro.as_deref(), &clips);
     }
     fx.draw();
 }
@@ -532,5 +544,45 @@ mod tests {
         assert_eq!(fx.copy(), USUAL);
         fx.draw();
         assert_eq!(fx.copy(), USUAL);
+    }
+
+    #[test]
+    fn intro_effect_clock_advances_through_hold_and_replay() {
+        let mut part = crate::intro::Part {
+            script: 29,
+            plan: street_sim::gamebreaker::SequencePlan {
+                script: 29,
+                kind: 0,
+                frame_count: 100,
+                actors: Vec::new(),
+                curves: Vec::new(),
+                ball_cues: Vec::new(),
+                controls: street_sim::gamebreaker::Controls {
+                    stop: None,
+                    hold: Some(street_sim::gamebreaker::Hold {
+                        frame: 20,
+                        duration: 15,
+                        camera: 1,
+                        holds_replays: false,
+                    }),
+                    rerun: None,
+                },
+                finishes: Vec::new(),
+            },
+            actors: [None; 7],
+            mirrored: false,
+            hoop: 0,
+            cast_only: true,
+            draws: Vec::new(),
+        };
+        part.plan.frame_count = 100;
+        let mut intro = crate::intro::MatchIntro::showing(part);
+        intro.frame = 10.0;
+        assert_eq!(intro.effect_clock(), Some((29, 10.0)));
+        intro.frame = 20.0;
+        intro.phase = crate::intro::Phase::Hold(7.0);
+        assert_eq!(intro.effect_clock(), Some((29, 27.0)));
+        intro.phase = crate::intro::Phase::Replay(12.0);
+        assert_eq!(intro.effect_clock(), Some((29, 12.0)));
     }
 }
