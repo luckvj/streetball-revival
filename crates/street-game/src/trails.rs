@@ -72,17 +72,13 @@ pub struct TrailsPlugin;
 impl Plugin for TrailsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Clock>()
-            .add_systems(
-                OnEnter(Screen::Playing),
-                spawn_ribbons.run_if(crate::options::effects_on),
-            )
+            .add_systems(OnEnter(Screen::Playing), spawn_ribbons)
             .add_systems(
                 Update,
                 sweep
                     .after(crate::view::sync_players)
                     .run_if(in_state(Screen::Playing))
-                    .run_if(|p: Res<Paused>| !p.on)
-                    .run_if(crate::options::effects_on),
+                    .run_if(|p: Res<Paused>| !p.on),
             );
     }
 }
@@ -171,6 +167,7 @@ fn sweep(
     sim: Res<Sim>,
     replay: Res<Replay>,
     intro: Option<Res<crate::intro::MatchIntro>>,
+    options: Option<Res<crate::options::Options>>,
     players: Query<(&SimPlayer, &Rig)>,
     joints: Query<&GlobalTransform>,
     mut ribbons: Query<(&mut Ribbon, &Mesh3d, &mut Visibility)>,
@@ -186,7 +183,9 @@ fn sweep(
         return;
     }
     let w = &sim.world;
-    let suppressed = replay.playing.is_some() || !crate::intro::finished(intro);
+    let suppressed = replay.playing.is_some()
+        || !crate::intro::finished(intro)
+        || !crate::options::effects_on(options);
     for (mut ribbon, mesh, mut visibility) in &mut ribbons {
         let colour = if suppressed {
             None

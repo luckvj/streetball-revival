@@ -5,6 +5,14 @@ its version's part.
 
 ## Unreleased
 
+- **Respect live Visual Effects toggles mid-match in limb trails and ball FX (`0x1f0224`, `0x2050cc`, `trails.rs`, `ballfx.rs`).**
+  Removed `.run_if(options::effects_on)` from `trails::spawn_ribbons`/`sweep`
+  and `ballfx::spawn`/`step` and checked `options::effects_on` inside the
+  update systems instead, matching `SLUS_206.51` (`config+0x12c` bit 5):
+  toggling Visual Effects off in Pause now hides active ribbons, sparks,
+  streamers, and pass trails immediately rather than freezing them visible,
+  and toggling it on mid-match works even when a match started with Visual
+  Effects off.
 - **Drive authored staged-script screen effect layers during match intros (`intro.rs`, `screen_fx.rs`).**
   Added `MatchIntro::effect_clock` and wired `screen_fx::stage` to sample
   `timeline.effect_layers(clock)` during court and player intro scripts in

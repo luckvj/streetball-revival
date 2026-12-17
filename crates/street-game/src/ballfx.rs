@@ -241,17 +241,12 @@ impl Plugin for BallFxPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BallFx>()
             .init_resource::<Sparks>()
-            .add_systems(OnEnter(Screen::Playing), reset)
-            .add_systems(
-                OnEnter(Screen::Playing),
-                spawn.run_if(crate::options::effects_on),
-            )
+            .add_systems(OnEnter(Screen::Playing), (reset, spawn))
             .add_systems(
                 Update,
                 step.after(crate::view::sync_ball)
                     .run_if(in_state(Screen::Playing))
-                    .run_if(|p: Res<Paused>| !p.on)
-                    .run_if(crate::options::effects_on),
+                    .run_if(|p: Res<Paused>| !p.on),
             );
     }
 }
@@ -362,6 +357,7 @@ fn step(
     sim: Res<Sim>,
     replay: Res<Replay>,
     cheats: Res<crate::setup::MatchCheats>,
+    options: Option<Res<crate::options::Options>>,
     ball: Query<&Transform, (With<BallView>, Without<SparkSprite>)>,
     camera: Query<&GlobalTransform, With<SidelineCamera>>,
     mut sparks: Query<
@@ -395,8 +391,13 @@ fn step(
     };
     let at = ball.translation;
     let w = &sim.world;
+    let effects_on = crate::options::effects_on(options);
     let replaying = replay.playing.is_some();
-    let glow = if replaying { Glow::None } else { glow(w) };
+    let glow = if replaying || !effects_on {
+        Glow::None
+    } else {
+        glow(w)
+    };
     let (facing, eye) = camera
         .single()
         .map(|c| (c.rotation(), c.translation()))
@@ -414,7 +415,7 @@ fn step(
             s.phase = streamer_phase_step(s.phase);
         }
         // The trail: a point a frame while a special pass flies.
-        let on = !replaying && trailing(w, &sim.pass_style);
+        let on = effects_on && !replaying && trailing(w, &sim.pass_style);
         for (mut trail, _, _) in &mut trail {
             if on {
                 trail.past.insert(0, at);
@@ -426,7 +427,7 @@ fn step(
     }
     for (sprite, mut t, mut vis, material) in &mut sparks {
         let p = pool.pool[sprite.0];
-        let shown = !replaying && p.life > 0 && p.alpha > 0;
+        let shown = effects_on && !replaying && p.life > 0 && p.alpha > 0;
         *vis = if shown {
             Visibility::Inherited
         } else {
@@ -449,7 +450,8 @@ fn step(
         }
     }
     for (s, mesh, mut vis) in &mut streamers {
-        let shown = !replaying
+        let shown = effects_on
+            && !replaying
             && (glow == Glow::Gamebreaker || cheats.0.gb2_trails_always_on())
             && s.past.len() >= 2;
         let want = if shown {
@@ -465,7 +467,7 @@ fn step(
         }
     }
     for (trail, mesh, mut vis) in &mut trail {
-        let shown = trail.past.len() >= 2;
+        let shown = effects_on && trail.past.len() >= 2;
         let want = if shown {
             Visibility::Inherited
         } else {
