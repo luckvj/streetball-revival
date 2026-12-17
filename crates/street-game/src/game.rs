@@ -268,6 +268,7 @@ impl Plugin for GamePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(crate::boards::BoardsPlugin)
             .init_resource::<Paused>()
+            .init_resource::<street_render::net::NetPaused>()
             .init_resource::<Finished>()
             .init_resource::<Replay>()
             .init_resource::<crate::tape::Tape>()
@@ -399,8 +400,10 @@ impl Plugin for GamePlugin {
             )
             .add_systems(
                 FixedUpdate,
-                show_rims
-                    .after(SimStep)
+                (
+                    |p: Res<Paused>, mut n: ResMut<street_render::net::NetPaused>| n.0 = p.on,
+                    show_rims.after(SimStep).run_if(|p: Res<Paused>| !p.on),
+                )
                     .before(street_render::net::step)
                     .run_if(in_state(Screen::Playing)),
             )
@@ -2661,6 +2664,7 @@ mod tests {
         app.add_plugins(bevy::state::app::StatesPlugin)
             .insert_state(Screen::Playing)
             .init_resource::<Paused>()
+            .init_resource::<street_render::net::NetPaused>()
             .init_resource::<Steps>()
             .add_systems(
                 FixedUpdate,

@@ -40,6 +40,10 @@ pub struct NetCollider {
     pub radius: f32,
 }
 
+/// Holds the nets still while the match is paused.
+#[derive(Resource, Default)]
+pub struct NetPaused(pub bool);
+
 #[derive(Component)]
 pub struct Net {
     /// The rim's move as it gives (`street_sim::rim`), which carries the
@@ -228,13 +232,18 @@ pub fn plugin(app: &mut App) {
 
 /// One step of every net.
 pub fn step(
+    paused: Option<Res<NetPaused>>,
     mut nets: Query<&mut Net>,
-    colliders: Query<(&GlobalTransform, &NetCollider)>,
+    colliders: Query<(&GlobalTransform, &NetCollider, Option<&InheritedVisibility>)>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
+    if paused.is_some_and(|p| p.0) {
+        return;
+    }
     let balls: Vec<(Vec3, f32)> = colliders
         .iter()
-        .map(|(g, c)| (g.translation(), c.radius))
+        .filter(|(_, _, vis)| vis.is_none_or(|v| v.get()))
+        .map(|(g, c, _)| (g.translation(), c.radius))
         .collect();
     for mut net in &mut nets {
         let net = &mut *net;
@@ -319,5 +328,48 @@ mod tests {
         let centre = p[25];
         step_net(&mut p, &mut q, &l, &[(centre, 0.39)]);
         assert!(p.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn net_pauses_and_ignores_hidden_colliders() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(NetPaused(true));
+        let rest = rest_points(Vec3::new(0.0, 10.0, 0.0));
+        let links = links(&rest);
+        let mesh = world.resource_mut::<Assets<Mesh>>().add(Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        ));
+        let net_id = world
+            .spawn(Net {
+                rim: crate::court::BoneMove::STILL,
+                points: rest.clone(),
+                previous: rest.clone(),
+                rest: rest.clone(),
+                links,
+                mesh,
+            })
+            .id();
+        world.spawn((
+            GlobalTransform::from_translation(Vec3::new(0.0, 9.2, 0.0)),
+            NetCollider { radius: 2.0 },
+            InheritedVisibility::HIDDEN,
+        ));
+        // Paused: net points stay untouched.
+        world.run_system_once(step).unwrap();
+        assert_eq!(world.get::<Net>(net_id).unwrap().points, rest);
+        // Unpaused with a hidden collider: only gravity acts, not the 2.0-radius sphere.
+        world.resource_mut::<NetPaused>().0 = false;
+        world.run_system_once(step).unwrap();
+        let after = &world.get::<Net>(net_id).unwrap().points;
+        assert!(
+            after[AROUND..]
+                .iter()
+                .zip(&rest[AROUND..])
+                .all(|(a, b)| a.distance(*b) < 0.05),
+            "hidden collider must not push the net"
+        );
     }
 }

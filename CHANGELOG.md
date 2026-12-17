@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Pause hoop net simulation while paused and ignore hidden ball colliders (`street-render/net.rs`, `game.rs`).**
+  Added `street_render::net::NetPaused` synced from `Paused::on` before
+  `net::step`, gated `show_rims` on `!Paused::on`, and filtered
+  `NetCollider` queries by `InheritedVisibility` so nets freeze cleanly on
+  pause and a hidden end-of-game ball never disturbs them.
 - **Respect live Visual Effects toggles mid-match in limb trails and ball FX (`0x1f0224`, `0x2050cc`, `trails.rs`, `ballfx.rs`).**
   Removed `.run_if(options::effects_on)` from `trails::spawn_ribbons`/`sweep`
   and `ballfx::spawn`/`step` and checked `options::effects_on` inside the
