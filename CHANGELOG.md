@@ -5,6 +5,14 @@ its version's part.
 
 ## Unreleased
 
+- **Support live Visual Effects toggles and hide breath on invisible players in court ambience (`ambience.rs`).**
+  Always spawn `BreathPuff`, `LitterPiece`, `FirePiece`, and `SteamPuff`
+  entities on match entry and gate their visibility via `options::effects_on`
+  in `blow_litter`, `vent_steam`, `breathe`, and `burn` (while preserving
+  shared RNG draw order), so toggling Visual Effects on or off in Pause takes
+  effect immediately. Also hide `BreathPuff` sprites when the owning player
+  is hidden (non-cast intro players and post-game empty court) and reset
+  `light_hoop`'s `replaying` flag between matches.
 - **Match PS2 disabled-widget brightness on Choose Court (`choosecourt.rs`) and reset ball rotation on new matches (`view.rs`).**
   Updated `choosecourt::LOCKED_SHADE` from `0.45` to the native `0x7f / 255.0`
   widget disable brightness (`0x2692fc` / `FUN_00239990`), and reset

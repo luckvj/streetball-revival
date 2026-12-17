@@ -237,11 +237,6 @@ fn spawn_ambience(
                 .push(crate::breath::Breather::new(&mut sim.world));
         }
     }
-    if !shown {
-        commands.insert_resource(Litter(drift));
-        commands.insert_resource(puffs);
-        return;
-    }
     for k in 0..puffs.breathers.len() {
         for i in 0..crate::breath::PUFFS {
             let material = materials.add(StandardMaterial {
@@ -277,9 +272,15 @@ fn spawn_ambience(
             &mut materials,
             &mut images,
         );
-        commands
-            .entity(root)
-            .insert((LitterPiece(i), scoped.clone()));
+        commands.entity(root).insert((
+            LitterPiece(i),
+            if shown {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            },
+            scoped.clone(),
+        ));
     }
     commands.insert_resource(Litter(drift));
     for i in 0..crate::fire::PARTICLES {
@@ -330,10 +331,12 @@ fn blow_litter(
     mut sim: ResMut<crate::game::Sim>,
     mut tape: Option<ResMut<crate::tape::Tape>>,
     litter: Option<ResMut<Litter>>,
+    options: Option<Res<crate::options::Options>>,
     camera: Query<(&GlobalTransform, &Projection), With<SidelineCamera>>,
-    mut pieces: Query<(&LitterPiece, &mut Transform)>,
+    mut pieces: Query<(&LitterPiece, &mut Transform, &mut Visibility)>,
 ) {
     let Some(mut litter) = litter else { return };
+    let effects_on = crate::options::effects_on(options);
     let camera = camera.single().ok().map(|(t, projection)| {
         let (fov, aspect, near, far) = match projection {
             Projection::Perspective(p) => (p.fov, p.aspect_ratio, p.near, p.far),
@@ -353,8 +356,14 @@ fn blow_litter(
     });
     let w = crate::draws::live(&mut sim, tape.as_deref_mut());
     litter.0.step(camera.as_ref(), w);
-    for (piece, mut t) in &mut pieces {
-        if let Some(p) = litter.0.pieces.get(piece.0) {
+    let want = if effects_on {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    for (piece, mut t, mut vis) in &mut pieces {
+        vis.set_if_neq(want);
+        if effects_on && let Some(p) = litter.0.pieces.get(piece.0) {
             t.translation = Vec3::from_array(p.position);
             t.rotation = Quat::from_array(p.rotation);
         }
@@ -368,6 +377,7 @@ fn vent_steam(
     mut sim: ResMut<crate::game::Sim>,
     mut tape: Option<ResMut<crate::tape::Tape>>,
     puffs: Option<ResMut<Puffs>>,
+    options: Option<Res<crate::options::Options>>,
     camera: Query<&GlobalTransform, With<SidelineCamera>>,
     mut sprites: Query<(
         &SteamPuff,
@@ -378,6 +388,7 @@ fn vent_steam(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let Some(mut puffs) = puffs else { return };
+    let effects_on = crate::options::effects_on(options);
     let wind = puffs.court_wind;
     let w = crate::draws::live(&mut sim, tape.as_deref_mut());
     for vent in &mut puffs.vents {
@@ -388,7 +399,7 @@ fn vent_steam(
         let Some(p) = puffs.vents.get(sprite.0).map(|v| v.puffs[sprite.1]) else {
             continue;
         };
-        if p.life == 0 {
+        if !effects_on || p.life == 0 {
             *shown = Visibility::Hidden;
             continue;
         }
@@ -405,11 +416,13 @@ fn vent_steam(
 /// from his head bone (21): its place and its up axis turned. Its puffs are
 /// drawn where it puts them, white, the engine's alpha (128 is 1), turned
 /// to the camera.
+#[allow(clippy::too_many_arguments)]
 fn breathe(
     mut sim: ResMut<crate::game::Sim>,
     mut tape: Option<ResMut<crate::tape::Tape>>,
     puffs: Option<ResMut<Puffs>>,
-    players: Query<(&SimPlayer, &Rig)>,
+    options: Option<Res<crate::options::Options>>,
+    players: Query<(&SimPlayer, &Rig, Option<&InheritedVisibility>)>,
     joints: Query<&GlobalTransform>,
     camera: Query<&GlobalTransform, With<SidelineCamera>>,
     mut sprites: Query<(
@@ -424,11 +437,16 @@ fn breathe(
     if puffs.breathers.is_empty() {
         return;
     }
+    let effects_on = crate::options::effects_on(options);
     let wind = puffs.court_wind;
     // Each breather in turn, player by player; one whose head is not posed
     // breathes from where it stands (its draws are the same).
     let mut heads = vec![([0.0; 3], [0.0, 1.0, 0.0]); puffs.breathers.len()];
-    for (player, rig) in &players {
+    let mut player_shown = vec![false; puffs.breathers.len()];
+    for (player, rig, vis) in &players {
+        if let Some(slot) = player_shown.get_mut(player.0) {
+            *slot = vis.is_none_or(|v| v.get());
+        }
         let Some(head) = rig
             .joints
             .get(crate::breath::HEAD)
@@ -452,7 +470,7 @@ fn breathe(
         let Some(p) = puffs.breathers.get(sprite.0).map(|b| b.puffs[sprite.1]) else {
             continue;
         };
-        if p.life == 0 {
+        if !effects_on || !player_shown.get(sprite.0).copied().unwrap_or(false) || p.life == 0 {
             *shown = Visibility::Hidden;
             continue;
         }
@@ -477,7 +495,10 @@ fn light_hoop(
     puffs: Option<ResMut<Puffs>>,
     mut replaying: Local<bool>,
 ) {
-    let Some(mut puffs) = puffs else { return };
+    let Some(mut puffs) = puffs else {
+        *replaying = false;
+        return;
+    };
     let now = tick.replay || replay.playing.is_some();
     if now && !*replaying {
         puffs.flames.out();
@@ -510,6 +531,7 @@ fn burn(
     mut sim: ResMut<crate::game::Sim>,
     mut tape: Option<ResMut<crate::tape::Tape>>,
     puffs: Option<ResMut<Puffs>>,
+    options: Option<Res<crate::options::Options>>,
     camera: Query<&GlobalTransform, With<SidelineCamera>>,
     mut sprites: Query<(
         &FirePiece,
@@ -520,6 +542,7 @@ fn burn(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let Some(mut puffs) = puffs else { return };
+    let effects_on = crate::options::effects_on(options);
     let wind = puffs.court_wind;
     puffs
         .flames
@@ -527,7 +550,7 @@ fn burn(
     let facing = camera.single().map(|c| c.rotation()).unwrap_or_default();
     for (piece, mut t, mut shown, material) in &mut sprites {
         let p = puffs.flames.particles[piece.0];
-        if p.life == 0 || p.size <= 0.0 {
+        if !effects_on || p.life == 0 || p.size <= 0.0 {
             *shown = Visibility::Hidden;
             continue;
         }
