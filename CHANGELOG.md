@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Match PS2 disabled-widget brightness on Choose Court (`choosecourt.rs`) and reset ball rotation on new matches (`view.rs`).**
+  Updated `choosecourt::LOCKED_SHADE` from `0.45` to the native `0x7f / 255.0`
+  widget disable brightness (`0x2692fc` / `FUN_00239990`), and reset
+  `sync_ball`'s accumulated spin quaternion when `sim.world.tick < *last`.
 - **Pause hoop net simulation while paused and ignore hidden ball colliders (`street-render/net.rs`, `game.rs`).**
   Added `street_render::net::NetPaused` synced from `Paused::on` before
   `net::step`, gated `show_rims` on `!Paused::on`, and filtered

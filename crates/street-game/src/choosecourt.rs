@@ -101,9 +101,9 @@ const TILE_LOCKED: [u8; 4] = [0x83, 0x84, 0x97, 0xff];
 /// How often the Random tile picks another court (`FUN_002688f0`: when
 /// the frame count over 60 reaches `+0x10c`, 0.25).
 pub const RANDOM_TICKS: u64 = 15;
-/// A locked court's picture is disabled (`+0x114 (1, 1)`); the shade the
-/// rewrite draws it in is its own.
-const LOCKED_SHADE: f32 = 0.45;
+/// A locked court's picture is disabled (`+0x114 (1, 1)` -> `FUN_00239990`
+/// brightness `0x7f`).
+const LOCKED_SHADE: f32 = 0x7f as f32 / 255.0;
 
 /// Whether a court is open: its reward card (category 2, `XDBCARD`)
 /// is owned, as `FUN_001d37b0` answers through `FUN_001e0398`; a court

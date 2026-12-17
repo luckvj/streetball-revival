@@ -2399,7 +2399,10 @@ fn pause_audio(
     mut manager: ResMut<SpeechManager>,
     mut was: Local<bool>,
 ) {
-    let Some(paused) = paused else { return };
+    let Some(paused) = paused else {
+        *was = false;
+        return;
+    };
     // The pause menu opening or closing (slots 57 and `0x1a7198`), not the
     // resource being written: `game.rs` sets `Paused::on` every frame.
     if paused.on == *was {

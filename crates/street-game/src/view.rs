@@ -4370,7 +4370,10 @@ pub fn sync_ball(
     // or free (`FUN_0014d1f8`).
     let tick = sim.world.tick;
     let (last, q) = &mut *turned;
-    if tick < *last || tick - *last > 8 {
+    if tick < *last {
+        *last = tick;
+        *q = Quat::IDENTITY;
+    } else if tick - *last > 8 {
         *last = tick;
     }
     let axis = Vec3::from_array(sim.world.ball.spin_axis);
