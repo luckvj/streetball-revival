@@ -1,9 +1,11 @@
 //! Sneaker squeaks: the original squeaks when a player plants or cuts
 //! (its listener code at `0x1a5120`). It counts those moments and fires
 //! event `0x3c` on every fifth one, or whenever the player is doing
-//! something other than running; every other such squeak also fires the
-//! court's own step (`0x46`). The simulation has no plant event, so a cut
-//! is detected from the heading and speed instead.
+//! something other than running; on every second squeak it increments a
+//! second counter and fires the court's own step (`0x46`) when that
+//! counter is odd (squeaks 2, 6, 10, ...; `0x1a51e0..0x1a5214`). The
+//! simulation has no plant event, so a cut is detected from the heading
+//! and speed instead.
 
 use bevy::prelude::*;
 use std::f32::consts::{PI, TAU};
@@ -30,7 +32,8 @@ impl Plugin for SqueakPlugin {
             FixedUpdate,
             squeak_system
                 .after(crate::game::SimStep)
-                .run_if(in_state(Screen::Playing)),
+                .run_if(in_state(Screen::Playing))
+                .run_if(|p: Res<crate::game::Paused>| !p.on),
         );
     }
 }
@@ -72,6 +75,14 @@ fn detect_cut(state: &mut CutState, heading: f32, speed: f32) -> bool {
     cut
 }
 
+/// `0x1a51e0..0x1a5214`: every second fired squeak (`DAT_004bb2c8 & 1 == 0`)
+/// increments `DAT_004bb2cc` and fires `COURT_STEP` (`0x46`) when that
+/// second counter is odd — i.e., on squeaks 2, 6, 10, 14, ...
+fn court_step_due(squeaks: &mut u32) -> bool {
+    *squeaks = squeaks.wrapping_add(1);
+    (*squeaks).is_multiple_of(2) && ((*squeaks / 2) % 2 == 1)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn squeak_system(
     fx: Option<ResMut<sfx::Effects>>,
@@ -81,14 +92,16 @@ fn squeak_system(
     camera: Query<&GlobalTransform, With<SidelineCamera>>,
     mut states: Local<Vec<CutState>>,
     mut cuts: Local<u32>,
-    mut alternate: Local<bool>,
+    mut squeaks: Local<u32>,
     mut last_tick: Local<u64>,
 ) {
     let Some(mut fx) = fx else { return };
     if sim.world.tick < *last_tick {
         states.clear();
         *cuts = 0;
-        *alternate = false;
+        *squeaks = 0;
+    } else if sim.world.tick == *last_tick {
+        return;
     }
     *last_tick = sim.world.tick;
     if tick.replay
@@ -113,10 +126,9 @@ fn squeak_system(
         let at = Vec3::new(player.position[0], player.height + 0.2, player.position[1]);
         let (angle, distance) = sfx::place(cam, at);
         let loud = sfx::intensity(player.speed);
-        let shoe = i32::from(fx.voices.get(i).copied().unwrap_or(0) == 1);
+        let shoe = i32::from(fx.heavy_shoes.get(i).copied().unwrap_or(false));
         fx.fire(&[sfx::ev::SQUEAK, angle, distance, loud, shoe]);
-        *alternate = !*alternate;
-        if *alternate {
+        if court_step_due(&mut squeaks) {
             fx.fire(&[sfx::ev::COURT_STEP, angle, distance, loud, shoe]);
         }
     }
@@ -164,5 +176,12 @@ mod tests {
         samples.extend([(2.4, 8.0); 5]);
         let out = run(&samples);
         assert_eq!(out.iter().filter(|&&c| c).count(), 1);
+    }
+
+    #[test]
+    fn court_step_fires_on_squeaks_2_6_10_matching_ps2_0x1a51e0() {
+        let mut squeaks = 0;
+        let fired: Vec<usize> = (1..=12).filter(|_| court_step_due(&mut squeaks)).collect();
+        assert_eq!(fired, vec![2, 6, 10]);
     }
 }

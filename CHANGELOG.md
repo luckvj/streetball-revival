@@ -5,6 +5,12 @@ its version's part.
 
 ## Unreleased
 
+- **Match PS2 sneaker-squeak court-step cadence, shoe-weight flag, and pause gating (`0x1a51e0`, `0x1a7560`, `squeak.rs`, `sfx.rs`).**
+  Updated `squeak_system` so `COURT_STEP` (`0x46`) fires on squeaks 2, 6, 10,
+  ... (`DAT_004bb2c8` even and `DAT_004bb2cc` odd at `0x1a51e0..0x1a5214`)
+  rather than every odd squeak, derived the shoe-weight parameter from
+  `weight_lb > 200` independent of gender (`FUN_001a7560`), and gated
+  `squeak_system` on `!Paused::on` and advancing `sim.world.tick`.
 - **Support live Visual Effects toggles and hide breath on invisible players in court ambience (`ambience.rs`).**
   Always spawn `BreathPuff`, `LitterPiece`, `FirePiece`, and `SteamPuff`
   entities on match entry and gate their visibility via `options::effects_on`

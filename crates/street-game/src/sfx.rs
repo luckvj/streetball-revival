@@ -622,8 +622,11 @@ pub struct Effects {
     /// can reach both callbacks in one frame.
     court_start_pending: bool,
     shot_clock: i32,
-    /// Each player's grunt and shoe voice (`0x1a8288`).
+    /// Each player's grunt voice (`0x1a8288`).
     pub(crate) voices: Vec<i32>,
+    /// Each player's shoe weight flag (`0x1a7560`: `weight_lb > 200`,
+    /// independent of gender).
+    pub(crate) heavy_shoes: Vec<bool>,
     /// Each player's speaking voice (`0x1acb68`).
     speakers: Vec<Option<u16>>,
     /// Each player's signature bit (`0x1a7800`: his record's id 145..151,
@@ -939,6 +942,7 @@ impl Effects {
             court_start_pending: false,
             shot_clock: i32::MAX,
             voices: Vec::new(),
+            heavy_shoes: Vec::new(),
             speakers: Vec::new(),
             signatures: Vec::new(),
             clock: 0.0,
@@ -1095,6 +1099,12 @@ fn start_match(
     ) else {
         return;
     };
+    fx.heavy_shoes = setup
+        .lineups
+        .iter()
+        .flatten()
+        .map(|&r| disc.players.get(r).is_some_and(|p| p.weight_lb > 200))
+        .collect();
     fx.signatures = setup
         .lineups
         .iter()
