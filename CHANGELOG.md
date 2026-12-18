@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Skip Smooth Motion blending during replays and while paused (`smooth.rs`).**
+  Updated `smooth::blend` to check `Tape::replaying()` (clearing `Smooth::tick`
+  so replays are never double-blended over `tape::pose_bones` and replay exit
+  never blends from the last replay pose into the live pose) and `Paused::on`
+  (freezing transforms immediately on pause without a 16 ms tail creep).
 - **Keep paused commentary muted when adjusting volume sliders in Pause (`audio.rs`).**
   Updated `apply_volumes` to skip `CommentaryVoice` sinks while `Paused::on`
   is active so changing audio sliders in Pause -> Audio Options does not

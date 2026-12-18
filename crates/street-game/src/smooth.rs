@@ -121,6 +121,8 @@ pub fn restore(mut tracked: Query<(&mut Transform, &mut Smooth)>) {
 pub fn blend(
     on: Option<Res<crate::options::Options>>,
     sim: Res<Sim>,
+    tape: Option<Res<crate::tape::Tape>>,
+    paused: Option<Res<crate::game::Paused>>,
     clock: Res<SmoothClock>,
     time: Res<Time<Real>>,
     mut tracked: Query<(
@@ -130,12 +132,14 @@ pub fn blend(
         Option<&Visibility>,
     )>,
 ) {
-    let enabled = on.is_none_or(|o| o.0.smooth);
+    let replaying = tape.as_deref().is_some_and(|t| t.replaying());
+    let paused_on = paused.as_deref().is_some_and(|p| p.on);
+    let enabled = on.is_none_or(|o| o.0.smooth) && !replaying && !paused_on;
     let held = matches!(sim.world.ball.state, street_sim::BallState::Held(_));
     let step = 1.0 / f64::from(street_sim::TICK_HZ);
     let t = ((time.elapsed_secs_f64() - clock.at) / step).clamp(0.0, 1.0) as f32;
     for (mut transform, mut smooth, ball, visibility) in &mut tracked {
-        if visibility.is_some_and(|v| *v == Visibility::Hidden) {
+        if replaying || visibility.is_some_and(|v| *v == Visibility::Hidden) {
             smooth.tick = None;
             continue;
         }
@@ -204,5 +208,82 @@ mod tests {
         assert!(world.get::<Smooth>(ring).is_some());
         assert!(world.get::<Smooth>(disc).is_some());
         assert!(world.get::<Smooth>(dot).is_some());
+    }
+
+    #[test]
+    fn blend_skips_replays_and_pause() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let sim_world = street_sim::World::new(
+            street_sim::Hoop::native(),
+            vec![street_sim::Player::new(0, [0.0, 0.0], 0.0)],
+            street_sim::Rules::default(),
+            1,
+        );
+        world.insert_resource(Sim {
+            world: sim_world,
+            inputs: Vec::new(),
+            call: String::new(),
+            pass_style: Vec::new(),
+        });
+        world.insert_resource(Time::<Real>::default());
+        world.insert_resource(SmoothClock { tick: 2, at: 0.0 });
+        let mut paused = crate::game::Paused::default();
+        paused.on = true;
+        world.insert_resource(paused);
+        let e = world
+            .spawn((
+                Transform::from_xyz(1.0, 0.0, 0.0),
+                Smooth {
+                    from: Transform::from_xyz(0.0, 0.0, 0.0),
+                    to: Transform::from_xyz(0.5, 0.0, 0.0),
+                    tick: Some(1),
+                    raw: None,
+                },
+            ))
+            .id();
+        world.run_system_once(blend).unwrap();
+        // While paused, transform stays at exact game pose (1.0) without creeping.
+        assert_eq!(world.get::<Transform>(e).unwrap().translation.x, 1.0);
+        assert!(world.get::<Smooth>(e).unwrap().raw.is_none());
+
+        // While replaying, Smooth::tick clears so replay exit never blends from
+        // the last replay pose into the restored live pose.
+        world.resource_mut::<crate::game::Paused>().on = false;
+        let mut tape = crate::tape::Tape::default();
+        let mut w = street_sim::World::new(
+            street_sim::Hoop::native(),
+            vec![street_sim::Player::new(0, [0.0, 0.0], 0.0)],
+            street_sim::Rules::default(),
+            1,
+        );
+        let dir = street_sim::replay::Director::default();
+        let gates = street_sim::replay::Gates::default();
+        for tick in 1..=3 {
+            w.tick = tick;
+            let slot = street_sim::replay::Slot {
+                tick,
+                ..Default::default()
+            };
+            tape.control
+                .update(slot, &|| street_sim::replay::Objects::of(&w), &dir, gates);
+        }
+        tape.control
+            .request(0.5, 2, 0, crate::tape::mode::SHOT, gates);
+        w.tick = 4;
+        tape.control.update(
+            street_sim::replay::Slot {
+                tick: 4,
+                ..Default::default()
+            },
+            &|| street_sim::replay::Objects::of(&w),
+            &dir,
+            gates,
+        );
+        assert!(tape.replaying());
+        world.insert_resource(tape);
+        world.run_system_once(blend).unwrap();
+        assert_eq!(world.get::<Transform>(e).unwrap().translation.x, 1.0);
+        assert_eq!(world.get::<Smooth>(e).unwrap().tick, None);
     }
 }
