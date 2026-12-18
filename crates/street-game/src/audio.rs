@@ -627,11 +627,13 @@ impl Plugin for AudioPlugin {
             .add_systems(
                 FixedUpdate,
                 (
-                    match_sounds.before(crate::sfx::fire_events),
+                    match_sounds
+                        .before(crate::sfx::fire_events)
+                        .run_if(|p: Res<Paused>| !p.on),
                     speech_service
                         .after(match_sounds)
                         .after(crate::sfx::fire_events),
-                    crate::song::cues,
+                    crate::song::cues.run_if(|p: Res<Paused>| !p.on),
                     next_song.after(crate::song::cues),
                     playlist_music.after(next_song),
                 )

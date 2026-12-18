@@ -838,7 +838,8 @@ impl Plugin for SfxPlugin {
                 FixedUpdate,
                 fire_events
                     .after(crate::game::SimStep)
-                    .run_if(in_state(Screen::Playing)),
+                    .run_if(in_state(Screen::Playing))
+                    .run_if(|p: Res<Paused>| !p.on),
             )
             .add_systems(
                 PostUpdate,

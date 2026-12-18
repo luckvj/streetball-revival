@@ -5,6 +5,12 @@ its version's part.
 
 ## Unreleased
 
+- **Stop re-firing stale `TickEvents` while paused or during a new match's intro (`game.rs`, `audio.rs`, `sfx.rs`, `pads.rs`).**
+  Reset `TickEvents` on `OnEnter(Screen::Playing)` so a previous match's final
+  events never replay during the next match's intro, and gated `match_sounds`,
+  `song::cues`, `sfx::fire_events`, and `pads::rumble` on `!Paused::on` so
+  pausing on an event tick never repeats commentary, SFX, music cues, or
+  controller rumble at 60 Hz while the pause menu is open.
 - **Accept special jersey outfit codes in online created-player sync (`net_looks.rs`).**
   Updated `NetLooks::decode` to allow special outfit codes `54..=81` (jersey
   cards, joined league team uniform `80`, and Street Champ jersey `81`) in

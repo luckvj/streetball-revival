@@ -322,6 +322,7 @@ impl Plugin for GamePlugin {
                     crate::intro::start,
                     |mut hud: ResMut<crate::hud::HudState>| *hud = default(),
                     |mut fx: ResMut<crate::screen_fx::ScreenFx>| *fx = default(),
+                    |mut tick: ResMut<TickEvents>| *tick = default(),
                     // The game's start: not finished, its options copied.
                     |mut after: ResMut<AfterGame>, opts: Res<crate::options::Options>| {
                         *after = AfterGame {

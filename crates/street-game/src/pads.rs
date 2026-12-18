@@ -284,7 +284,8 @@ impl Plugin for PadsPlugin {
                 FixedUpdate,
                 rumble
                     .after(crate::game::SimStep)
-                    .run_if(in_state(Screen::Playing)),
+                    .run_if(in_state(Screen::Playing))
+                    .run_if(|p: Res<Paused>| !p.on),
             );
     }
 }
@@ -422,5 +423,56 @@ mod tests {
         let who: Vec<usize> = shake(&block).iter().map(|s| s.0).collect();
         assert_eq!(who, vec![1, 4]);
         assert!(shake(&Event::RimOut).is_empty());
+    }
+
+    #[test]
+    fn rumble_does_not_repeat_stale_events_while_paused() {
+        let world = street_sim::World::new(
+            street_sim::Hoop::native(),
+            vec![
+                street_sim::Player::new(0, [0.0, 0.0], 0.0),
+                street_sim::Player::new(1, [10.0, 0.0], 0.0),
+            ],
+            street_sim::Rules::default(),
+            1,
+        );
+        let mut paused = Paused::default();
+        paused.on = true;
+        let mut app = App::new();
+        app.add_message::<GamepadRumbleRequest>()
+            .init_resource::<PadSettings>()
+            .insert_resource(paused)
+            .insert_resource(TickEvents {
+                events: vec![Event::Block {
+                    player: 0,
+                    shooter: 1,
+                }],
+                replay: false,
+            })
+            .insert_resource(Control::new(&[], false, &world))
+            .add_systems(Update, rumble.run_if(|p: Res<Paused>| !p.on));
+        let pad = app.world_mut().spawn(Gamepad::default()).id();
+        app.update();
+        let mut reader = app
+            .world_mut()
+            .resource_mut::<Messages<GamepadRumbleRequest>>()
+            .get_cursor();
+        assert!(
+            reader
+                .read(app.world().resource::<Messages<GamepadRumbleRequest>>())
+                .next()
+                .is_none(),
+            "paused tick must not fire rumble for stale TickEvents"
+        );
+        app.world_mut().resource_mut::<Paused>().on = false;
+        app.update();
+        let fired: Vec<Entity> = reader
+            .read(app.world().resource::<Messages<GamepadRumbleRequest>>())
+            .map(|r| match *r {
+                GamepadRumbleRequest::Add { gamepad, .. }
+                | GamepadRumbleRequest::Stop { gamepad } => gamepad,
+            })
+            .collect();
+        assert_eq!(fired, vec![pad]);
     }
 }
