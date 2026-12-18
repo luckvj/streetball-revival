@@ -965,6 +965,9 @@ pub(crate) fn step(
 
     // The game's events (the listener's slots), once a tick.
     if hud.tick != Some(w.tick) && !tick_events.replay {
+        if hud.tick.is_none() {
+            seed_initial_hud(hud, w);
+        }
         hud.tick = Some(w.tick);
         hud.paid = None;
         let names = names.as_deref().map(|n| &n.0);
@@ -1071,6 +1074,54 @@ pub(crate) fn step(
     };
 }
 
+/// Match-start HUD initialization (`0x2afdd0..0x2aff94`): seed score boxes
+/// from spotted points so they do not flash `+N` at tip-off, and seed meter
+/// fill / pocketed / full flags for spotted turbo (`Gamebreaker Wins`).
+fn seed_initial_hud(hud: &mut HudState, w: &street_sim::World) {
+    for team in 0..2 {
+        let side = screen_side(team);
+        let score = if show_scores(&w.rules) {
+            w.score[team]
+        } else {
+            0
+        };
+        let b = &mut hud.scores[side];
+        b.shown = score;
+        b.target = score;
+        b.counter = 0;
+        b.scale = if score < 100 { 0.75 } else { 0.6 };
+
+        let m = &mut hud.meters[side];
+        m.fill = target_width(w.teams[team].meter);
+        if w.teams[team].pocketed {
+            m.pocketed = true;
+            m.lit = true;
+        }
+        if w.teams[team].meter_full() {
+            m.full = true;
+            m.lit = true;
+        }
+    }
+}
+
+/// Whether the HUD shows the two score numbers (`0x2afdd0..0x2afe48`: hidden
+/// in Trick Point Challenge and Gamebreaker Wins).
+fn show_scores(rules: &street_sim::Rules) -> bool {
+    matches!(rules.goal, Goal::Points(_))
+}
+
+/// Whether the HUD shows the two trick-points readouts (`0x2afee8..0x2aff34`:
+/// hidden in Back to Basics, `game_type == 7`).
+fn show_trick_points(rules: &street_sim::Rules) -> bool {
+    rules.game_type() != 7
+}
+
+/// Whether `FUN_002b87c0` shows trick/score pop-ups (`0x2b8894..0x2b88a4`:
+/// suppressed in Back to Basics, `game_type == 7`).
+fn show_popups(rules: &street_sim::Rules) -> bool {
+    rules.game_type() != 7
+}
+
 /// Steps the Track Info / Opposition panel (`0x3f`, `0x2b3300..0x2b3388`,
 /// `FUN_002b2690`): while `busy` (shot clock, violation, or combo line
 /// visible), a panel in its first two seconds resets to `counter = 0`
@@ -1135,7 +1186,9 @@ fn on_event(
     let kind_points = |k: usize| data::KIND_POINTS.get(k).copied().unwrap_or(0);
     let name = |table: &[String], k: usize| table.get(k).cloned().unwrap_or_default();
     let simple = |hud: &mut HudState, team: usize, k: usize| {
-        hud.popup(team, kind_word(k), kind_points(k), pocketed(team));
+        if show_popups(&w.rules) {
+            hud.popup(team, kind_word(k), kind_points(k), pocketed(team));
+        }
     };
     match *event {
         // Slot 13 (`FUN_002e2c10`), a trick move ending with the ball
@@ -1157,7 +1210,9 @@ fn on_event(
                 hud.last_trick[player] = s;
             }
             hud.last_trick_points[team] = points as i32;
-            if let (Some(n), Some(s)) = (names, script) {
+            if show_popups(&w.rules)
+                && let (Some(n), Some(s)) = (names, script)
+            {
                 let text = if fakeout.is_some() {
                     format!("*{}*", name(&n.tricks, s))
                 } else {
@@ -1206,7 +1261,8 @@ fn on_event(
                 } else {
                     1
                 };
-                if let Some(n) = names
+                if show_popups(&w.rules)
+                    && let Some(n) = names
                     && !(flier && w.advanced_move(player))
                 {
                     let team = team_of(player);
@@ -1232,7 +1288,9 @@ fn on_event(
             ..
         } => {
             let points = newest.max(0) + paid as i32;
-            hud.popup(team, word(data::words::COMBO), points, pocketed(team));
+            if show_popups(&w.rules) {
+                hud.popup(team, word(data::words::COMBO), points, pocketed(team));
+            }
             hud.paid = Some(team);
             if !attract && let Some(line) = combo_line(&walked, word) {
                 hud.combo = Some((line, 4 * FPS));
@@ -1255,7 +1313,10 @@ fn on_event(
                     b.counter = 0;
                 }
             }
-            if hud.paid == Some(team) {
+            if hud.paid == Some(team) || !show_popups(&w.rules) {
+                return;
+            }
+            if w.rules.game_type() == 2 && matches!(basket, Basket::Layup | Basket::Jumper { .. }) {
                 return;
             }
             let pick =
@@ -1332,7 +1393,9 @@ fn on_event(
             m.blink = 0xff;
             m.pulse = 70;
             m.lit_size = data::GAMEBREAKER_LIT.size;
-            hud.popup(team, word(data::words::POCKET), 0, true);
+            if show_popups(&w.rules) {
+                hud.popup(team, word(data::words::POCKET), 0, true);
+            }
         }
         // Slot 71: a cancel (`FUN_002e2f10`): its 5,000, and the other
         // side's pocket drained (`FUN_002b86e8`).
@@ -1340,12 +1403,14 @@ fn on_event(
             let m = &mut hud.meters[screen_side(team)];
             m.full = false;
             m.lit = false;
-            hud.popup(
-                team,
-                word(data::words::CANCEL),
-                kind_points(kind::CANCEL),
-                pocketed(team),
-            );
+            if show_popups(&w.rules) {
+                hud.popup(
+                    team,
+                    word(data::words::CANCEL),
+                    kind_points(kind::CANCEL),
+                    pocketed(team),
+                );
+            }
             let other = &mut hud.meters[screen_side(1 - team)];
             other.lit = false;
             other.drain = Some(data::METER_WIDTH);
@@ -1849,17 +1914,19 @@ pub(crate) fn draw(
             p.rect.max += school_shift;
         }
         // The texts, in the draw's order.
-        for side in 0..2 {
-            let team = usize::from(side == 0);
-            let (at, align) = data::at::TRICK_POINTS[side];
-            ink.text(
-                &mut out,
-                &grouped(i64::from(w.teams[team].trick_points)),
-                TextStyle::shadowed(data::font::TRICK_POINTS, data::colour::AMBER),
-                at + shift,
-                align,
-                1.0,
-            );
+        if show_trick_points(&w.rules) {
+            for side in 0..2 {
+                let team = usize::from(side == 0);
+                let (at, align) = data::at::TRICK_POINTS[side];
+                ink.text(
+                    &mut out,
+                    &grouped(i64::from(w.teams[team].trick_points)),
+                    TextStyle::shadowed(data::font::TRICK_POINTS, data::colour::AMBER),
+                    at + shift,
+                    align,
+                    1.0,
+                );
+            }
         }
         if let Some(p) = hud.panel.as_ref() {
             draw_panel(&mut out, p, &mut ink, hud_art);
@@ -1884,23 +1951,25 @@ pub(crate) fn draw(
             let (at, align) = data::at::BOTTOM_LINE;
             ink.text(&mut out, line, style, at + shift, align, 1.0);
         }
-        for side in 0..2 {
-            let b = &hud.scores[side];
-            let (s, colour) = if b.shown == b.target {
-                (b.shown.to_string(), data::colour::SCORE)
-            } else {
-                let d = i64::from(b.target) - i64::from(b.shown);
-                (
-                    format!("{}{}", if d > 0 { '+' } else { '-' }, d.abs()),
-                    data::colour::AMBER,
-                )
-            };
-            let style = TextStyle {
-                scale: b.scale,
-                ..TextStyle::plain(data::font::SCORE, colour)
-            };
-            let (at, align) = data::at::SCORE[side];
-            ink.text(&mut out, &s, style, at + shift, align, 1.0);
+        if show_scores(&w.rules) {
+            for side in 0..2 {
+                let b = &hud.scores[side];
+                let (s, colour) = if b.shown == b.target {
+                    (b.shown.to_string(), data::colour::SCORE)
+                } else {
+                    let d = i64::from(b.target) - i64::from(b.shown);
+                    (
+                        format!("{}{}", if d > 0 { '+' } else { '-' }, d.abs()),
+                        data::colour::AMBER,
+                    )
+                };
+                let style = TextStyle {
+                    scale: b.scale,
+                    ..TextStyle::plain(data::font::SCORE, colour)
+                };
+                let (at, align) = data::at::SCORE[side];
+                ink.text(&mut out, &s, style, at + shift, align, 1.0);
+            }
         }
         // Street School's lesson prompt (elements 0x20..0x25 at the points
         // `FUN_002ba3b0` sets, GUI ones), with the active user's controller
@@ -3340,5 +3409,91 @@ mod tests {
         let p = hud.panel.as_ref().expect("pending song promoted");
         assert!(!p.opposition);
         assert_eq!(p.counter, 0);
+    }
+
+    #[test]
+    fn hud_mode_visibility_and_spotted_init_match_ps2_0x2afdd0() {
+        let points_rules = street_sim::Rules::default();
+        assert!(show_scores(&points_rules));
+        assert!(show_trick_points(&points_rules));
+
+        let trick_rules = street_sim::Rules {
+            goal: Goal::TrickPoints(100_000),
+            ..Default::default()
+        };
+        assert!(!show_scores(&trick_rules));
+        assert!(show_trick_points(&trick_rules));
+
+        let gb_rules = street_sim::Rules {
+            goal: Goal::Gamebreaker(2),
+            ..Default::default()
+        };
+        assert!(!show_scores(&gb_rules));
+        assert!(show_trick_points(&gb_rules));
+
+        let basics_rules = street_sim::Rules {
+            tricks: false,
+            gamebreakers: false,
+            ..Default::default()
+        };
+        assert!(show_scores(&basics_rules));
+        assert!(!show_trick_points(&basics_rules));
+        assert!(!show_popups(&basics_rules));
+
+        // Back to Basics suppresses popups (`0x2b8894..0x2b88a4`) while still
+        // updating score boxes on Event::Score.
+        let mut w_basics = street_sim::World::new(
+            street_sim::Hoop::native(),
+            vec![
+                street_sim::Player::new(0, [-10.0, 0.0], 0.0),
+                street_sim::Player::new(1, [10.0, 0.0], 0.0),
+            ],
+            basics_rules,
+            1,
+        );
+        w_basics.score = [1, 0];
+        let mut hud_basics = HudState::default();
+        on_event(
+            &mut hud_basics,
+            &w_basics,
+            &Event::Score {
+                team: 0,
+                player: 0,
+                points: 1,
+                basket: Basket::Jumper { long: false },
+            },
+            None,
+            &|_| "Short Range".to_string(),
+            false,
+        );
+        assert_eq!(hud_basics.scores[screen_side(0)].shown, 1);
+        assert_eq!(hud_basics.popups[screen_side(0)][0].word_timer, 0);
+
+        // Spotted points seed shown == target so tip-off does not flash "+5".
+        let mut w = street_sim::World::new(
+            street_sim::Hoop::native(),
+            vec![
+                street_sim::Player::new(0, [-10.0, 0.0], 0.0),
+                street_sim::Player::new(1, [10.0, 0.0], 0.0),
+            ],
+            points_rules,
+            1,
+        );
+        w.score = [5, 0];
+        let mut hud = HudState::default();
+        seed_initial_hud(&mut hud, &w);
+        assert_eq!(hud.scores[screen_side(0)].shown, 5);
+        assert_eq!(hud.scores[screen_side(0)].target, 5);
+        assert_eq!(hud.scores[screen_side(0)].counter, 0);
+
+        // Gamebreaker Wins with 100+ spotted turbo seeds pocketed meter state.
+        w.rules = gb_rules;
+        w.teams[1].pocketed = true;
+        w.teams[1].meter = street::METER_FULL / 2;
+        let mut hud_gb = HudState::default();
+        seed_initial_hud(&mut hud_gb, &w);
+        assert!(hud_gb.meters[screen_side(1)].pocketed);
+        assert!(hud_gb.meters[screen_side(1)].lit);
+        assert!((hud_gb.meters[screen_side(1)].fill - target_width(w.teams[1].meter)).abs() < 1e-4);
     }
 }

@@ -5,6 +5,16 @@ its version's part.
 
 ## Unreleased
 
+- **Match PS2 HUD mode visibility, popup gates, and spotted-start initialization (`0x2afdd0..0x2aff94`, `0x2b8818..0x2b88a4`, `hud.rs`, `portraits.rs`).**
+  Hid the HUD score numbers in Trick Point Challenge and Gamebreaker Wins
+  (`0x2afdd0..0x2afe48`), hid the HUD trick-points readouts and suppressed
+  pop-ups in Back to Basics (`0x2afee8..0x2aff34`, `0x2b8894..0x2b88a4`) as
+  well as non-dunk basket pop-ups in Dunks Only (`0x2b8818..0x2b887c`), seeded
+  score boxes and pocketed/filled Gamebreaker meters at match start so spotted
+  points don't flash `+N` at tip-off and spotted turbo >= 100 shows the
+  pocketed bar immediately (`0x2afe84..0x2aff94`), and clamped scaled portrait
+  crop dimensions in `portraits.rs` to prevent row-stride mismatches on
+  non-integer HD texture scales.
 - **Stop re-firing stale `TickEvents` while paused or during a new match's intro (`game.rs`, `audio.rs`, `sfx.rs`, `pads.rs`).**
   Reset `TickEvents` on `OnEnter(Screen::Playing)` so a previous match's final
   events never replay during the next match's intro, and gated `match_sounds`,

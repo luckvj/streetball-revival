@@ -85,14 +85,19 @@ impl Portraits {
                 .unwrap_or([0, 0, base.width as i32, base.height as i32]);
             let scale = t.width as f32 / base.width as f32;
             let cut = |v: i32| (v as f32 * scale).round() as u32;
-            let (x, y, w, h) = (cut(x), cut(y), cut(w).max(1), cut(h).max(1));
+            let x = cut(x).min(t.width.saturating_sub(1));
+            let y = cut(y).min(t.height.saturating_sub(1));
+            let w = cut(w).max(1).min(t.width.saturating_sub(x));
+            let h = cut(h).max(1).min(t.height.saturating_sub(y));
+            if w == 0 || h == 0 {
+                return None;
+            }
             let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-            for row in y..(y + h).min(t.height) {
+            for row in y..y + h {
                 let from = ((row * t.width + x) * 4) as usize;
-                let to = from + (w.min(t.width - x) * 4) as usize;
+                let to = from + (w * 4) as usize;
                 rgba.extend_from_slice(t.rgba.get(from..to)?);
             }
-            let h = (rgba.len() / (w as usize * 4)) as u32;
             Some(images.add(Image::new(
                 Extent3d {
                     width: w,
