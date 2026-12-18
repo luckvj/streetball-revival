@@ -5,6 +5,13 @@ its version's part.
 
 ## Unreleased
 
+- **Match PS2 Pause -> Controller Layout vibration key and Pause -> Trax table (`0x2bd360..0x2bd3bc`, `0x4678d0`, `pause.rs`, `game.rs`).**
+  Mapped Circle (`O` / East) to toggle controller vibration on the in-match
+  Pause -> Controller Layout panel while allowing Back to close the panel
+  (`0x2bd360..0x2bd3bc`), and updated Pause -> Trax to follow the PS2 table at
+  `0x4678d0` (switching between Interactive and Playlist songs, adding Song
+  Rotation, Track Info, and Exit rows, and clamping cursor bounds on mode
+  toggle).
 - **Preview Interactive songs in Options -> Trax and suppress Back to Basics combo lines / No Gamebreakers meter targets (`0x219408..0x219528`, `0x1a0148..0x1a0208`, `0x2adaa0..0x2adbd0`, `menu.rs`, `audio.rs`, `hud.rs`).**
   Added PathFinder/in-game song preview support when pressing Confirm on
   Interactive rows in Options -> Trax (stopping the interactive preview on

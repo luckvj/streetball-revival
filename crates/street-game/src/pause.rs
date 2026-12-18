@@ -244,13 +244,31 @@ fn dim_last(out: &mut [Piece]) {
     }
 }
 
-/// The song list: Music Experience, then each in-game song.
+/// One row of the pause screen's Trax panel (`0x4678d0`, `FUN_00218e68(.., 1, ..)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TraxKind {
+    Experience,
+    Song { bit: u32 },
+    Rotation,
+    TrackInfo,
+    Exit,
+}
+
+/// One rendered row of the pause screen's Trax panel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TraxRow {
+    pub kind: TraxKind,
+    pub label: String,
+    pub sublabel: Option<String>,
+    pub value: Option<String>,
+}
+
+/// The pause screen's Trax rows (`0x4678d0`): Music Experience, the active
+/// experience's songs (Playlist or Interactive), Song Rotation, Track Info,
+/// and Exit.
 #[derive(Default)]
 pub struct Trax {
-    pub label: String,
-    pub value: String,
-    /// Title, artist, on.
-    pub songs: Vec<(String, String, bool)>,
+    pub rows: Vec<TraxRow>,
 }
 
 /// A dialog's words and rows.
@@ -574,31 +592,116 @@ pub fn pieces(
     out
 }
 
-/// The song list's rows: Music Experience (`bigradio.txt` 2: Playlist
-/// 8, Interactive 9), then each in-game song, its title over its artist,
-/// on or off.
+/// `0x4678d0`'s Playlist rows (kind 6): `bigradio.txt` index and song bit
+/// offset past [`street_sim::records::FRONT_END_BIT`].
+const PLAYLIST_ROWS: [(usize, u32); 9] = [
+    (11, 1),
+    (10, 0),
+    (12, 2),
+    (13, 3),
+    (14, 4),
+    (15, 5),
+    (16, 6),
+    (17, 7),
+    (20, 8),
+];
+
+/// The pause screen's Trax row kinds in table order (`0x4678d0`).
+pub fn trax_kinds(o: &Settings, song_count: usize) -> Vec<TraxKind> {
+    let mut out = vec![TraxKind::Experience];
+    if o.interactive {
+        let n = song_count.min(street_sim::records::FRONT_END_BIT as usize);
+        out.extend((0..n).map(|k| TraxKind::Song { bit: k as u32 }));
+    } else {
+        out.extend(PLAYLIST_ROWS.iter().map(|&(_, k)| TraxKind::Song {
+            bit: street_sim::records::FRONT_END_BIT + k,
+        }));
+    }
+    out.push(TraxKind::Rotation);
+    out.push(TraxKind::TrackInfo);
+    out.push(TraxKind::Exit);
+    out
+}
+
+/// Left or right on a pause Trax row (`0x4678d0`).
+pub fn trax_step(o: &mut Settings, kind: TraxKind) {
+    match kind {
+        TraxKind::Experience => o.interactive = !o.interactive,
+        TraxKind::Song { bit } => o.songs_off ^= 1 << bit,
+        TraxKind::Rotation => o.sequential = !o.sequential,
+        TraxKind::TrackInfo => o.track_info = !o.track_info,
+        TraxKind::Exit => {}
+    }
+}
+
+/// The pause screen's Trax rows (`0x4678d0`): Music Experience (`bigradio.txt`
+/// 2: Playlist 8, Interactive 9), the active experience's songs, Song Rotation
+/// (`bigradio.txt` 3: Sequential 7, Random 6), Track Info (`bigradio.txt` 5:
+/// On/Off), and Exit.
 pub fn trax_rows(o: &Settings, songs: &[street_audio::music::Song], radio: &[String]) -> Trax {
     let word = |k: usize, fallback: &str| radio.get(k).cloned().unwrap_or_else(|| fallback.into());
-    Trax {
+    let on_off = |on: bool| if on { "On" } else { "Off" }.to_owned();
+    let mut rows = vec![TraxRow {
+        kind: TraxKind::Experience,
         label: word(2, "Music Experience"),
-        value: if o.interactive {
+        sublabel: None,
+        value: Some(if o.interactive {
             word(9, "Interactive")
         } else {
             word(8, "Playlist")
-        },
-        songs: songs
+        }),
+    }];
+    if o.interactive {
+        for (k, s) in songs
             .iter()
             .enumerate()
             .take(street_sim::records::FRONT_END_BIT as usize)
-            .map(|(k, s)| {
-                (
-                    s.title.clone(),
-                    s.artist.clone(),
-                    o.songs_off & (1 << k) == 0,
-                )
-            })
-            .collect(),
+        {
+            rows.push(TraxRow {
+                kind: TraxKind::Song { bit: k as u32 },
+                label: s.title.clone(),
+                sublabel: Some(s.artist.clone()),
+                value: Some(on_off(o.songs_off & (1 << k) == 0)),
+            });
+        }
+    } else {
+        for &(label_idx, k) in &PLAYLIST_ROWS {
+            let bit = street_sim::records::FRONT_END_BIT + k;
+            let raw = word(label_idx, "Song");
+            let mut lines = raw.split("\\n").map(str::trim);
+            let title = lines.next().unwrap_or("Song").to_owned();
+            let artist = lines.next().filter(|s| !s.is_empty()).map(str::to_owned);
+            rows.push(TraxRow {
+                kind: TraxKind::Song { bit },
+                label: title,
+                sublabel: artist,
+                value: Some(on_off(o.songs_off & (1 << bit) == 0)),
+            });
+        }
     }
+    rows.push(TraxRow {
+        kind: TraxKind::Rotation,
+        label: word(3, "Song Rotation"),
+        sublabel: None,
+        value: Some(if o.sequential {
+            word(7, "Sequential")
+        } else {
+            word(6, "Random")
+        }),
+    });
+    rows.push(TraxRow {
+        kind: TraxKind::TrackInfo,
+        label: word(5, "Track Info"),
+        sublabel: None,
+        value: Some(on_off(o.track_info)),
+    });
+    rows.push(TraxRow {
+        kind: TraxKind::Exit,
+        label: "Exit".to_owned(),
+        sublabel: None,
+        value: None,
+    });
+    Trax { rows }
 }
 
 /// The panel's band blue (`0x424a9c`, the panel's own inner line).
@@ -934,7 +1037,7 @@ fn trax(
     images: &mut Assets<Image>,
     v: &View,
 ) {
-    const PAGE: usize = 4;
+    const PAGE: usize = 5;
     let colour = |lit: bool| {
         if lit {
             look::colours::ROW_LIT
@@ -942,53 +1045,42 @@ fn trax(
             look::colours::ROW
         }
     };
-    let t = v.trax;
-    let lit = v.trax_cursor == 0;
-    line(
-        out,
-        look,
-        labels,
-        images,
-        FONT,
-        &t.label,
-        colour(lit),
-        Vec2::new(104.0, 138.0),
-        Align::Left,
-    );
-    if lit {
-        pulse(out, v.ticks);
+    let rows = &v.trax.rows;
+    if rows.is_empty() {
+        return;
     }
-    let at = Vec2::new(470.0, 138.0);
-    let w = line(
-        out,
-        look,
-        labels,
-        images,
-        FONT,
-        &t.value,
-        colour(lit),
-        at,
-        Align::Centre,
-    );
-    if lit {
-        pulse(out, v.ticks);
-        arrows(out, look, at, w);
-    }
-    let song = v.trax_cursor.saturating_sub(1);
-    let first = song
+    let cursor = v.trax_cursor.min(rows.len() - 1);
+    let first = cursor
         .saturating_sub(PAGE - 1)
-        .min(t.songs.len().saturating_sub(PAGE));
-    for (k, (title, artist, on)) in t.songs.iter().enumerate().skip(first).take(PAGE) {
-        let y = 178.0 + 52.0 * (k - first) as f32;
-        let lit = v.trax_cursor == k + 1;
-        for (text, y) in [(title, y), (artist, y + 24.0)] {
+        .min(rows.len().saturating_sub(PAGE));
+    for (k, r) in rows.iter().enumerate().skip(first).take(PAGE) {
+        let y = 138.0 + 52.0 * (k - first) as f32;
+        let lit = cursor == k;
+        if let Some(sub) = r.sublabel.as_deref() {
+            for (text, ty) in [(r.label.as_str(), y - 10.0), (sub, y + 14.0)] {
+                line(
+                    out,
+                    look,
+                    labels,
+                    images,
+                    FONT,
+                    text,
+                    colour(lit),
+                    Vec2::new(104.0, ty),
+                    Align::Left,
+                );
+                if lit {
+                    pulse(out, v.ticks);
+                }
+            }
+        } else {
             line(
                 out,
                 look,
                 labels,
                 images,
                 FONT,
-                text,
+                &r.label,
                 colour(lit),
                 Vec2::new(104.0, y),
                 Align::Left,
@@ -997,25 +1089,33 @@ fn trax(
                 pulse(out, v.ticks);
             }
         }
-        let at = Vec2::new(505.0, y + 12.0);
-        let word = if *on { "On" } else { "Off" };
-        let w = line(
-            out,
-            look,
-            labels,
-            images,
-            FONT,
-            word,
-            colour(lit),
-            at,
-            Align::Centre,
-        );
-        if lit {
-            pulse(out, v.ticks);
-            arrows(out, look, at, w);
+        if let Some(val) = r.value.as_deref() {
+            let at = Vec2::new(470.0, y);
+            let w = line(
+                out,
+                look,
+                labels,
+                images,
+                FONT,
+                val,
+                colour(lit),
+                at,
+                Align::Centre,
+            );
+            if lit {
+                pulse(out, v.ticks);
+                arrows(out, look, at, w);
+            }
         }
     }
-    if let (true, Some(art)) = (first + PAGE < t.songs.len(), &look.prematch) {
+    if let (true, Some(art)) = (first > 0, &look.prematch) {
+        let min = Vec2::new(88.0, 118.0) - art.arrow_size / 2.0;
+        out.push(Piece::new(
+            art.arrow_up.clone(),
+            Rect::from_corners(min, min + art.arrow_size),
+        ));
+    }
+    if let (true, Some(art)) = (first + PAGE < rows.len(), &look.prematch) {
         let min = Vec2::new(88.0, 377.0) - art.arrow_size / 2.0;
         out.push(Piece::new(
             art.arrow_down.clone(),
@@ -1193,5 +1293,37 @@ mod tests {
         // A tall dialog widens instead.
         let ([_, _, w, h], _, _) = dialog_box(10.0, 21.0, 21.0, 8);
         assert!((w - h * 4.0 / 3.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn pause_trax_table_matches_ps2_0x4678d0() {
+        let mut o = Settings::default();
+        assert!(o.interactive);
+        let interactive = trax_kinds(&o, 15);
+        assert_eq!(interactive.len(), 1 + 15 + 3);
+        assert_eq!(interactive[0], TraxKind::Experience);
+        assert_eq!(interactive[1], TraxKind::Song { bit: 0 });
+        assert_eq!(interactive[16], TraxKind::Rotation);
+        assert_eq!(interactive[17], TraxKind::TrackInfo);
+        assert_eq!(interactive[18], TraxKind::Exit);
+
+        trax_step(&mut o, TraxKind::Experience);
+        assert!(!o.interactive);
+        let playlist = trax_kinds(&o, 15);
+        assert_eq!(playlist.len(), 1 + 9 + 3);
+        assert_eq!(
+            playlist[1],
+            TraxKind::Song {
+                bit: street_sim::records::FRONT_END_BIT + 1
+            }
+        );
+
+        let before_rot = o.sequential;
+        trax_step(&mut o, TraxKind::Rotation);
+        assert_eq!(o.sequential, !before_rot);
+
+        let before_info = o.track_info;
+        trax_step(&mut o, TraxKind::TrackInfo);
+        assert_eq!(o.track_info, !before_info);
     }
 }

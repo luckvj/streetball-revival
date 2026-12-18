@@ -1624,28 +1624,41 @@ fn pause(
                         paused.panel_view = 1 - paused.panel_view.min(1);
                     }
                 }
-                if input.back() {
+                // Circle toggles vibration (`0x2bd360..0x2bd3bc`,
+                // `func_0x002149f8`); Back/Start closes the panel.
+                if input.circle_key() || input.pad_circle() {
                     pads.vibration = !pads.vibration;
+                }
+                if input.back() {
+                    paused.page = Page::List;
                 }
             }
             Page::Trax => {
-                // Music Experience, then the songs: left and right switch
-                // the lit one (as the front end's Trax,
-                // `story::trax_step` rows 0 and 3..).
+                // `0x4678d0`: Music Experience, the active experience's songs
+                // (Interactive or Playlist), Song Rotation, Track Info, Exit.
                 let songs = sounds.as_ref().map_or(0, |s| s.songs().len());
-                let count = 1 + songs.min(street_sim::records::FRONT_END_BIT as usize);
-                if input.up() {
-                    paused.trax_cursor = (paused.trax_cursor + count - 1) % count;
-                }
-                if input.down() {
-                    paused.trax_cursor = (paused.trax_cursor + 1) % count;
-                }
-                if step != 0 {
-                    let row = match paused.trax_cursor {
-                        0 => 0,
-                        k => k + 2,
-                    };
-                    crate::story::trax_step(&mut opts.0, row, songs);
+                let kinds = crate::pause::trax_kinds(&opts.0, songs);
+                let count = kinds.len();
+                if count > 0 {
+                    paused.trax_cursor = paused.trax_cursor.min(count - 1);
+                    if input.up() {
+                        paused.trax_cursor = (paused.trax_cursor + count - 1) % count;
+                    }
+                    if input.down() {
+                        paused.trax_cursor = (paused.trax_cursor + 1) % count;
+                    }
+                    if step != 0 {
+                        let kind = kinds[paused.trax_cursor];
+                        crate::pause::trax_step(&mut opts.0, kind);
+                        let new_count = crate::pause::trax_kinds(&opts.0, songs).len();
+                        if new_count > 0 {
+                            paused.trax_cursor = paused.trax_cursor.min(new_count - 1);
+                        }
+                    }
+                    if input.confirm() && kinds[paused.trax_cursor] == crate::pause::TraxKind::Exit
+                    {
+                        paused.page = Page::List;
+                    }
                 }
                 if input.back() {
                     paused.page = Page::List;
