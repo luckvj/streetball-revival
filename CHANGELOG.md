@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Keep paused commentary muted when adjusting volume sliders in Pause (`audio.rs`).**
+  Updated `apply_volumes` to skip `CommentaryVoice` sinks while `Paused::on`
+  is active so changing audio sliders in Pause -> Audio Options does not
+  unmute a pause-silenced commentary stream before resuming.
 - **Promote pending Track Info panels cleanly, respect live Track Info toggle, and hide off-screen badges after game over (`hud.rs`).**
   Updated `step_panel` so a `pending_song` queued during the intro (or left
   after an early busy-dismissal of the Opposition panel) promotes to `hud.panel`

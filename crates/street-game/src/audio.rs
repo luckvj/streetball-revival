@@ -2490,18 +2490,24 @@ pub fn play_movie(
 }
 
 /// Volume changes reach the sounds already playing (the match song under
-/// the commentator's duck).
+/// the commentator's duck), leaving a pause-silenced commentary stream
+/// muted until the match resumes (`pause_audio`).
 fn apply_volumes(
     settings: Res<AudioSettings>,
     state: Res<State<Screen>>,
     duck: Res<MusicDuck>,
-    mut sinks: Query<(&mut AudioSink, &Part, Has<MatchSong>)>,
+    paused: Option<Res<Paused>>,
+    mut sinks: Query<(&mut AudioSink, &Part, Has<MatchSong>, Has<CommentaryVoice>)>,
 ) {
     if !settings.is_changed() {
         return;
     }
     let in_match = *state.get() == Screen::Playing;
-    for (mut sink, part, song) in &mut sinks {
+    let paused_on = paused.as_deref().is_some_and(|p| p.on);
+    for (mut sink, part, song, voice) in &mut sinks {
+        if paused_on && voice {
+            continue;
+        }
         let share = if song && in_match { duck.level() } else { 1.0 };
         sink.set_volume(Volume::Linear(
             part_gain(*part, &settings, in_match) * share,
