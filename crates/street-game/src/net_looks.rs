@@ -71,7 +71,7 @@ impl NetLooks {
                 || !(60..=92).contains(&b.height_in)
                 || !(100..=350).contains(&b.weight_lb)
                 || b.skills.iter().any(|&s| s > 99)
-                || b.clothing > 10
+                || !valid_clothing(b.clothing)
                 || b.clothing_variant > 2
                 || b.shoes >= street_assets::db::SHOE_STYLES as u8
                 || [&b.first_name, &b.last_name]
@@ -108,6 +108,14 @@ fn slot_build(b: &CreatedBaller) -> usize {
     usize::from(b.build)
 }
 
+/// Valid `CreatedBaller::clothing` codes: standard kit outfits (`0..=10`) plus
+/// unlocked jersey cards (`54..=79`), joined team uniform (`80`), and Street
+/// Champ jersey (`81`).
+fn valid_clothing(code: u8) -> bool {
+    code <= 10
+        || (street_sim::cab::SPECIAL_OUTFIT..=crate::ballers::STREET_CHAMP_OUTFIT).contains(&code)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,5 +144,50 @@ mod tests {
         assert!(NetLooks::decode(&looks.encode()).is_err());
         assert!(NetLooks::decode(b"LOOK\x01\xff\xff").is_err());
         assert!(NetLooks::decode(b"LOOK\x02\xff\xff").is_err());
+    }
+
+    #[test]
+    fn remote_looks_accept_special_outfits_and_reject_out_of_range_codes() {
+        for code in [
+            0,
+            8,
+            10,
+            street_sim::cab::SPECIAL_OUTFIT,
+            crate::ballers::JORDAN_OUTFIT,
+            crate::ballers::TEAM_OUTFIT,
+            crate::ballers::STREET_CHAMP_OUTFIT,
+        ] {
+            let looks = NetLooks {
+                ballers: vec![CreatedBaller {
+                    height_in: 72,
+                    weight_lb: 200,
+                    hair_style: -1,
+                    facial_hair_style: -1,
+                    clothing: code,
+                    skills: [40; 7],
+                    moves: [vec![3], vec![10], vec![54]],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let back = NetLooks::decode(&looks.encode()).unwrap();
+            assert_eq!(back.ballers[0].clothing, code);
+        }
+        for bad in [11, 53, 82, 255] {
+            let looks = NetLooks {
+                ballers: vec![CreatedBaller {
+                    height_in: 72,
+                    weight_lb: 200,
+                    hair_style: -1,
+                    facial_hair_style: -1,
+                    clothing: bad,
+                    skills: [40; 7],
+                    moves: [vec![3], vec![10], vec![54]],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            assert!(NetLooks::decode(&looks.encode()).is_err());
+        }
     }
 }

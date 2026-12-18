@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Accept special jersey outfit codes in online created-player sync (`net_looks.rs`).**
+  Updated `NetLooks::decode` to allow special outfit codes `54..=81` (jersey
+  cards, joined league team uniform `80`, and Street Champ jersey `81`) in
+  addition to standard kit outfits `0..=10`, instead of rejecting created
+  ballers wearing unlocked jerseys in online matches.
 - **Clear cached gloss materials when court specular maps change (`street-render/gloss.rs`).**
   Cleared `gloss::apply`'s `Local<Made>` cache whenever `SpecularMaps` changes
   so switching courts never reuses a stale court's specular map on newly
