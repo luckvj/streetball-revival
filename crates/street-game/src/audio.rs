@@ -623,6 +623,7 @@ impl Plugin for AudioPlugin {
             .add_systems(Update, rotate_menu_music.run_if(in_state(Screen::Menu)))
             .init_resource::<Preview>()
             .add_systems(Update, preview_menu_song.run_if(in_state(Screen::Menu)))
+            .add_systems(Update, preview_match_song.run_if(in_state(Screen::Playing)))
             .add_systems(OnEnter(Screen::Playing), match_audio)
             .add_systems(
                 FixedUpdate,
@@ -802,6 +803,92 @@ fn preview_menu_song(
                     MenuSong,
                     InteractivePreview,
                     DespawnOnExit(Screen::Menu),
+                ));
+            }
+        }
+    }
+}
+
+/// Pause -> Trax's Preview (`0x219408..0x219528`, `0x1a00a8`): plays the
+/// selected Playlist or Interactive song right away during a match.
+#[allow(clippy::too_many_arguments)]
+fn preview_match_song(
+    mut commands: Commands,
+    mut disc: ResMut<Disc>,
+    mut preview: ResMut<Preview>,
+    mut sounds: ResMut<Sounds>,
+    (mut streams, mut path_songs): (
+        ResMut<Assets<Streamed>>,
+        ResMut<Assets<crate::song::PathSong>>,
+    ),
+    settings: Res<AudioSettings>,
+    playing: Query<Entity, With<MatchSong>>,
+) {
+    let Some(track) = preview.0.take() else {
+        return;
+    };
+    match track {
+        PreviewTrack::Playlist(path) => {
+            let Some(main) = whole_song(&mut disc, path) else {
+                return;
+            };
+            commands.remove_resource::<crate::song::MusicLink>();
+            for entity in &playing {
+                commands.entity(entity).despawn();
+            }
+            let index = music::FRONT_END_SONGS
+                .iter()
+                .position(|&p| p == path)
+                .unwrap_or(0);
+            let name = disc
+                .radio
+                .get(story::front_end_title(index))
+                .cloned()
+                .unwrap_or_default();
+            let mut lines = name.split("\\n");
+            sounds.current = Some(music::Song {
+                folder: String::new(),
+                artist_speech: 0,
+                title: lines.next().unwrap_or("").to_owned(),
+                artist: lines.next().unwrap_or("").to_owned(),
+                album: String::new(),
+            });
+            commands.spawn((
+                AudioPlayer(streams.add(main)),
+                PlaybackSettings::ONCE.with_volume(Volume::Linear(part_gain(
+                    Part::Music,
+                    &settings,
+                    true,
+                ))),
+                Part::Music,
+                MatchSong,
+                PlaylistSong,
+                DespawnOnExit(Screen::Playing),
+            ));
+        }
+        PreviewTrack::Interactive(index) => {
+            let Some(song) = sounds.songs.get(index).cloned() else {
+                return;
+            };
+            sounds.path_song = index as i32 + 1;
+            sounds.current = Some(song.clone());
+            if let Some((path_song, link)) = crate::song::load(&mut disc.iso, &song, 0) {
+                info!("audio: preview {}", song.title);
+                for entity in &playing {
+                    commands.entity(entity).despawn();
+                }
+                spawn_song(&mut commands, &mut path_songs, &settings, path_song, link);
+            } else if let Some(main) = streamed(&mut disc, &song.main()) {
+                commands.remove_resource::<crate::song::MusicLink>();
+                for entity in &playing {
+                    commands.entity(entity).despawn();
+                }
+                commands.spawn((
+                    AudioPlayer(streams.add(main)),
+                    song_playback(&settings),
+                    Part::Music,
+                    MatchSong,
+                    DespawnOnExit(Screen::Playing),
                 ));
             }
         }

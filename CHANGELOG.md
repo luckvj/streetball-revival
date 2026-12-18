@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Preview Playlist and Interactive songs from in-match Pause -> Trax (`0x219408..0x219528`, `0x1a00a8`, `game.rs`, `audio.rs`).**
+  Wired Confirm on song rows in the in-match Pause -> Trax panel to preview
+  both Playlist and Interactive songs immediately (switching the active match
+  song and `MusicLink` cleanly), matching the PS2 Preview legend and radio
+  widget behavior.
 - **Match PS2 Pause -> Controller Layout vibration key and Pause -> Trax table (`0x2bd360..0x2bd3bc`, `0x4678d0`, `pause.rs`, `game.rs`).**
   Mapped Circle (`O` / East) to toggle controller vibration on the in-match
   Pause -> Controller Layout panel while allowing Back to close the panel

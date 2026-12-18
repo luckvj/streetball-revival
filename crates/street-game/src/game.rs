@@ -1395,11 +1395,12 @@ fn pause(
     mut next: ResMut<NextState<Screen>>,
     sim: Res<Sim>,
     online: Option<Res<crate::online::Online>>,
-    (mut sound, mut opts, mut pads, sounds): (
+    (mut sound, mut opts, mut pads, sounds, mut preview): (
         ResMut<crate::audio::AudioSettings>,
         ResMut<crate::options::Options>,
         ResMut<crate::pads::PadSettings>,
         Option<Res<crate::audio::Sounds>>,
+        ResMut<crate::audio::Preview>,
     ),
     (mut save, mut setup): (ResMut<crate::story::Save>, ResMut<setup::MatchSetup>),
     (control, mut menus, mut rematch, mut rules): (
@@ -1655,9 +1656,24 @@ fn pause(
                             paused.trax_cursor = paused.trax_cursor.min(new_count - 1);
                         }
                     }
-                    if input.confirm() && kinds[paused.trax_cursor] == crate::pause::TraxKind::Exit
-                    {
-                        paused.page = Page::List;
+                    if input.confirm() {
+                        match kinds[paused.trax_cursor] {
+                            crate::pause::TraxKind::Exit => paused.page = Page::List,
+                            crate::pause::TraxKind::Song { bit } => {
+                                if bit >= street_sim::records::FRONT_END_BIT {
+                                    let k = (bit - street_sim::records::FRONT_END_BIT) as usize;
+                                    if let Some(&path) = street_audio::music::FRONT_END_SONGS.get(k)
+                                    {
+                                        preview.0 =
+                                            Some(crate::audio::PreviewTrack::Playlist(path));
+                                    }
+                                } else {
+                                    preview.0 =
+                                        Some(crate::audio::PreviewTrack::Interactive(bit as usize));
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 if input.back() {
