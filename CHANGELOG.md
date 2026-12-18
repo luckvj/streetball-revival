@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Clear cached gloss materials when court specular maps change (`street-render/gloss.rs`).**
+  Cleared `gloss::apply`'s `Local<Made>` cache whenever `SpecularMaps` changes
+  so switching courts never reuses a stale court's specular map on newly
+  spawned meshes or retains previous matches' `GlossMaterial` handles.
 - **Skip Smooth Motion blending during replays and while paused (`smooth.rs`).**
   Updated `smooth::blend` to check `Tape::replaying()` (clearing `Smooth::tick`
   so replays are never double-blended over `tape::pose_bones` and replay exit

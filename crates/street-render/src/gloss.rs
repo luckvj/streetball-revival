@@ -119,6 +119,9 @@ fn apply(
     mut glossy: ResMut<Assets<GlossMaterial>>,
     mut made: Local<Made>,
 ) {
+    if maps.is_changed() {
+        made.clear();
+    }
     for (entity, &GlossKind(kind), material) in &meshes {
         let Some(map) = kind.checked_sub(1).and_then(|k| maps.0.get(usize::from(k))) else {
             continue;
@@ -163,5 +166,73 @@ fn follow_maps(
         {
             m.extension.map = map.clone();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switching_specular_maps_invalidates_cached_gloss_materials() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<GlossMaterial>>()
+            .add_systems(Update, (follow_maps, apply).chain());
+
+        let (map_a, map_b, base) = {
+            let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+            let a = images.add(Image::default());
+            let b = images.add(Image::default());
+            let mut std_mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+            let base = std_mats.add(StandardMaterial::default());
+            (a, b, base)
+        };
+        app.insert_resource(SpecularMaps([map_a.clone(), map_a.clone(), map_a.clone()]));
+        let e1 = app
+            .world_mut()
+            .spawn((GlossKind(1), MeshMaterial3d(base.clone())))
+            .id();
+        app.update();
+        let h1 = app
+            .world()
+            .get::<MeshMaterial3d<GlossMaterial>>(e1)
+            .unwrap()
+            .0
+            .clone();
+        assert_eq!(
+            app.world()
+                .resource::<Assets<GlossMaterial>>()
+                .get(&h1)
+                .unwrap()
+                .extension
+                .map,
+            map_a
+        );
+
+        // New court installs new SpecularMaps and spawns a new entity using the same base material.
+        app.insert_resource(SpecularMaps([map_b.clone(), map_b.clone(), map_b.clone()]));
+        let e2 = app
+            .world_mut()
+            .spawn((GlossKind(1), MeshMaterial3d(base)))
+            .id();
+        app.update();
+        let h2 = app
+            .world()
+            .get::<MeshMaterial3d<GlossMaterial>>(e2)
+            .unwrap()
+            .0
+            .clone();
+        assert_ne!(h1, h2);
+        assert_eq!(
+            app.world()
+                .resource::<Assets<GlossMaterial>>()
+                .get(&h2)
+                .unwrap()
+                .extension
+                .map,
+            map_b
+        );
     }
 }
