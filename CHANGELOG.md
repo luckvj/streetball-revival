@@ -5,6 +5,15 @@ its version's part.
 
 ## Unreleased
 
+- **Match PS2 Slot 65, 67, and 70 (`Gamebreaker` over, `MeterDropped`, `Pocket`) SFX, music, and speech-resume gates (`0x1a6b80`, `0x1a3308`, `0x1a3868`, `0x1ab5f8`, `sfx.rs`, `song.rs`, `audio.rs`).**
+  Wired `Event::MeterDropped` in `song::cues` to `settle(..., event::MAIN)`
+  (`FUN_001ab5f8`), tracked per-team `ready_level2` (`listener+0x10`) in
+  `Effects` so `MeterDropped` fires `ev::HUD` `0x13` (Level 2) or `3` (Level 1),
+  gated `ev::READY_LOOP` stop and `speech.resume(true)` in `Gamebreaker` over,
+  `MeterDropped`, and `Pocket` on the *other* team's meter not being full
+  (`FUN_001a7740`), and tracked active gamebreakers (`listener+0x28`) in
+  `Effects` so missed or blocked gamebreaker shots stop `ev::GAMEBREAKER_LOOP`
+  and settle `ev::READY_LOOP` / speech (`0x1a6b80`).
 - **Match PS2 sneaker-squeak court-step cadence, shoe-weight flag, and pause gating (`0x1a51e0`, `0x1a7560`, `squeak.rs`, `sfx.rs`).**
   Updated `squeak_system` so `COURT_STEP` (`0x46`) fires on squeaks 2, 6, 10,
   ... (`DAT_004bb2c8` even and `DAT_004bb2cc` odd at `0x1a51e0..0x1a5214`)

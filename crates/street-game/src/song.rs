@@ -618,6 +618,10 @@ pub fn cues(
                 let team = link.breaking.unwrap_or(0);
                 gamebreaker_over(&mut link, w, team);
             }
+            // Slot 67 (`0x1a3308` -> `0x1ab5f8`): a full meter expires; switch
+            // to the other side's ready theme if full, else stop and resume the
+            // main groove (`event::MAIN`).
+            Event::MeterDropped { .. } => settle(&mut link, w, event::MAIN),
             Event::Pocket { .. } | Event::Cancel { .. } => settle(&mut link, w, event::MAIN_NOW),
             // Slot 41 (`0x1a7370`, posted as a restart's inbounder starts
             // his walk) checks the groove's age (`0x1ab958`): the song
@@ -849,6 +853,30 @@ mod tests {
                 song.folder
             );
         }
+    }
+
+    #[test]
+    fn meter_dropped_settles_to_groove_or_other_sides_ready_theme() {
+        let mut w = world_at(10);
+        let mut link = MusicLink::new(Arc::default());
+        link.opened(0, true);
+        let _ = posted(&link);
+
+        // Neither side full after expiry: stops and resumes MAIN (0x1ab5f8).
+        link.groove = false;
+        settle(&mut link, &w, event::MAIN);
+        assert!(link.groove);
+        assert_eq!(posted(&link), [Command::Stop, Command::Event(event::MAIN)]);
+
+        // Other side still full at Level 2: keeps ready theme instead of groove.
+        w.teams[1].meter = street_sim::street::METER_FULL;
+        w.teams[1].pocketed = true;
+        settle(&mut link, &w, event::MAIN);
+        assert!(!link.groove);
+        assert_eq!(
+            posted(&link),
+            [Command::Stop, Command::Event(event::READY[1])]
+        );
     }
 
     #[test]

@@ -656,6 +656,15 @@ pub struct Effects {
     /// (slot 64 sets it, `0x1a31e8`, and clears it for any other,
     /// `0x1a3250`); its basket's crowd reads it (`0x1a41e4..0x1a4298`).
     level2: bool,
+    /// The listener's +0x10..+0x18: whether each team's last full meter
+    /// (`GamebreakerReady`, `0x1a3784`) was Level 2, so `MeterDropped`
+    /// (`0x1a3354`) plays HUD kind `0x13` instead of `3` after the sim has
+    /// already cleared `pocketed`.
+    ready_level2: [bool; 2],
+    /// The listener's +0x28: the side with an active gamebreaker shot, so
+    /// a missed (`RimOut`) or blocked (`Block`) gamebreaker stops loop
+    /// `0x21` and settles `READY_LOOP` / speech (`0x1a6b80`).
+    breaking: Option<usize>,
     /// Effects level the globals were set for, and the percents they take.
     level: u8,
     percents: &'static [i32],
@@ -952,6 +961,8 @@ impl Effects {
             reaches: 0,
             block_flag: false,
             level2: false,
+            ready_level2: [false; 2],
+            breaking: None,
             level: settings.effects,
             percents,
             staged: None,
@@ -1750,7 +1761,12 @@ pub(crate) fn fire_events(
                     // staged Level 2's jump shot (the ball's kind 2) 0x41
                     // with 1, else 0x3d with the flag, at the ball.
                     Basket::Gamebreaker { dunk, .. } => {
+                        fx.breaking = None;
                         fx.stop_loop(ev::GAMEBREAKER_LOOP);
+                        let other = 1 - team.min(1);
+                        if !w.teams[other].meter_full() {
+                            fx.stop_loop(ev::READY_LOOP);
+                        }
                         let level2 = fx.level2;
                         if level2 && !dunk {
                             fx.fire(&[ev::CROWD_BIG, 1]);
@@ -1797,6 +1813,18 @@ pub(crate) fn fire_events(
                 fx.fire(&[ev::TIP_CROWD]);
             }
             Event::RimOut => {
+                // Slot 65 (`0x1a6b80`): a missed gamebreaker stops loop 0x21
+                // and settles READY_LOOP / speech when the other side is not full.
+                if let Some(team) = fx.breaking.take() {
+                    fx.stop_loop(ev::GAMEBREAKER_LOOP);
+                    let other = 1 - team.min(1);
+                    if !w.teams[other].meter_full() {
+                        fx.stop_loop(ev::READY_LOOP);
+                        if let Some(speech) = speech.as_deref_mut() {
+                            speech.resume(true);
+                        }
+                    }
+                }
                 // A missed shot (slot 27, `0x1a4550`, posted by `0x14d1f8`
                 // with the ball's shooter): the shooter asks category 14
                 // with shot mask 2, then category 4 (raw `0x1a458c..`).
@@ -1849,6 +1877,16 @@ pub(crate) fn fire_events(
             // now holds the ball, sweetener 3 on the block flag, the crowd's
             // call, the blocker's grunt and line 9.
             Event::Block { player, .. } => {
+                if let Some(team) = fx.breaking.take() {
+                    fx.stop_loop(ev::GAMEBREAKER_LOOP);
+                    let other = 1 - team.min(1);
+                    if !w.teams[other].meter_full() {
+                        fx.stop_loop(ev::READY_LOOP);
+                        if let Some(speech) = speech.as_deref_mut() {
+                            speech.resume(true);
+                        }
+                    }
+                }
                 let (a, d) = at(ball);
                 let holds = w.ball.state == BallState::Held(player);
                 fx.fire(&[ev::BLOCK, a, d, 1000, i32::from(holds)]);
@@ -1980,29 +2018,40 @@ pub(crate) fn fire_events(
                 fx.fire(&[ev::BODY, da, dd, 1000, 0]);
             }
             // Slot 66 (`0x1a3638`): a full meter pauses speech with its
-            // queue cleared (`FUN_001ad958(manager, 1, 1)`).
+            // queue cleared (`FUN_001ad958(manager, 1, 1)`), starts loop 0x22,
+            // and records whether the full meter is Level 2 at listener +0x10.
             Event::GamebreakerReady { team } => {
-                let level = w.teams[team.min(1)].gamebreaker();
-                fx.fire(&[ev::HUD, side(team), if level >= 2 { 0x12 } else { 2 }]);
+                let t = team.min(1);
+                let level2 = w.teams[t].gamebreaker() >= 2;
+                fx.ready_level2[t] = level2;
+                fx.fire(&[ev::HUD, side(team), if level2 { 0x12 } else { 2 }]);
                 fx.start_loop(&[ev::READY_LOOP]);
                 if let Some(speech) = speech.as_deref_mut() {
                     speech.pause(true);
                 }
             }
-            // Slot 67 (`0x1a3308`): the meter drops; below full, speech
-            // resumes with its queue cleared (`FUN_001ad9d0(manager, 1, 1)`).
+            // Slot 67 (`0x1a3308`): the meter drops; fires HUD 0x13 (Level 2)
+            // or 3 (Level 1), and when the other team's meter (`FUN_001a7740`)
+            // is not full, stops loop 0x22 and resumes speech with its queue
+            // cleared (`FUN_001ad9d0(manager, 1, 1)`).
             Event::MeterDropped { team } => {
-                if let Some(speech) = speech.as_deref_mut()
-                    && !w.teams[team.min(1)].meter_full()
-                {
-                    speech.resume(true);
+                let t = team.min(1);
+                let other = 1 - t;
+                let kind = if fx.ready_level2[t] { 0x13 } else { 3 };
+                fx.fire(&[ev::HUD, side(team), kind]);
+                if !w.teams[other].meter_full() {
+                    fx.stop_loop(ev::READY_LOOP);
+                    if let Some(speech) = speech.as_deref_mut() {
+                        speech.resume(true);
+                    }
                 }
             }
             // Slot 64 (`0x1a3130`): a Level 2 the court stages
             // (`FUN_00141298` finds its family, which is when the world's
             // staged sequence starts) plays transition 3; any other starts
             // the loop 0x21 (`FUN_0019ee90`) and transition 1.
-            Event::Gamebreaker { level, .. } => {
+            Event::Gamebreaker { player, level } => {
+                fx.breaking = w.players.get(player).map(|p| p.team.min(1));
                 fx.level2 = level >= 2 && w.sequence.is_some();
                 if fx.level2 {
                     fx.fire(&[ev::TRANSITION, 3]);
@@ -2011,16 +2060,19 @@ pub(crate) fn fire_events(
                     fx.fire(&[ev::TRANSITION, 1]);
                 }
             }
-            // Slots 70 and 71 (`0x1a3868`, `0x1a3498`): a pocket resumes
-            // speech below a full meter, a cancel always.
+            // Slots 70 and 71 (`0x1a3868`, `0x1a3498`): a pocket stops loop
+            // 0x22 and resumes speech only when the other team's meter
+            // (`FUN_001a7740`) is not full, then fires HUD 0x10; a cancel
+            // always stops loop 0x22 and resumes speech.
             Event::Pocket { team } => {
-                fx.fire(&[ev::HUD, side(team), 0x10]);
-                fx.stop_loop(ev::READY_LOOP);
-                if let Some(speech) = speech.as_deref_mut()
-                    && !w.teams[team.min(1)].meter_full()
-                {
-                    speech.resume(true);
+                let other = 1 - team.min(1);
+                if !w.teams[other].meter_full() {
+                    fx.stop_loop(ev::READY_LOOP);
+                    if let Some(speech) = speech.as_deref_mut() {
+                        speech.resume(true);
+                    }
                 }
+                fx.fire(&[ev::HUD, side(team), 0x10]);
             }
             Event::Cancel { .. } => {
                 fx.fire(&[ev::CROWD, 1]);

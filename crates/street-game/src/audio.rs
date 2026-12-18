@@ -2312,7 +2312,9 @@ fn match_sounds(
                         false,
                     ));
                     manager.breaker_kind = kind.word();
-                    if !world.teams[team.min(1)].meter_full() {
+                    // `0x1a6c1c..0x1a6c6c`: resume speech only when the *other*
+                    // team's meter (`FUN_001a7740`) is not full.
+                    if !world.teams[1 - team.min(1)].meter_full() {
                         manager.resume(true);
                     }
                 }
