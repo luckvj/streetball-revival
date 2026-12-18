@@ -1288,12 +1288,12 @@ fn on_event(
             ..
         } => {
             let points = newest.max(0) + paid as i32;
+            hud.paid = Some(team);
             if show_popups(&w.rules) {
                 hud.popup(team, word(data::words::COMBO), points, pocketed(team));
-            }
-            hud.paid = Some(team);
-            if !attract && let Some(line) = combo_line(&walked, word) {
-                hud.combo = Some((line, 4 * FPS));
+                if !attract && let Some(line) = combo_line(&walked, word) {
+                    hud.combo = Some((line, 4 * FPS));
+                }
             }
         }
         // Slot 26 (`FUN_002e2568`): a basket, unless its combo paid. The
@@ -2325,7 +2325,9 @@ fn pictures(
                 m.drain.unwrap_or(data::METER_WIDTH),
                 1.0,
             );
-        } else {
+        } else if w.rules.game_type() != 3 {
+            // `0x2adaa0..0x2adbd0`: No Gamebreakers (`game_type == 3`) hides
+            // the meter target bars (`0x38`/`0x39`).
             bar(
                 out,
                 data::METER_TARGET,
@@ -3468,6 +3470,22 @@ mod tests {
         );
         assert_eq!(hud_basics.scores[screen_side(0)].shown, 1);
         assert_eq!(hud_basics.popups[screen_side(0)][0].word_timer, 0);
+        on_event(
+            &mut hud_basics,
+            &w_basics,
+            &Event::Combo {
+                team: 0,
+                points: 1000,
+                multiplier: 1,
+                walked: [-1, -1, -1, -1, 0, 1],
+                paid: 1000,
+                newest: 500,
+            },
+            None,
+            &|_| "Trick".to_string(),
+            false,
+        );
+        assert!(hud_basics.combo.is_none());
 
         // Spotted points seed shown == target so tip-off does not flash "+5".
         let mut w = street_sim::World::new(

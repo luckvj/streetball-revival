@@ -709,39 +709,103 @@ fn whole_song(disc: &mut Disc, path: &str) -> Option<Streamed> {
 #[derive(Component)]
 struct MenuSong;
 
-/// Trax's Preview (Cross on a song's row): a front-end song to play in
-/// the menu's place now, the rotation going on after it.
-#[derive(Resource, Default)]
-pub struct Preview(pub Option<&'static str>);
+/// Marks a PathFinder in-game song previewed from Options → Trax so leaving
+/// Trax stops it and resumes the front-end rotation (`0x1a0208`).
+#[derive(Component)]
+struct InteractivePreview;
 
+/// Trax's Preview (Cross on a song's row, `0x219408..0x219528`): either a
+/// Playlist front-end song (`kind 6`, `0x1a00dc`) or an Interactive in-game
+/// song (`kind 5`, `0x1a0148`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewTrack {
+    Playlist(&'static str),
+    Interactive(usize),
+}
+
+/// Trax's Preview (Cross on a song's row): a song to play in the menu's place
+/// now, the rotation going on after it.
+#[derive(Resource, Default)]
+pub struct Preview(pub Option<PreviewTrack>);
+
+#[allow(clippy::too_many_arguments)]
 fn preview_menu_song(
     mut commands: Commands,
     mut disc: ResMut<Disc>,
     mut preview: ResMut<Preview>,
-    mut streams: ResMut<Assets<Streamed>>,
+    sounds: Res<Sounds>,
+    (mut streams, mut path_songs): (
+        ResMut<Assets<Streamed>>,
+        ResMut<Assets<crate::song::PathSong>>,
+    ),
     settings: Res<AudioSettings>,
     playing: Query<Entity, With<MenuSong>>,
+    interactive_playing: Query<Entity, With<InteractivePreview>>,
+    menus: Option<Res<crate::menu::Menus>>,
 ) {
-    let Some(path) = preview.0.take() else {
-        return;
-    };
-    let Some(song) = whole_song(&mut disc, path) else {
-        return;
-    };
-    for entity in &playing {
-        commands.entity(entity).despawn();
+    let on_trax = menus.is_some_and(|m| {
+        matches!(
+            m.top().0,
+            crate::menu::Page::Trax | crate::menu::Page::TraxAsk
+        )
+    });
+    if !on_trax {
+        for entity in &interactive_playing {
+            commands.entity(entity).despawn();
+        }
     }
-    commands.spawn((
-        AudioPlayer(streams.add(song)),
-        PlaybackSettings::ONCE.with_volume(Volume::Linear(part_gain(
-            Part::Music,
-            &settings,
-            false,
-        ))),
-        Part::Music,
-        MenuSong,
-        DespawnOnExit(Screen::Menu),
-    ));
+    let Some(track) = preview.0.take() else {
+        return;
+    };
+    let vol = Volume::Linear(part_gain(Part::Music, &settings, false));
+    match track {
+        PreviewTrack::Playlist(path) => {
+            let Some(song) = whole_song(&mut disc, path) else {
+                return;
+            };
+            for entity in &playing {
+                commands.entity(entity).despawn();
+            }
+            commands.spawn((
+                AudioPlayer(streams.add(song)),
+                PlaybackSettings::ONCE.with_volume(vol),
+                Part::Music,
+                MenuSong,
+                DespawnOnExit(Screen::Menu),
+            ));
+        }
+        PreviewTrack::Interactive(index) => {
+            let Some(song) = sounds.songs.get(index) else {
+                return;
+            };
+            if let Some((path_song, _link)) = crate::song::load(&mut disc.iso, song, 0) {
+                info!("audio: preview {}", song.title);
+                for entity in &playing {
+                    commands.entity(entity).despawn();
+                }
+                commands.spawn((
+                    AudioPlayer(path_songs.add(path_song)),
+                    PlaybackSettings::LOOP.with_volume(vol),
+                    Part::Music,
+                    MenuSong,
+                    InteractivePreview,
+                    DespawnOnExit(Screen::Menu),
+                ));
+            } else if let Some(main) = whole_song(&mut disc, &song.main()) {
+                for entity in &playing {
+                    commands.entity(entity).despawn();
+                }
+                commands.spawn((
+                    AudioPlayer(streams.add(main)),
+                    PlaybackSettings::ONCE.with_volume(vol),
+                    Part::Music,
+                    MenuSong,
+                    InteractivePreview,
+                    DespawnOnExit(Screen::Menu),
+                ));
+            }
+        }
+    }
 }
 
 fn menu_music(

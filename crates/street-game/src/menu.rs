@@ -4956,12 +4956,18 @@ fn trax_keys(
                 keep(menus, opts);
                 leave(menus);
             }
-            Some(&crate::trax_view::Row::Song { bit, .. })
-                if bit >= street_sim::records::FRONT_END_BIT =>
-            {
-                let k = (bit - street_sim::records::FRONT_END_BIT) as usize;
-                if let Some(&path) = street_audio::music::FRONT_END_SONGS.get(k) {
-                    commands.insert_resource(crate::audio::Preview(Some(path)));
+            Some(&crate::trax_view::Row::Song { bit, .. }) => {
+                if bit >= street_sim::records::FRONT_END_BIT {
+                    let k = (bit - street_sim::records::FRONT_END_BIT) as usize;
+                    if let Some(&path) = street_audio::music::FRONT_END_SONGS.get(k) {
+                        commands.insert_resource(crate::audio::Preview(Some(
+                            crate::audio::PreviewTrack::Playlist(path),
+                        )));
+                    }
+                } else {
+                    commands.insert_resource(crate::audio::Preview(Some(
+                        crate::audio::PreviewTrack::Interactive(bit as usize),
+                    )));
                 }
             }
             _ => {}

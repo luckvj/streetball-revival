@@ -5,6 +5,12 @@ its version's part.
 
 ## Unreleased
 
+- **Preview Interactive songs in Options -> Trax and suppress Back to Basics combo lines / No Gamebreakers meter targets (`0x219408..0x219528`, `0x1a0148..0x1a0208`, `0x2adaa0..0x2adbd0`, `menu.rs`, `audio.rs`, `hud.rs`).**
+  Added PathFinder/in-game song preview support when pressing Confirm on
+  Interactive rows in Options -> Trax (stopping the interactive preview on
+  leaving Trax so menu rotation resumes), suppressed the bottom combo line in
+  Back to Basics (`0x2b8894..0x2b88a4`), and hid the Gamebreaker meter target
+  bars in No Gamebreakers (`game_type == 3`, `0x2adaa0..0x2adbd0`).
 - **Match PS2 HUD mode visibility, popup gates, and spotted-start initialization (`0x2afdd0..0x2aff94`, `0x2b8818..0x2b88a4`, `hud.rs`, `portraits.rs`).**
   Hid the HUD score numbers in Trick Point Challenge and Gamebreaker Wins
   (`0x2afdd0..0x2afe48`), hid the HUD trick-points readouts and suppressed
