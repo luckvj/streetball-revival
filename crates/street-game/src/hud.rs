@@ -956,6 +956,11 @@ pub(crate) fn step(
                 }
             }
         }
+    } else {
+        hud.pending_song = None;
+        if hud.panel.as_ref().is_some_and(|p| !p.opposition) {
+            hud.panel = None;
+        }
     }
 
     // The game's events (the listener's slots), once a tick.
@@ -1095,6 +1100,8 @@ fn step_panel(hud: &mut HudState, busy: bool) {
         } else {
             p.counter += 1;
         }
+    } else if !busy && let Some(lines) = &pending {
+        next = Some(lines.clone());
     }
     if next.is_none() {
         hud.pending_song = pending;
@@ -1820,6 +1827,7 @@ pub(crate) fn draw(
         if !control.demo
             && !replaying
             && w.sequence.is_none()
+            && !matches!(w.phase, Phase::Over { .. })
             && let Ok((camera, eye)) = cameras.single()
         {
             offscreen_indicators(&mut out, art, w, &control, camera, eye);
@@ -3320,5 +3328,17 @@ mod tests {
         });
         step_panel(&mut hud, true);
         assert!(hud.panel.is_none());
+
+        // A pending song queued during the intro (or after early Opposition
+        // dismissal) promotes once no panel is up and the bottom isn't busy.
+        hud.pending_song = Some(vec![("Song".into(), data::colour::PANEL_TEXT)]);
+        step_panel(&mut hud, true);
+        assert!(hud.panel.is_none());
+        assert!(hud.pending_song.is_some());
+        step_panel(&mut hud, false);
+        assert!(hud.pending_song.is_none());
+        let p = hud.panel.as_ref().expect("pending song promoted");
+        assert!(!p.opposition);
+        assert_eq!(p.counter, 0);
     }
 }

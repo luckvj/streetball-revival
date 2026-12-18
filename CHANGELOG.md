@@ -5,6 +5,12 @@ its version's part.
 
 ## Unreleased
 
+- **Promote pending Track Info panels cleanly, respect live Track Info toggle, and hide off-screen badges after game over (`hud.rs`).**
+  Updated `step_panel` so a `pending_song` queued during the intro (or left
+  after an early busy-dismissal of the Opposition panel) promotes to `hud.panel`
+  once clear instead of remaining stuck; cleared pending/active Track Info
+  panels when `opts.track_info` is turned off in Pause; and hid
+  `offscreen_indicators` during `Phase::Over` to match 3D floor indicators.
 - **Match PS2 Slot 65, 67, and 70 (`Gamebreaker` over, `MeterDropped`, `Pocket`) SFX, music, and speech-resume gates (`0x1a6b80`, `0x1a3308`, `0x1a3868`, `0x1ab5f8`, `sfx.rs`, `song.rs`, `audio.rs`).**
   Wired `Event::MeterDropped` in `song::cues` to `settle(..., event::MAIN)`
   (`FUN_001ab5f8`), tracked per-team `ready_level2` (`listener+0x10`) in
