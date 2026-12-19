@@ -5,6 +5,9 @@ its version's part.
 
 ## Unreleased
 
+- **Suppress HUD Track Info pop-up panel in Street School (`0x2b2544..0x2b2550`, `hud.rs`).**
+  Gated the HUD Track Info panel on `!school` in addition to `opts.track_info`
+  and `!control.demo`, matching PS2 `FUN_002b2530` (`game+0x9c == 4`).
 - **Use `ActorLineups` actor-slot order in commentary, match SFX, and post-game boards (`0x189f70`, `audio.rs`, `sfx.rs`, `boards.rs`).**
   Fixed `match_sounds`, `sfx::start_match`, `boards::board_pieces`, and
   `boards::star` to resolve on-court actor slots through `ActorLineups`

@@ -934,9 +934,10 @@ pub(crate) fn step(
     let held = tick_events.replay || tape.as_deref().is_some_and(|t| t.staged.is_some());
     staged_task_end(hud, w, held);
 
-    // The song (`FUN_002b2380`, with Track Info on): shown at once, or
-    // after the Opposition when it is up.
-    if opts.track_info && !control.demo {
+    // The song (`FUN_002b2380`, `FUN_002b2530` `0x2b2544..0x2b2580`): shown
+    // with Track Info on outside Demo (`fe_mode == 0`) and Street School
+    // (`game+0x9c == 4`), at once or after the Opposition when it is up.
+    if show_track_info(opts.track_info, control.demo, school) {
         let song = sounds.now_playing();
         let key = song.map(|s| s.folder.clone());
         if key != hud.song_key {
@@ -1102,6 +1103,13 @@ fn seed_initial_hud(hud: &mut HudState, w: &street_sim::World) {
             m.lit = true;
         }
     }
+}
+
+/// Whether Track Info is enabled (`FUN_002b2530`, `0x2b2544..0x2b2580`):
+/// hidden in Street School (`game+0x9c == 4`), in Demo/Attract mode
+/// (`fe_mode == 0`), or when the Track Info option is off.
+fn show_track_info(track_info: bool, demo: bool, school: bool) -> bool {
+    track_info && !demo && !school
 }
 
 /// Whether the HUD shows the two score numbers (`0x2afdd0..0x2afe48`: hidden
@@ -3513,5 +3521,11 @@ mod tests {
         assert!(hud_gb.meters[screen_side(1)].pocketed);
         assert!(hud_gb.meters[screen_side(1)].lit);
         assert!((hud_gb.meters[screen_side(1)].fill - target_width(w.teams[1].meter)).abs() < 1e-4);
+
+        // Track Info (`0x2b2544..0x2b2580`): suppressed in Demo and Street School.
+        assert!(show_track_info(true, false, false));
+        assert!(!show_track_info(false, false, false));
+        assert!(!show_track_info(true, true, false));
+        assert!(!show_track_info(true, false, true));
     }
 }
