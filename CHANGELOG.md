@@ -5,6 +5,8 @@ its version's part.
 
 ## Unreleased
 
+## v0.1.12-beta
+
 - **Support Bluetooth DualSense / DualShock 4 controllers on macOS via Apple's `GameController.framework` (`mac_gc.rs`, issue #5).**
   Added a `#[cfg(target_os = "macos")]` `GameController.framework` (`GCController`
   / `GCExtendedGamepad`) backend that reads PlayStation controllers over Bluetooth
