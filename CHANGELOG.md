@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Format Gamebreaker Wins spotted turbo in Rematch Rules as `%` / `GB1` (`0x25ede8..0x25ee50`, `rematch_rules.rs`).**
+  Updated `rematch_rules::spot_text` in Gamebreaker Wins mode to display
+  `"<N> %"` under 100, `"GB1"` (`0x5719`) at 100, and `"GB1 + <N> %"` past 100
+  instead of `"<N> pts"`, matching My Rules and PS2 `FUN_0025dc88`.
 - **Play menu navigation SFX in in-match overlays and match PS2 Options -> Controller Layout Circle/Start bindings (`0x1a1c40`, `0x273548..0x2735d0`, `sfx.rs`, `audio.rs`, `menu.rs`).**
   Kept the menu SFX bus active and unpaused during `Screen::Playing` so Pause,
   Rematch Rules, Street School lesson menu, and Post-Game boards play menu

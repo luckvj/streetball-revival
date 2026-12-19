@@ -124,7 +124,9 @@ pub fn value_text(gm: &Gm, edit: &Edit) -> String {
     }
 }
 
-/// A side's spot ("0 pts": `0x5715` with `0x570e`).
+/// A side's spot (`0x25ede8..0x25ee74`): `"0 pts"` (`0x5715` with `0x570e`)
+/// in Points and Trick Points modes; in Gamebreaker Wins, `"%1N %"` under 100,
+/// `"GB1"` (`0x5719`) at 100, and `"GB1 + %1N %"` (`0x5718`) past 100.
 pub fn spot_text(gm: &Gm, edit: &Edit, home: bool) -> String {
     let amount = if edit.spot_home == home {
         match edit.record() {
@@ -135,7 +137,21 @@ pub fn spot_text(gm: &Gm, edit: &Edit, home: bool) -> String {
     } else {
         0
     };
+    if edit.record() == Record::Gamebreaker {
+        return format_gamebreaker_spot(gm.text(0x5719), amount);
+    }
     format!("{} {}", crate::users::count(amount), gm.text(0x570e))
+}
+
+fn format_gamebreaker_spot(gb1: &str, amount: u32) -> String {
+    let gb1 = if gb1.is_empty() { "GB1" } else { gb1 };
+    if amount < 100 {
+        format!("{amount} %")
+    } else if amount == 100 {
+        gb1.to_owned()
+    } else {
+        format!("{gb1} + {} %", amount - 100)
+    }
 }
 
 /// The dialog's pieces over the court, dimming it as the pause's dialogs
@@ -302,5 +318,13 @@ mod tests {
         mine.spot_trick_points = 1_000_000;
         mine.left(myrules::SPOT);
         assert_eq!(mine.spot_trick_points, 950_000);
+    }
+
+    #[test]
+    fn gamebreaker_wins_rematch_spot_formats_percent_and_gb1() {
+        assert_eq!(format_gamebreaker_spot("", 0), "0 %");
+        assert_eq!(format_gamebreaker_spot("", 50), "50 %");
+        assert_eq!(format_gamebreaker_spot("GB1", 100), "GB1");
+        assert_eq!(format_gamebreaker_spot("GB1", 130), "GB1 + 30 %");
     }
 }
