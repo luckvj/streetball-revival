@@ -1067,6 +1067,7 @@ fn start_match(
     mut disc: ResMut<Disc>,
     mut buses: ResMut<Assets<SfxBus>>,
     setup: Res<MatchSetup>,
+    actors: Option<Res<crate::setup::ActorLineups>>,
     running: Res<story::Running>,
     settings: Res<AudioSettings>,
 ) {
@@ -1075,9 +1076,9 @@ fn start_match(
         .courts
         .iter()
         .position(|c| c.id.eq_ignore_ascii_case(&setup.court));
+    let lineups = actors.as_deref().map_or(&setup.lineups, |a| &a.0);
     // Each player's grunts: 2 for women, 1 over 200 lb, else 0 (0x1a8288).
-    let voices = setup
-        .lineups
+    let voices = lineups
         .iter()
         .flatten()
         .map(|&r| {
@@ -1092,8 +1093,7 @@ fn start_match(
         .collect();
     // Each player's speaking voice (`0x1acb68`), no two alike.
     let mut taken = Vec::new();
-    let speakers = setup
-        .lineups
+    let speakers = lineups
         .iter()
         .flatten()
         .map(|&r| {
@@ -1112,14 +1112,12 @@ fn start_match(
     ) else {
         return;
     };
-    fx.heavy_shoes = setup
-        .lineups
+    fx.heavy_shoes = lineups
         .iter()
         .flatten()
         .map(|&r| disc.players.get(r).is_some_and(|p| p.weight_lb > 200))
         .collect();
-    fx.signatures = setup
-        .lineups
+    fx.signatures = lineups
         .iter()
         .flatten()
         .map(|&r| disc.players.get(r).map_or(0, |p| signature_bit(p.id)))

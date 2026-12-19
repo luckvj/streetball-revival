@@ -2252,6 +2252,7 @@ fn match_sounds(
     sim: Res<Sim>,
     tick: Res<TickEvents>,
     setup: Res<MatchSetup>,
+    actors: Option<Res<crate::setup::ActorLineups>>,
     run: Res<story::Running>,
     mut save: ResMut<story::Save>,
     intro: Option<Res<crate::intro::MatchIntro>>,
@@ -2268,9 +2269,9 @@ fn match_sounds(
         .courts
         .iter()
         .position(|c| c.id.eq_ignore_ascii_case(&setup.court));
+    let lineups = actors.as_deref().map_or(&setup.lineups, |a| &a.0);
     let record = |player: usize| {
-        setup
-            .lineups
+        lineups
             .iter()
             .flatten()
             .nth(player)

@@ -5,6 +5,14 @@ its version's part.
 
 ## Unreleased
 
+- **Use `ActorLineups` actor-slot order in commentary, match SFX, and post-game boards (`0x189f70`, `audio.rs`, `sfx.rs`, `boards.rs`).**
+  Fixed `match_sounds`, `sfx::start_match`, `boards::board_pieces`, and
+  `boards::star` to resolve on-court actor slots through `ActorLineups`
+  (falling back to `MatchSetup::lineups` when absent) instead of the unsorted
+  menu lineup order, so commentary identity/gender/nicknames, player grunts,
+  speaking voices, heavy-shoe squeaks, signature trick/dunk SFX, Top Ballers
+  stats/portraits, and the Baller Breakdown 3D star all stay aligned with the
+  simulation's reordered actor slots.
 - **Prompt to cancel dirty changes and persist saved changes on Options -> Controller Layout (`0x214880`, `0x2732e8`, `0x2736e0`, `menu.rs`).**
   Added `Page::LayoutsAsk` (`controlconfig.txt` string 2, Yes/No defaulting to
   No) when pressing Back after modifying any player's controller layout or

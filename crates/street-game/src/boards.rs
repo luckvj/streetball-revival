@@ -1282,6 +1282,7 @@ fn board_pieces(
     world: &street_sim::World,
     stats: &Stats,
     setup: &MatchSetup,
+    lineups: &[[usize; crate::setup::TEAM_SIZE]; 2],
     teams: &TeamNames,
     disc: &mut Disc,
     art: Option<&Art>,
@@ -1298,13 +1299,7 @@ fn board_pieces(
             .filter(|&(i, _)| world.team_of(i) == t)
             .collect()
     };
-    let record = |slot: usize| {
-        setup
-            .lineups
-            .get(slot / 3)
-            .and_then(|l| l.get(slot % 3))
-            .copied()
-    };
+    let record = |slot: usize| lineups.get(slot / 3).and_then(|l| l.get(slot % 3)).copied();
     let no_score = matches!(
         world.rules.goal,
         Goal::TrickPoints(_) | Goal::Gamebreaker(_)
@@ -1549,7 +1544,13 @@ pub fn draw(
     (look, gm, art): (Option<Res<Look>>, Option<Res<Gm>>, Option<Res<Art>>),
     mut labels: ResMut<Labels>,
     mut images: ResMut<Assets<Image>>,
-    (sim, stats, teams, setup): (Res<Sim>, Res<Stats>, Res<TeamNames>, Res<MatchSetup>),
+    (sim, stats, teams, setup, actors): (
+        Res<Sim>,
+        Res<Stats>,
+        Res<TeamNames>,
+        Res<MatchSetup>,
+        Option<Res<crate::setup::ActorLineups>>,
+    ),
     mut disc: ResMut<Disc>,
     (mut panels, mut portraits, mut ticks): (
         Local<Panels>,
@@ -1578,12 +1579,14 @@ pub fn draw(
             let mut dim = Piece::new(gm.white.clone(), Rect::new(0.0, 0.0, 640.0, 480.0));
             dim.colour = Color::srgba(0.0, 0.0, 0.0, crate::look::black_alpha(BOARD_DIM));
             painter.out.push(dim);
+            let lineups = actors.as_deref().map_or(&setup.lineups, |a| &a.0);
             board_pieces(
                 &mut painter,
                 board,
                 &sim.world,
                 &stats,
                 &setup,
+                lineups,
                 &teams,
                 &mut disc,
                 art.as_deref(),
@@ -1698,6 +1701,7 @@ const STAR_RECT: Rect = Rect {
 pub fn star(
     post: Res<PostGame>,
     setup: Res<MatchSetup>,
+    actors: Option<Res<crate::setup::ActorLineups>>,
     scene: Option<Res<Scene>>,
     clips: Res<GameClips>,
     mut shown: Local<Option<usize>>,
@@ -1712,7 +1716,8 @@ pub fn star(
 ) {
     let wanted = match post.boards.get(post.page) {
         Some(Board::Breakdown { star }) => {
-            let slots = setup.lineups.iter().flatten().copied().collect::<Vec<_>>();
+            let lineups = actors.as_deref().map_or(&setup.lineups, |a| &a.0);
+            let slots = lineups.iter().flatten().copied().collect::<Vec<_>>();
             Some(
                 star.and_then(|r| slots.iter().position(|&s| s == r))
                     .unwrap_or(0),
