@@ -2351,6 +2351,20 @@ fn navigate(
             }
         }
     }
+    // Options -> Controller Layout (`FUN_00273388`): Circle toggles vibration
+    // (`0x273548`, `0x2149f8`); Start saves to the card and returns to Options
+    // (`0x2735ac..0x2735d0`).
+    if page == Page::Layouts {
+        if input.circle_key() || input.pad_circle() {
+            pads.vibration = !pads.vibration;
+            return;
+        }
+        if input.any(&[], &[GamepadButton::Start]) {
+            menus.stack.pop();
+            menus.save_to_card();
+            return;
+        }
+    }
     // The title takes Start alone (`FUN_002d3cf0`: 0x3d goes on to Main,
     // Cross is eaten), its "Loading Demo..." too (measured: Start then
     // reached Main and the demo's turn was not taken).

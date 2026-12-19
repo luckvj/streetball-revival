@@ -5,6 +5,12 @@ its version's part.
 
 ## Unreleased
 
+- **Play menu navigation SFX in in-match overlays and match PS2 Options -> Controller Layout Circle/Start bindings (`0x1a1c40`, `0x273548..0x2735d0`, `sfx.rs`, `audio.rs`, `menu.rs`).**
+  Kept the menu SFX bus active and unpaused during `Screen::Playing` so Pause,
+  Rematch Rules, Street School lesson menu, and Post-Game boards play menu
+  navigation sounds instead of staying silent, and wired Circle (toggle
+  vibration) and Start (save and return to Options) on front-end Options ->
+  Controller Layout.
 - **Preview Playlist and Interactive songs from in-match Pause -> Trax (`0x219408..0x219528`, `0x1a00a8`, `game.rs`, `audio.rs`).**
   Wired Confirm on song rows in the in-match Pause -> Trax panel to preview
   both Playlist and Interactive songs immediately (switching the active match

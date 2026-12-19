@@ -620,6 +620,10 @@ impl Plugin for AudioPlugin {
             .add_systems(FixedUpdate, speech_clock.before(crate::game::SimStep))
             .add_systems(OnEnter(Screen::Menu), first_menu_song)
             .add_systems(Update, menu_sounds.run_if(in_state(Screen::Menu)))
+            .add_systems(
+                Update,
+                in_game_menu_sounds.run_if(in_state(Screen::Playing)),
+            )
             .add_systems(Update, rotate_menu_music.run_if(in_state(Screen::Menu)))
             .init_resource::<Preview>()
             .add_systems(Update, preview_menu_song.run_if(in_state(Screen::Menu)))
@@ -993,11 +997,11 @@ fn menu_sounds(
         cue
     } else if input.back() {
         cue::MENU_BACK
-    } else if input.confirm() {
+    } else if input.confirm() || input.start() {
         cue::MENU_SELECT
     } else if input.up() || input.down() {
         cue::MENU_MOVE
-    } else if input.left() || input.right() {
+    } else if input.left() || input.right() || input.shoulder() != 0 {
         cue::MENU_CHANGE
     } else {
         return;
@@ -1019,6 +1023,60 @@ fn menu_sounds(
             false,
         ))),
         Part::Effect,
+    ));
+}
+
+/// Menu navigation SFX while an in-match overlay is open: Pause, Rematch Rules,
+/// Street School lesson menu, or Post-Game boards (`FUN_002bd038`, `0x1a1c40`).
+#[allow(clippy::too_many_arguments)]
+fn in_game_menu_sounds(
+    input: MenuInput,
+    mut commands: Commands,
+    mut sounds: ResMut<Sounds>,
+    mut pcm: ResMut<Assets<Pcm>>,
+    settings: Res<AudioSettings>,
+    scripted: Option<ResMut<crate::sfx::MenuSfx>>,
+    (paused, rules, lessons, post_game): (
+        Option<Res<Paused>>,
+        Option<Res<crate::rematch_rules::RematchRules>>,
+        Option<Res<crate::school_menu::LessonMenu>>,
+        Option<Res<crate::boards::PostGame>>,
+    ),
+) {
+    let overlay_open = paused.is_some_and(|p| p.open())
+        || rules.is_some_and(|r| r.0.is_some())
+        || lessons.is_some_and(|l| l.open)
+        || post_game.is_some_and(|g| g.active());
+    if !overlay_open {
+        return;
+    }
+    let index = if input.back() {
+        cue::MENU_BACK
+    } else if input.confirm() || input.circle_key() || input.pad_circle() {
+        cue::MENU_SELECT
+    } else if input.up() || input.down() {
+        cue::MENU_MOVE
+    } else if input.left() || input.right() || input.shoulder() != 0 {
+        cue::MENU_CHANGE
+    } else {
+        return;
+    };
+    if let Some(mut scripted) = scripted {
+        scripted.play(index);
+        return;
+    }
+    let Some(handle) = sounds.clip(&mut pcm, index) else {
+        return;
+    };
+    commands.spawn((
+        AudioPlayer(handle),
+        PlaybackSettings::DESPAWN.with_volume(Volume::Linear(part_gain(
+            Part::Effect,
+            &settings,
+            false,
+        ))),
+        Part::Effect,
+        crate::sfx::MenuSfxBus,
     ));
 }
 
@@ -2548,7 +2606,13 @@ fn word_less(id: u16) -> speech::Packet {
 fn pause_audio(
     mut commands: Commands,
     paused: Option<Res<Paused>>,
-    mut sinks: Query<(Entity, &mut AudioSink, &Part, Has<CommentaryVoice>)>,
+    mut sinks: Query<(
+        Entity,
+        &mut AudioSink,
+        &Part,
+        Has<CommentaryVoice>,
+        Has<crate::sfx::MenuSfxBus>,
+    )>,
     sounds: Res<Sounds>,
     sim: Option<Res<Sim>>,
     mut manager: ResMut<SpeechManager>,
@@ -2579,8 +2643,8 @@ fn pause_audio(
             stop = true;
         }
     }
-    for (entity, mut sink, part, voice) in &mut sinks {
-        if matches!(*part, Part::Music | Part::Movie) {
+    for (entity, mut sink, part, voice, ui_sfx) in &mut sinks {
+        if ui_sfx || matches!(*part, Part::Music | Part::Movie) {
             continue;
         }
         if voice {

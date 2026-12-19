@@ -826,10 +826,11 @@ impl Plugin for SfxPlugin {
             // The load back to the front end is a front-end screen: its
             // transition's sound plays there.
             .add_systems(OnEnter(Screen::Returning), start_return_sfx)
+            .add_systems(OnEnter(Screen::Playing), start_playing_menu_sfx)
             .add_systems(
                 Update,
                 run_menu_sfx.run_if(|s: Res<State<Screen>>| {
-                    matches!(s.get(), Screen::Menu | Screen::Returning)
+                    matches!(s.get(), Screen::Menu | Screen::Returning | Screen::Playing)
                 }),
             )
             .add_systems(OnEnter(Screen::Playing), start_match)
@@ -1160,12 +1161,25 @@ fn load_menu_sfx(mut commands: Commands, mut disc: ResMut<Disc>, settings: Res<A
     }
 }
 
+/// Marks the menu/UI SFX bus so `pause_audio` leaves it unpaused while an
+/// in-match pause menu or overlay is open.
+#[derive(Component)]
+pub struct MenuSfxBus;
+
 fn start_menu_sfx(commands: Commands, menu: Option<Res<MenuSfx>>, buses: ResMut<Assets<SfxBus>>) {
     menu_sfx_player(commands, menu, buses, Screen::Menu);
 }
 
 fn start_return_sfx(commands: Commands, menu: Option<Res<MenuSfx>>, buses: ResMut<Assets<SfxBus>>) {
     menu_sfx_player(commands, menu, buses, Screen::Returning);
+}
+
+fn start_playing_menu_sfx(
+    commands: Commands,
+    menu: Option<Res<MenuSfx>>,
+    buses: ResMut<Assets<SfxBus>>,
+) {
+    menu_sfx_player(commands, menu, buses, Screen::Playing);
 }
 
 /// The front end's sounds' player while `screen` lasts.
@@ -1180,6 +1194,7 @@ fn menu_sfx_player(
         AudioPlayer(buses.add(menu.bus.clone())),
         PlaybackSettings::ONCE.with_volume(Volume::Linear(1.0)),
         crate::audio::Part::Scripted,
+        MenuSfxBus,
         DespawnOnExit(screen),
     ));
 }
