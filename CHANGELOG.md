@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Populate unique `folder` keys on in-match Playlist songs so HUD Track Info updates on track changes (`audio.rs`).**
+  Set `music::Song::folder` to the Playlist track's path in `playlist_song_meta`
+  (used by `start_song` and `preview_match_song`) instead of an empty string, so
+  `hud.rs`'s `song_key` detects subsequent Playlist songs and Pause -> Trax
+  Playlist previews.
 - **Suppress HUD Track Info pop-up panel in Street School (`0x2b2544..0x2b2550`, `hud.rs`).**
   Gated the HUD Track Info panel on `!school` in addition to `opts.track_info`
   and `!control.demo`, matching PS2 `FUN_002b2530` (`game+0x9c == 4`).

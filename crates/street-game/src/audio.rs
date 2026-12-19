@@ -813,6 +813,28 @@ fn preview_menu_song(
     }
 }
 
+/// Metadata for an in-match Playlist song (`FRONT_END_SONGS`), giving each
+/// track its unique path in `folder` so the HUD Track Info panel detects
+/// song changes and previews.
+fn playlist_song_meta(path: &str, radio: &[String]) -> music::Song {
+    let index = music::FRONT_END_SONGS
+        .iter()
+        .position(|&p| p == path)
+        .unwrap_or(0);
+    let name = radio
+        .get(story::front_end_title(index))
+        .cloned()
+        .unwrap_or_default();
+    let mut lines = name.split("\\n");
+    music::Song {
+        folder: path.to_owned(),
+        artist_speech: 0,
+        title: lines.next().unwrap_or("").to_owned(),
+        artist: lines.next().unwrap_or("").to_owned(),
+        album: String::new(),
+    }
+}
+
 /// Pause -> Trax's Preview (`0x219408..0x219528`, `0x1a00a8`): plays the
 /// selected Playlist or Interactive song right away during a match.
 #[allow(clippy::too_many_arguments)]
@@ -840,23 +862,7 @@ fn preview_match_song(
             for entity in &playing {
                 commands.entity(entity).despawn();
             }
-            let index = music::FRONT_END_SONGS
-                .iter()
-                .position(|&p| p == path)
-                .unwrap_or(0);
-            let name = disc
-                .radio
-                .get(story::front_end_title(index))
-                .cloned()
-                .unwrap_or_default();
-            let mut lines = name.split("\\n");
-            sounds.current = Some(music::Song {
-                folder: String::new(),
-                artist_speech: 0,
-                title: lines.next().unwrap_or("").to_owned(),
-                artist: lines.next().unwrap_or("").to_owned(),
-                album: String::new(),
-            });
+            sounds.current = Some(playlist_song_meta(path, &disc.radio));
             commands.spawn((
                 AudioPlayer(streams.add(main)),
                 PlaybackSettings::ONCE.with_volume(Volume::Linear(part_gain(
@@ -1105,23 +1111,7 @@ fn start_song(
         let Some(main) = whole_song(disc, path) else {
             return;
         };
-        let index = music::FRONT_END_SONGS
-            .iter()
-            .position(|&p| p == path)
-            .unwrap_or(0);
-        let name = disc
-            .radio
-            .get(story::front_end_title(index))
-            .cloned()
-            .unwrap_or_default();
-        let mut lines = name.split("\\n");
-        sounds.current = Some(music::Song {
-            folder: String::new(),
-            artist_speech: 0,
-            title: lines.next().unwrap_or("").to_owned(),
-            artist: lines.next().unwrap_or("").to_owned(),
-            album: String::new(),
-        });
+        sounds.current = Some(playlist_song_meta(path, &disc.radio));
         commands.spawn((
             AudioPlayer(streams.add(main)),
             PlaybackSettings::ONCE.with_volume(Volume::Linear(part_gain(
@@ -4053,5 +4043,13 @@ mod rotation_tests {
         // Spent: the next trick posts Move again.
         post(&mut app, vec![trick]);
         assert_eq!(used(&app, "Move\\"), 2);
+    }
+
+    #[test]
+    fn playlist_songs_carry_distinct_folder_keys_for_track_info() {
+        let a = playlist_song_meta(music::FRONT_END_SONGS[0], &[]);
+        let b = playlist_song_meta(music::FRONT_END_SONGS[1], &[]);
+        assert!(!a.folder.is_empty());
+        assert_ne!(a.folder, b.folder);
     }
 }
