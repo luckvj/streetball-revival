@@ -8,6 +8,9 @@ usage: street-game [--iso <path>] [--court <ID>] [--teams <home>,<away>] [--seed
                 saves to its memory card, with "saving to PC" messages.
                 Default Documents\Streetball Revival\street_save.dat
                 (a save beside the disc comes along the first time).
+  --portable    keep saves beside the game/launcher in one folder (also
+                enabled automatically if portable.txt or launcher.json sits
+                beside the executable, or with STREET_PORTABLE=1).
   --import-save import an original US PS2 .max or extracted game-data
                 file, or an original game GameCube .gci. Use --save to
                 choose a new destination. Existing saves are protected;
@@ -60,7 +63,8 @@ usage: street-game [--iso <path>] [--court <ID>] [--teams <home>,<away>] [--seed
                 the window (the default); on is the PS2's anamorphic 16:9,
                 the same width of court with less height; wide keeps the 4:3
                 height and adds the sides. Nothing is saved.
-  --fullscreen  start in exclusive full screen (Alt+Enter or F11 toggles).
+  --fullscreen  start in full screen (Alt+Enter or F11 toggles; uses safe
+                borderless flip-model on Windows unless STREET_EXCLUSIVE_FULLSCREEN=1).
   --borderless  start in borderless full screen.
   --windowed    start in a window.
   --screenshot  save one frame to this PNG and exit.

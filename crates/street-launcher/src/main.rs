@@ -57,8 +57,104 @@ fn main() -> eframe::Result {
     )
 }
 
-/// Where the launcher keeps the disc's path.
-fn config_path() -> PathBuf {
+/// Marker file placed beside the launcher to keep config, saves, and unpacked
+/// binaries inside one portable folder.
+const PORTABLE_MARKER: &str = "portable.txt";
+const SAVE_FILE: &str = "street_save.dat";
+
+fn portable_flag_or_env() -> bool {
+    std::env::args().any(|a| a == "--portable")
+        || std::env::var_os("STREET_PORTABLE").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// Resolves the portable directory from the launcher's own directory.
+/// Active when `--portable` / `STREET_PORTABLE=1` is set, or when
+/// `portable.txt`, `launcher.json`, or `street_save.dat` sits beside the launcher.
+fn portable_dir_for(exe_dir: &Path, force: bool) -> Option<PathBuf> {
+    if force
+        || exe_dir.join(PORTABLE_MARKER).is_file()
+        || exe_dir.join("launcher.json").is_file()
+        || exe_dir.join(SAVE_FILE).is_file()
+    {
+        Some(exe_dir.to_path_buf())
+    } else {
+        None
+    }
+}
+
+fn portable_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    portable_dir_for(exe.parent()?, portable_flag_or_env())
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DisplayChoice {
+    #[default]
+    Auto,
+    Window,
+    Borderless,
+    Fullscreen,
+}
+
+impl DisplayChoice {
+    fn from_str(s: &str) -> Self {
+        match s {
+            "window" => Self::Window,
+            "borderless" => Self::Borderless,
+            "fullscreen" => Self::Fullscreen,
+            _ => Self::Auto,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Window => "window",
+            Self::Borderless => "borderless",
+            Self::Fullscreen => "fullscreen",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Display: Auto",
+            Self::Window => "Display: Window",
+            Self::Borderless => "Display: Borderless",
+            Self::Fullscreen => "Display: Full Screen",
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::Window,
+            Self::Window => Self::Borderless,
+            Self::Borderless => Self::Fullscreen,
+            Self::Fullscreen => Self::Auto,
+        }
+    }
+
+    fn flag(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Window => Some("--windowed"),
+            Self::Borderless => Some("--borderless"),
+            Self::Fullscreen => Some("--fullscreen"),
+        }
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct LauncherConfig {
+    disc: Option<PathBuf>,
+    display: DisplayChoice,
+}
+
+/// Where the launcher keeps its config (`launcher.json`): in the portable
+/// folder when portable mode is active, else `Documents\Streetball Revival`.
+fn config_path(portable: Option<&Path>) -> PathBuf {
+    if let Some(dir) = portable {
+        return dir.join("launcher.json");
+    }
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from);
@@ -73,17 +169,43 @@ fn config_path() -> PathBuf {
         .join("launcher.json")
 }
 
-fn load_disc(config: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(config).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    value.get("disc")?.as_str().map(PathBuf::from)
+fn load_config(config: &Path) -> LauncherConfig {
+    let Ok(text) = std::fs::read_to_string(config) else {
+        return LauncherConfig::default();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return LauncherConfig::default();
+    };
+    let disc = value
+        .get("disc")
+        .and_then(|v| v.as_str())
+        .map(PathBuf::from);
+    let display = value
+        .get("display")
+        .and_then(|v| v.as_str())
+        .map(DisplayChoice::from_str)
+        .unwrap_or_default();
+    LauncherConfig { disc, display }
 }
 
-fn save_disc(config: &Path, disc: &Path) -> Result<(), String> {
+fn save_config(config: &Path, data: &LauncherConfig) -> Result<(), String> {
     if let Some(dir) = config.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let value = serde_json::json!({ "disc": disc.to_string_lossy() });
+    let mut obj = serde_json::Map::new();
+    if let Some(disc) = &data.disc {
+        obj.insert(
+            "disc".into(),
+            serde_json::Value::String(disc.to_string_lossy().into_owned()),
+        );
+    }
+    if data.display != DisplayChoice::Auto {
+        obj.insert(
+            "display".into(),
+            serde_json::Value::String(data.display.as_str().into()),
+        );
+    }
+    let value = serde_json::Value::Object(obj);
     std::fs::write(config, serde_json::to_string_pretty(&value).unwrap()).map_err(|e| e.to_string())
 }
 
@@ -108,8 +230,8 @@ const GAME_NAME: &str = if cfg!(windows) {
 /// The game program: in the release's `bin` folder beside the launcher
 /// (which keeps the launcher the one program at the folder's top), else
 /// beside it, as in a build, else the copy carried inside the launcher.
-fn game_program() -> Option<PathBuf> {
-    game_in(std::env::current_exe().ok()?.parent()?).or_else(unpacked_game)
+fn game_program(portable: Option<&Path>) -> Option<PathBuf> {
+    game_in(std::env::current_exe().ok()?.parent()?).or_else(|| unpacked_game(portable))
 }
 
 fn game_in(dir: &Path) -> Option<PathBuf> {
@@ -129,13 +251,20 @@ const GAME_LEN: &str = env!("STREET_GAME_LEN");
 /// Revival\game-<hash>` the first time this build runs (older builds'
 /// copies removed).
 #[cfg(embedded_game)]
-fn unpacked_game() -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?
-        .join("Streetball Revival");
+fn unpacked_game(portable: Option<&Path>) -> Option<PathBuf> {
+    let base = match portable {
+        Some(dir) => dir.join("bin"),
+        None => std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?
+            .join("Streetball Revival"),
+    };
     let name = format!("game-{}", env!("STREET_GAME_HASH"));
-    let path = base.join(&name).join(GAME_NAME);
+    let path = if portable.is_some() {
+        base.join(GAME_NAME)
+    } else {
+        base.join(&name).join(GAME_NAME)
+    };
     let len: u64 = GAME_LEN.parse().ok()?;
     if std::fs::metadata(&path).map(|m| m.len()).ok() != Some(len) {
         let game = miniz_oxide::inflate::decompress_to_vec(GAME).ok()?;
@@ -151,11 +280,13 @@ fn unpacked_game() -> Option<PathBuf> {
             std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755)).ok()?;
         }
         std::fs::rename(&part, &path).ok()?;
-        for old in std::fs::read_dir(&base).ok()?.flatten() {
-            let file_name = old.file_name();
-            let old_name = file_name.to_string_lossy();
-            if old_name.starts_with("game-") && old_name != name {
-                let _ = std::fs::remove_dir_all(old.path());
+        if portable.is_none() {
+            for old in std::fs::read_dir(&base).ok()?.flatten() {
+                let file_name = old.file_name();
+                let old_name = file_name.to_string_lossy();
+                if old_name.starts_with("game-") && old_name != name {
+                    let _ = std::fs::remove_dir_all(old.path());
+                }
             }
         }
     }
@@ -163,7 +294,7 @@ fn unpacked_game() -> Option<PathBuf> {
 }
 
 #[cfg(not(embedded_game))]
-fn unpacked_game() -> Option<PathBuf> {
+fn unpacked_game(_portable: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
@@ -182,8 +313,10 @@ struct Particle {
 }
 
 struct Launcher {
+    portable: Option<PathBuf>,
     config: PathBuf,
     disc: Option<PathBuf>,
+    display: DisplayChoice,
     stage: Stage,
     since: Instant,
     message: Option<(String, Color32)>,
@@ -200,16 +333,20 @@ struct Launcher {
 impl Launcher {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install_fonts(&cc.egui_ctx);
-        let config = config_path();
-        let disc = load_disc(&config).filter(|d| d.is_file());
+        let portable = portable_dir();
+        let config = config_path(portable.as_deref());
+        let saved = load_config(&config);
+        let disc = saved.disc.filter(|d| d.is_file());
         let stage = if disc.as_deref().is_some_and(|d| check_disc(d).is_ok()) {
             Stage::Ready
         } else {
             Stage::Locate
         };
         Self {
+            portable,
             config,
             disc,
+            display: saved.display,
             stage,
             since: Instant::now(),
             message: None,
@@ -226,18 +363,37 @@ impl Launcher {
         self.since = Instant::now();
     }
 
+    fn persist(&mut self) -> Result<(), String> {
+        save_config(
+            &self.config,
+            &LauncherConfig {
+                disc: self.disc.clone(),
+                display: self.display,
+            },
+        )
+    }
+
     fn take_disc(&mut self, path: PathBuf) {
         match check_disc(&path) {
             Ok(()) => {
-                if let Err(e) = save_disc(&self.config, &path) {
+                self.disc = Some(path);
+                if let Err(e) = self.persist() {
                     self.message = Some((format!("Found it, but couldn't remember it: {e}"), ERR));
                 } else {
                     self.message = None;
                 }
-                self.disc = Some(path);
                 self.go(Stage::Ready);
             }
             Err(e) => self.message = Some((e, ERR)),
+        }
+    }
+
+    fn cycle_display(&mut self) {
+        self.display = self.display.next();
+        if let Err(e) = self.persist() {
+            self.message = Some((format!("Couldn't save display setting: {e}"), ERR));
+        } else {
+            self.message = None;
         }
     }
 
@@ -259,7 +415,7 @@ impl Launcher {
             self.go(Stage::Locate);
             return;
         };
-        let Some(game) = game_program() else {
+        let Some(game) = game_program(self.portable.as_deref()) else {
             self.message = Some((
                 "The game's files weren't found or couldn't be unpacked. Download the release again and run it from there."
                     .into(),
@@ -269,6 +425,13 @@ impl Launcher {
         };
         let mut command = std::process::Command::new(&game);
         command.arg("--iso").arg(&disc);
+        if let Some(flag) = self.display.flag() {
+            command.arg(flag);
+        }
+        if let Some(dir) = &self.portable {
+            command.arg("--portable");
+            command.arg("--save").arg(dir.join(SAVE_FILE));
+        }
         if let Some(dir) = game.parent() {
             command.current_dir(dir);
         }
@@ -342,11 +505,16 @@ impl eframe::App for Launcher {
                 // The mark, top left.
                 let mark = Pos2::new(screen.left() + 34.0, screen.top() + 30.0);
                 words(&painter, mark, Align2::LEFT_TOP, "STREETBALL REVIVAL", 15.0, INK, 0.30, true);
+                let tag = if self.portable.is_some() {
+                    "BETA  ·  PORTABLE"
+                } else {
+                    "BETA"
+                };
                 words(
                     &painter,
                     mark + Vec2::new(0.0, 22.0),
                     Align2::LEFT_TOP,
-                    "BETA",
+                    tag,
                     11.0,
                     PURPLE_HI,
                     0.40,
@@ -438,11 +606,19 @@ impl eframe::App for Launcher {
                             if play || ctx.input(|i| i.key_pressed(Key::Enter)) {
                                 self.play();
                             }
-                            if line_button(ui, center + Vec2::new(-90.0, 96.0), "Change disc", false) {
+                            if line_button(ui, center + Vec2::new(-145.0, 96.0), "Change disc", false) {
                                 self.message = None;
                                 self.go(Stage::Locate);
                             }
-                            if line_button(ui, center + Vec2::new(90.0, 96.0), "Quit", false) {
+                            if line_button(
+                                ui,
+                                center + Vec2::new(15.0, 96.0),
+                                self.display.label(),
+                                false,
+                            ) {
+                                self.cycle_display();
+                            }
+                            if line_button(ui, center + Vec2::new(165.0, 96.0), "Quit", false) {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                             }
                         }
@@ -875,9 +1051,64 @@ mod tests {
         let config = std::env::temp_dir()
             .join("street-launcher-test")
             .join("launcher.json");
-        save_disc(&config, Path::new("C:/games/disc.iso")).unwrap();
-        assert_eq!(load_disc(&config), Some(PathBuf::from("C:/games/disc.iso")));
+        let saved = LauncherConfig {
+            disc: Some(PathBuf::from("C:/games/disc.iso")),
+            display: DisplayChoice::Borderless,
+        };
+        save_config(&config, &saved).unwrap();
+        assert_eq!(load_config(&config), saved);
         let _ = std::fs::remove_dir_all(config.parent().unwrap());
+    }
+
+    #[test]
+    fn legacy_disc_only_config_defaults_to_auto_display() {
+        let dir = std::env::temp_dir().join("street-launcher-legacy-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("launcher.json");
+        std::fs::write(&config, r#"{"disc":"C:/games/disc.iso"}"#).unwrap();
+        assert_eq!(
+            load_config(&config),
+            LauncherConfig {
+                disc: Some(PathBuf::from("C:/games/disc.iso")),
+                display: DisplayChoice::Auto,
+            }
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn portable_mode_detects_marker_or_local_files() {
+        let dir = std::env::temp_dir().join("street-launcher-portable-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        assert_eq!(portable_dir_for(&dir, false), None);
+        assert_eq!(portable_dir_for(&dir, true), Some(dir.clone()));
+
+        std::fs::write(dir.join(PORTABLE_MARKER), b"").unwrap();
+        assert_eq!(portable_dir_for(&dir, false), Some(dir.clone()));
+
+        let _ = std::fs::remove_file(dir.join(PORTABLE_MARKER));
+        std::fs::write(dir.join("launcher.json"), b"{}").unwrap();
+        assert_eq!(portable_dir_for(&dir, false), Some(dir.clone()));
+
+        let _ = std::fs::remove_file(dir.join("launcher.json"));
+        std::fs::write(dir.join(SAVE_FILE), b"").unwrap();
+        assert_eq!(portable_dir_for(&dir, false), Some(dir.clone()));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn display_choice_cycles_and_maps_to_flags() {
+        assert_eq!(DisplayChoice::Auto.flag(), None);
+        assert_eq!(DisplayChoice::Auto.next(), DisplayChoice::Window);
+        assert_eq!(DisplayChoice::Window.flag(), Some("--windowed"));
+        assert_eq!(DisplayChoice::Window.next(), DisplayChoice::Borderless);
+        assert_eq!(DisplayChoice::Borderless.flag(), Some("--borderless"));
+        assert_eq!(DisplayChoice::Borderless.next(), DisplayChoice::Fullscreen);
+        assert_eq!(DisplayChoice::Fullscreen.flag(), Some("--fullscreen"));
+        assert_eq!(DisplayChoice::Fullscreen.next(), DisplayChoice::Auto);
     }
 
     #[test]
@@ -902,11 +1133,11 @@ mod tests {
     #[cfg(embedded_game)]
     #[test]
     fn the_carried_game_unpacks() {
-        let path = unpacked_game().unwrap();
+        let path = unpacked_game(None).unwrap();
         let game = std::fs::read(&path).unwrap();
         assert_eq!(game.len().to_string(), GAME_LEN);
         assert_eq!(miniz_oxide::deflate::compress_to_vec(&game, 9), GAME);
-        assert_eq!(unpacked_game(), Some(path));
+        assert_eq!(unpacked_game(None), Some(path));
     }
 
     #[test]

@@ -63,6 +63,8 @@ pub mod loading;
 mod loading_view;
 mod lobby;
 pub mod look;
+#[cfg(any(target_os = "macos", test))]
+mod mac_gc;
 mod map_view;
 pub mod menu;
 pub mod movie;
@@ -175,6 +177,8 @@ struct Args {
     quick: bool,
     /// Where the story (Be A Legend) save lives.
     save: PathBuf,
+    /// `--portable`: keep saves in the game/launcher folder instead of Documents.
+    portable: bool,
     import_save: Option<PathBuf>,
     convert_save: bool,
     /// Key presses to replay, for checking the menus without a person:
@@ -230,6 +234,7 @@ fn parse_args() -> Result<Args, String> {
         events: None,
         quick: false,
         save: story::default_path(),
+        portable: story::portable_dir().is_some(),
         import_save: None,
         convert_save: false,
         keys: Vec::new(),
@@ -250,6 +255,7 @@ fn parse_args() -> Result<Args, String> {
         v1: None,
     };
     let mut menu = false;
+    let mut save_given = false;
     let mut port_given: Option<u16> = None;
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -386,7 +392,16 @@ fn parse_args() -> Result<Args, String> {
             }
             "--events" => args.events = Some(value()?.into()),
             "--keys" => args.keys = parse_keys(&value()?)?,
-            "--save" => args.save = value()?.into(),
+            "--save" => {
+                args.save = value()?.into();
+                save_given = true;
+            }
+            "--portable" => {
+                args.portable = true;
+                if !save_given {
+                    args.save = story::portable_dir_forced().join(story::SAVE_FILE);
+                }
+            }
             "--import-save" => args.import_save = Some(value()?.into()),
             "--convert-save" => args.convert_save = true,
             "--host" => args.online.get_or_insert_with(Default::default).host = Some(DEFAULT_PORT),
@@ -530,8 +545,9 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut disc = setup::Disc::load(iso)?;
     // The save lives in Documents now (Vj, 2026-10-21); a save the game
-    // kept beside the disc or where it ran from comes along the first time.
-    if args.save == story::default_path() {
+    // kept beside the disc or where it ran from comes along the first time
+    // (skipped in portable mode, which keeps everything inside one folder).
+    if !args.portable && args.save == story::default_path() {
         let beside = |d: Option<&std::path::Path>| d.map(|d| d.join(story::SAVE_FILE));
         let from: Vec<std::path::PathBuf> = [
             beside(std::env::current_dir().ok().as_deref()),
@@ -735,6 +751,9 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     // PlayStation pads Windows.Gaming.Input does not hand over.
     #[cfg(windows)]
     app.add_plugins(sony_hid::SonyHidPlugin);
+    // PlayStation pads over Bluetooth on macOS via Apple GameController.framework.
+    #[cfg(target_os = "macos")]
+    app.add_plugins(mac_gc::MacGameControllerPlugin);
     if args.speed != 1.0 {
         let speed = args.speed;
         app.add_systems(Startup, move |mut time: ResMut<Time<Virtual>>| {

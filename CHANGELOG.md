@@ -5,6 +5,23 @@ its version's part.
 
 ## Unreleased
 
+- **Support Bluetooth DualSense / DualShock 4 controllers on macOS via Apple's `GameController.framework` (`mac_gc.rs`, issue #5).**
+  Added a `#[cfg(target_os = "macos")]` `GameController.framework` (`GCController`
+  / `GCExtendedGamepad`) backend that reads PlayStation controllers over Bluetooth
+  without requiring Input Monitoring permission, automatically takes over when
+  `gilrs` connects a silent Bluetooth pad (disconnecting the silent ghost entity),
+  and stands down whenever `gilrs` is already delivering live input (e.g. USB-C).
+- **Fix Windows fullscreen startup crashes, add launcher display mode toggle, and add portable mode (`options.rs`, `story.rs`, `street-launcher`, issue #6).**
+  Mapped `DISPLAY_FULLSCREEN` on Windows to safe DXGI flip-model borderless
+  fullscreen by default (opt-in exclusive fullscreen via
+  `STREET_EXCLUSIVE_FULLSCREEN=1`) and changed `Alt+Enter` / `F11` to toggle
+  Window / Borderless so GPUs such as AMD RDNA4 / HDR / multi-monitor setups no
+  longer crash on startup. Added a persistent `Display` selector (`Auto`,
+  `Window`, `Borderless`, `Full Screen`) to the launcher's Ready screen so
+  display mode can always be changed without deleting `launcher.json`. Added
+  portable mode (`--portable`, `STREET_PORTABLE=1`, or placing `portable.txt` /
+  `launcher.json` beside the launcher/game) to keep config, saves, and unpacked
+  binaries in one folder.
 - **Populate unique `folder` keys on in-match Playlist songs so HUD Track Info updates on track changes (`audio.rs`).**
   Set `music::Song::folder` to the Playlist track's path in `playlist_song_meta`
   (used by `start_song` and `preview_match_song`) instead of an empty string, so

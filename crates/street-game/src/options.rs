@@ -49,12 +49,23 @@ pub fn next_display_mode(mode: u8) -> u8 {
     }
 }
 
+fn exclusive_fullscreen_allowed() -> bool {
+    !cfg!(windows)
+        || std::env::var_os("STREET_EXCLUSIVE_FULLSCREEN")
+            .is_some_and(|v| !v.is_empty() && v != "0")
+}
+
 pub fn window_mode_for(display_mode: u8) -> WindowMode {
     match display_mode {
         DISPLAY_BORDERLESS => WindowMode::BorderlessFullscreen(MonitorSelection::Current),
-        DISPLAY_FULLSCREEN => {
+        DISPLAY_FULLSCREEN if exclusive_fullscreen_allowed() => {
             WindowMode::Fullscreen(MonitorSelection::Current, VideoModeSelection::Current)
         }
+        // On Windows DX12 flip-model swapchains, exclusive fullscreen mode
+        // switches frequently crash on startup (e.g. RDNA4 / HDR / multi-monitor).
+        // Borderless fullscreen uses DXGI Independent Flip safely unless the user
+        // explicitly opts in via STREET_EXCLUSIVE_FULLSCREEN=1.
+        DISPLAY_FULLSCREEN => WindowMode::BorderlessFullscreen(MonitorSelection::Current),
         _ => WindowMode::Windowed,
     }
 }
@@ -408,7 +419,7 @@ pub fn pc_items(o: &Settings, pads: &PadSettings, unlock: UnlockRow) -> Vec<Stri
 /// The rewrite's settings page's help lines.
 pub fn pc_help(at: usize) -> &'static str {
     match at {
-        pc::DISPLAY => "Window, borderless, or exclusive full screen (Alt+Enter / F11).",
+        pc::DISPLAY => "Window, borderless, or full screen (Alt+Enter / F11).",
         pc::WIDE => "With Widescreen on, show the whole 4:3 picture and more at the sides.",
         pc::VIBRATION => "Turn controller vibration on or off.",
         pc::SMOOTH => "On screens over 60 Hz, draw the court between the game's updates.",
@@ -580,8 +591,8 @@ fn spawn_bars(mut commands: Commands) {
     ));
 }
 
-/// Global hotkey (`F11` or `Alt+Enter`) to toggle between windowed and true
-/// exclusive full screen from anywhere in the game.
+/// Global hotkey (`F11` or `Alt+Enter`) to toggle between windowed and
+/// borderless full screen from anywhere in the game.
 fn toggle_fullscreen_hotkey(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut o: ResMut<Options>,
@@ -600,7 +611,7 @@ fn toggle_fullscreen_hotkey(
     }
     let current = over.as_ref().map_or_else(|| o.0.display_mode(), |d| d.0);
     let next = if current == DISPLAY_WINDOW {
-        DISPLAY_FULLSCREEN
+        DISPLAY_BORDERLESS
     } else {
         DISPLAY_WINDOW
     };
@@ -863,7 +874,11 @@ mod tests {
         );
         assert_eq!(
             window_mode_for(d.display_mode()),
-            WindowMode::Fullscreen(MonitorSelection::Current, VideoModeSelection::Current)
+            if cfg!(windows) {
+                WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+            } else {
+                WindowMode::Fullscreen(MonitorSelection::Current, VideoModeSelection::Current)
+            }
         );
         pc_step(pc::DISPLAY, &mut d, &mut pads);
         assert_eq!(d.display_mode(), DISPLAY_WINDOW);

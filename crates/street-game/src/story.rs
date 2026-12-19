@@ -197,11 +197,57 @@ pub fn meter_weight(
 pub const SAVE_FILE: &str = "street_save.dat";
 /// The folder under the user's Documents the game keeps its save in.
 pub const SAVE_FOLDER: &str = "Streetball Revival";
+/// Marker file placed beside the launcher/game to keep config, saves, and
+/// unpacked binaries inside one portable folder.
+pub const PORTABLE_MARKER: &str = "portable.txt";
 
-/// The default save location (Vj, 2026-10-21): the PC's Documents folder,
-/// `Documents\Streetball Revival\street_save.dat`; where there is no
-/// Documents folder, the folder the game runs from.
+fn portable_env_enabled() -> bool {
+    std::env::var_os("STREET_PORTABLE").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// Resolves the portable root folder from an executable's directory.
+/// If `exe_dir` is a release's `bin/` subfolder, the portable root is its parent.
+pub fn portable_root_for(exe_dir: &std::path::Path, force: bool) -> Option<PathBuf> {
+    let root = if exe_dir
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("bin"))
+    {
+        exe_dir.parent().unwrap_or(exe_dir)
+    } else {
+        exe_dir
+    };
+    if force || root.join(PORTABLE_MARKER).is_file() || root.join("launcher.json").is_file() {
+        Some(root.to_path_buf())
+    } else {
+        None
+    }
+}
+
+/// Returns the portable folder when portable mode is active (`STREET_PORTABLE=1`,
+/// or `portable.txt` / `launcher.json` beside the executable or its parent `bin/`).
+pub fn portable_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    portable_root_for(dir, portable_env_enabled())
+}
+
+/// Returns the portable folder unconditionally (for `--portable`).
+pub fn portable_dir_forced() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().and_then(|d| portable_root_for(d, true)))
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// The default save location (Vj, 2026-10-21): the portable folder when
+/// portable mode is active, else the PC's Documents folder
+/// (`Documents\Streetball Revival\street_save.dat`), else the folder the game
+/// runs from.
 pub fn default_path() -> PathBuf {
+    if let Some(dir) = portable_dir() {
+        return dir.join(SAVE_FILE);
+    }
     documents()
         .map(|d| d.join(SAVE_FOLDER).join(SAVE_FILE))
         .or_else(|| std::env::current_dir().ok().map(|d| d.join(SAVE_FILE)))
@@ -1283,5 +1329,28 @@ mod traced_ball_tests {
             match_ball_suffix(&cheats, Some(Run::League(0, final_opponent)), &story),
             'f'
         );
+    }
+
+    #[test]
+    fn portable_root_detects_markers_and_bin_subfolder() {
+        let base = std::env::temp_dir().join("street-game-portable-test");
+        let _ = std::fs::remove_dir_all(&base);
+        let bin = base.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+
+        assert_eq!(portable_root_for(&base, false), None);
+        assert_eq!(portable_root_for(&bin, false), None);
+        assert_eq!(portable_root_for(&base, true), Some(base.clone()));
+        assert_eq!(portable_root_for(&bin, true), Some(base.clone()));
+
+        std::fs::write(base.join(PORTABLE_MARKER), b"").unwrap();
+        assert_eq!(portable_root_for(&base, false), Some(base.clone()));
+        assert_eq!(portable_root_for(&bin, false), Some(base.clone()));
+
+        let _ = std::fs::remove_file(base.join(PORTABLE_MARKER));
+        std::fs::write(base.join("launcher.json"), b"{}").unwrap();
+        assert_eq!(portable_root_for(&bin, false), Some(base.clone()));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
