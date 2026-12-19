@@ -5,6 +5,12 @@ its version's part.
 
 ## Unreleased
 
+- **Prompt to cancel dirty changes and persist saved changes on Options -> Controller Layout (`0x214880`, `0x2732e8`, `0x2736e0`, `menu.rs`).**
+  Added `Page::LayoutsAsk` (`controlconfig.txt` string 2, Yes/No defaulting to
+  No) when pressing Back after modifying any player's controller layout or
+  vibration on front-end Options -> Controller Layout (reverting changes on
+  Yes), and persisted saved layout/vibration changes via `keep_options` on
+  Start or Exit.
 - **Format Gamebreaker Wins spotted turbo in Rematch Rules as `%` / `GB1` (`0x25ede8..0x25ee50`, `rematch_rules.rs`).**
   Updated `rematch_rules::spot_text` in Gamebreaker Wins mode to display
   `"<N> %"` under 100, `"GB1"` (`0x5719`) at 100, and `"GB1 + <N> %"` past 100

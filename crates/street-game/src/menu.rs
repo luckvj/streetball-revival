@@ -432,8 +432,11 @@ pub enum Page {
     /// rows; and its "Do you want to cancel your changes?".
     Trax,
     TraxAsk,
-    /// Options → Controller Layout: each player's layout.
+    /// Options → Controller Layout: each player's layout; and its
+    /// "Do you want to cancel your changes?" (`controlconfig.txt` 2,
+    /// `FUN_00273388`'s Triangle when a layout changed).
     Layouts,
+    LayoutsAsk,
     /// Host or join a match over the network ([`crate::online`]).
     Online,
     MatchBrowser,
@@ -539,6 +542,9 @@ pub struct Menus {
     pub(crate) credits: Option<crate::credits::Roll>,
     controller_player: usize,
     controller_view: u8,
+    /// Controller Layout: the layouts and vibration as they were when the
+    /// screen opened (Cancel puts them back, `FUN_00273388` / `0x214880`).
+    pub(crate) layouts_before: Option<([u8; 4], bool)>,
     /// PC Settings' Unlock Everything was pressed once: the next press
     /// unlocks (moving off it asks again).
     unlock_asked: bool,
@@ -757,6 +763,7 @@ impl Default for Menus {
             credits: None,
             controller_player: 0,
             controller_view: 0,
+            layouts_before: None,
             unlock_asked: false,
             user_stages: Vec::new(),
             team_scroll: [0, 0],
@@ -819,6 +826,7 @@ impl Menus {
             | Page::Delete(_)
             | Page::DataAsk
             | Page::TraxAsk
+            | Page::LayoutsAsk
             | Page::RewardAsk
             | Page::DevelopmentRecipient(_)
             | Page::MoveAsk(..) => self.stack.get(self.stack.len().checked_sub(2)?).copied(),
@@ -1365,6 +1373,7 @@ fn items(
             format!("Vibration  {}", if pads.vibration { "ON" } else { "OFF" }),
             "Back".into(),
         ],
+        Page::LayoutsAsk => Vec::new(),
         Page::GameData => [
             "Save",
             "Load",
@@ -1506,7 +1515,7 @@ fn title(page: Page, disc: &Disc, _setup: &MatchSetup) -> String {
         Page::Options | Page::OptionsAsk => "Options".into(),
         Page::PcSettings => "PC Settings".into(),
         Page::Trax | Page::TraxAsk => "Trax".into(),
-        Page::Layouts => "Controller Layout".into(),
+        Page::Layouts | Page::LayoutsAsk => "Controller Layout".into(),
         Page::Online => crate::look::ONLINE_TITLE.into(),
         Page::MatchBrowser => "Matches".into(),
         Page::Controls => "Controls".into(),
@@ -1543,7 +1552,7 @@ fn game_title(page: Page) -> Option<(&'static str, usize)> {
         }
         Page::Options | Page::OptionsAsk => ("options.txt", 0),
         Page::Trax => ("bigradio.txt", 0),
-        Page::Layouts => ("controlconfig.txt", 0),
+        Page::Layouts | Page::LayoutsAsk => ("controlconfig.txt", 0),
         Page::UpdateTeam(_) => ("updateteam.txt", 0),
         Page::Completed(0) => ("nbatcend.txt", 0),
         // `FUN_00271730`: element 0x3a's 0x113.
@@ -2039,6 +2048,16 @@ fn navigate(
         );
         return;
     }
+    if matches!(page, Page::Layouts | Page::LayoutsAsk) {
+        layouts_keys(
+            &input,
+            &mut menus,
+            &mut save,
+            (&mut opts, &sound, &mut pads, &setup),
+            look.as_deref(),
+        );
+        return;
+    }
     if matches!(page, Page::Credits | Page::CreditsRoll(_)) {
         credits_keys(&input, &mut menus);
         return;
@@ -2331,38 +2350,6 @@ fn navigate(
             if cursor == options::pc::PROMPTS && step < 0 {
                 options::pc_step(cursor, &mut opts.0, &mut pads);
             }
-        }
-        if page == Page::Layouts {
-            match cursor {
-                0 => {
-                    menus.controller_player =
-                        (menus.controller_player as i32 + step).rem_euclid(4) as usize
-                }
-                1 => {
-                    let l = &mut opts.0.layouts[menus.controller_player];
-                    *l = (i32::from(*l) + step).rem_euclid(3) as u8;
-                }
-                2 => {
-                    menus.controller_view =
-                        (i32::from(menus.controller_view) + step).rem_euclid(3) as u8
-                }
-                3 => pads.vibration = !pads.vibration,
-                _ => (),
-            }
-        }
-    }
-    // Options -> Controller Layout (`FUN_00273388`): Circle toggles vibration
-    // (`0x273548`, `0x2149f8`); Start saves to the card and returns to Options
-    // (`0x2735ac..0x2735d0`).
-    if page == Page::Layouts {
-        if input.circle_key() || input.pad_circle() {
-            pads.vibration = !pads.vibration;
-            return;
-        }
-        if input.any(&[], &[GamepadButton::Start]) {
-            menus.stack.pop();
-            menus.save_to_card();
-            return;
         }
     }
     // The title takes Start alone (`FUN_002d3cf0`: 0x3d goes on to Main,
@@ -3288,17 +3275,6 @@ fn navigate(
             menus.stack.pop();
         }
         (Page::PcSettings, k) => options::pc_step(k, &mut opts.0, &mut pads),
-        (Page::Layouts, 0) => menus.controller_player = (menus.controller_player + 1) % 4,
-        (Page::Layouts, 1) => {
-            let l = &mut opts.0.layouts[menus.controller_player];
-            *l = (*l + 1) % 3;
-        }
-        (Page::Layouts, 2) => menus.controller_view = (menus.controller_view + 1) % 3,
-        (Page::Layouts, 3) => pads.vibration = !pads.vibration,
-        (Page::Layouts, _) => {
-            menus.stack.pop();
-            menus.save_to_card();
-        }
         // `FUN_00299110`: the card widget's work (`+0x16c` with 0x13f, and
         // `+0x174`), its dialogs over the screen.
         (Page::GameData, 0) => menus.card_work(crate::card::Op::Save),
@@ -4251,7 +4227,7 @@ pub(crate) fn screen_of(
         Page::HighScores => 0x0a,
         Page::Options | Page::OptionsAsk | Page::PcSettings => 0x28,
         Page::Trax | Page::TraxAsk => 0x30,
-        Page::Layouts => 0x37,
+        Page::Layouts | Page::LayoutsAsk => 0x37,
         Page::GameData | Page::Delete(_) | Page::DataAsk => 0x61,
         Page::Inside => 0x66,
         Page::WhatsNew => 0x67,
@@ -5085,7 +5061,10 @@ fn options_keys(
     }
     if input.confirm() {
         match cursor {
-            row::LAYOUT => menus.push(Page::Layouts, 0),
+            row::LAYOUT => {
+                menus.layouts_before = Some((opts.0.layouts, pads.vibration));
+                menus.push(Page::Layouts, 0);
+            }
             row::GAME_DATA => {
                 keep(menus, save, opts, sound, setup);
                 menus.options_before = None;
@@ -5101,6 +5080,116 @@ fn options_keys(
             row::SCREEN => menus.push(Page::PcSettings, 0),
             row::EXIT => leave(menus, save, opts, sound, setup),
             _ => {}
+        }
+    }
+}
+
+/// Options -> Controller Layout (`FUN_00273388`): Circle toggles vibration
+/// (`0x273548`, `0x2149f8`), Start or Exit persists and saves to the card
+/// (`0x2735ac..0x2735d0`), and Triangle asks to cancel when any layout or
+/// vibration changed (`0x214880`, `0x2732e8`, `0x2736e0`).
+fn layouts_keys(
+    input: &MenuInput,
+    menus: &mut Menus,
+    save: &mut story::Save,
+    (opts, sound, pads, setup): (
+        &mut options::Options,
+        &AudioSettings,
+        &mut crate::pads::PadSettings,
+        &MatchSetup,
+    ),
+    look: Option<&look::Look>,
+) {
+    let (page, cursor) = menus.top();
+    let before = *menus
+        .layouts_before
+        .get_or_insert((opts.0.layouts, pads.vibration));
+    if page == Page::LayoutsAsk {
+        let dy = i32::from(input.down()) - i32::from(input.up());
+        if dy != 0 {
+            *menus.cursor() = (cursor as i32 + dy).clamp(0, 1) as usize;
+            return;
+        }
+        if input.confirm() || input.back() {
+            menus.stack.pop();
+            if input.confirm() && cursor == 0 {
+                // Yes: discard layout/vibration changes and return to Options.
+                opts.0.layouts = before.0;
+                pads.vibration = before.1;
+                menus.layouts_before = None;
+                menus.stack.pop();
+            }
+        }
+        return;
+    }
+    if input.circle_key() || input.pad_circle() {
+        pads.vibration = !pads.vibration;
+        return;
+    }
+    if input.any(&[], &[GamepadButton::Start]) {
+        keep_options(save, opts, sound, pads, setup);
+        menus.layouts_before = None;
+        menus.stack.pop();
+        menus.save_to_card();
+        return;
+    }
+    if input.back() {
+        if opts.0.layouts != before.0 || pads.vibration != before.1 {
+            menus.push(Page::LayoutsAsk, 1);
+        } else {
+            menus.layouts_before = None;
+            menus.stack.pop();
+        }
+        return;
+    }
+    let count = 5;
+    let graph_step = |dir: i32| {
+        look.and_then(|fe| fe.layouts.iter().find(|l| l.class == 55))
+            .and_then(|layout| look::screen_step_filtered(layout, cursor, count, dir, |_| true))
+    };
+    if input.up() {
+        *menus.cursor() = graph_step(-1).unwrap_or((cursor + count - 1) % count);
+        return;
+    }
+    if input.down() {
+        *menus.cursor() = graph_step(1).unwrap_or((cursor + 1) % count);
+        return;
+    }
+    let step = i32::from(input.right()) - i32::from(input.left());
+    if step != 0 {
+        match cursor {
+            0 => {
+                menus.controller_player =
+                    (menus.controller_player as i32 + step).rem_euclid(4) as usize;
+            }
+            1 => {
+                let l = &mut opts.0.layouts[menus.controller_player];
+                *l = (i32::from(*l) + step).rem_euclid(3) as u8;
+            }
+            2 => {
+                menus.controller_view =
+                    (i32::from(menus.controller_view) + step).rem_euclid(3) as u8;
+            }
+            3 => pads.vibration = !pads.vibration,
+            _ => (),
+        }
+        return;
+    }
+    if input.confirm() {
+        match cursor {
+            0 => menus.controller_player = (menus.controller_player + 1) % 4,
+            1 => {
+                let l = &mut opts.0.layouts[menus.controller_player];
+                *l = (*l + 1) % 3;
+            }
+            2 => menus.controller_view = (menus.controller_view + 1) % 3,
+            3 => pads.vibration = !pads.vibration,
+            _ => {
+                keep_options(save, opts, sound, pads, setup);
+                menus.layouts_before = None;
+                menus.stack.pop();
+                menus.save_to_card();
+            }
         }
     }
 }
@@ -5589,7 +5678,7 @@ fn draw(
             Page::MyRules | Page::RulesCancelAsk => crate::myrules::BACKDROP,
             Page::Options | Page::OptionsAsk | Page::PcSettings => b::OPTIONS,
             Page::Trax | Page::TraxAsk => crate::trax_view::BACKDROP,
-            Page::Layouts => b::CONTROLS,
+            Page::Layouts | Page::LayoutsAsk => b::CONTROLS,
             Page::League | Page::LeagueRegion(_) => b::REGION,
             Page::LeagueTeam => crate::chooseteam::LEAGUE_BACKDROP,
             Page::Story | Page::City(_) => crate::map_view::BACKDROP,
@@ -5684,6 +5773,7 @@ fn draw(
         | Page::City(_)
         | Page::Trax
         | Page::TraxAsk
+        | Page::LayoutsAsk
         | Page::Rewards
         | Page::RewardAsk
         | Page::DevelopmentRecipient(_)
@@ -5760,7 +5850,7 @@ fn draw(
         } else if page == Page::CreateTeam && menus.team_help_gone {
             // Nothing sets it again after the card's question closes.
             String::new()
-        } else if page == Page::Layouts {
+        } else if matches!(base, Page::Layouts) {
             options::layout_help(opts.0.layouts[menus.controller_player], menus.style)
         } else if matches!(base, Page::Trax) {
             crate::trax_view::rows(&opts.0)
@@ -5913,7 +6003,7 @@ fn draw(
             Page::Inside => Style::Screen(102),
             Page::WhatsNew => Style::Screen(103),
             Page::Bobbito => Style::Screen(104),
-            Page::Layouts => Style::Screen(55),
+            Page::Layouts | Page::LayoutsAsk => Style::Screen(55),
             Page::Story | Page::City(_) => Style::Screen(56),
             Page::Careers | Page::Ballers => Style::Screen(crate::careers::CLASS),
             Page::EventIntro(ev) => Style::Screen(crate::event_intro::class(ev)),
@@ -5943,6 +6033,7 @@ fn draw(
                     | Page::League
                     | Page::LeagueRegion(_)
                     | Page::Layouts
+                    | Page::LayoutsAsk
                     | Page::Users
                     | Page::Sides
                     | Page::ChooseTeam(_)
@@ -6079,7 +6170,7 @@ fn draw(
                 &disc,
             ));
         }
-        if page == Page::Layouts {
+        if matches!(base, Page::Layouts) {
             let layout = opts.0.layouts[menus.controller_player].min(2);
             pieces.extend(crate::diagram::pieces(
                 look,
@@ -6088,9 +6179,35 @@ fn draw(
                 layout,
                 menus.controller_player,
                 menus.controller_view,
-                cursor,
+                base_cursor,
                 pads.vibration,
             ));
+            if let (Page::LayoutsAsk, Some(gm)) = (page, fe.gm.as_deref()) {
+                let words = look
+                    .text("controlconfig.txt", 2)
+                    .unwrap_or("Do you want to cancel\\nyour changes?")
+                    .to_owned();
+                let rows: Vec<String> = [(2, "Yes"), (3, "No")]
+                    .iter()
+                    .map(|&(k, or)| look.text("common.txt", k).unwrap_or(or).to_owned())
+                    .collect();
+                pieces.extend(crate::pause::dialog(
+                    look,
+                    gm,
+                    &mut fe.labels,
+                    &mut fe.images,
+                    &mut fe.panels,
+                    &crate::pause::Dialog {
+                        text: &words,
+                        rows: &rows,
+                        row_font: 2,
+                        lit: cursor,
+                        ticks,
+                        dim: crate::pause::FRONT_END_DIM,
+                        width: 0.0,
+                    },
+                ));
+            }
         }
         if matches!(page, Page::Sides | Page::Users) {
             let typed = menus
@@ -9046,6 +9163,18 @@ mod tests {
         let mut options_ask = on(Page::Options);
         options_ask.push((Page::OptionsAsk, 1));
         assert_eq!(asks(&options_ask, &[], kb), None);
+        let mut layouts_ask = on(Page::Layouts);
+        layouts_ask.push((Page::LayoutsAsk, 1));
+        assert_eq!(asks(&layouts_ask, &[], kb), None);
+        let m = Menus {
+            stack: layouts_ask,
+            ..Default::default()
+        };
+        assert_eq!(m.under_dialog(), Some((Page::Layouts, 0)));
+        assert_eq!(
+            screen_of(Page::LayoutsAsk, &m, &street_sim::story::Story::default()),
+            Some(0x37)
+        );
         // User Setup takes Select from a seated controller only.
         assert_eq!(asks(&on(Page::Sides), &[(pad, 0)], pad), Some(0x55));
         assert_eq!(asks(&on(Page::Sides), &[(pad, 0)], kb), None);
