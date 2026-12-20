@@ -2400,7 +2400,13 @@ fn results(
         // and the mode's end board follows.
         if !legend_before && save.story.legend_complete() {
             menus.set_return(Some(menu::Page::Completed(1)));
-            let star = names.0.first().cloned().unwrap_or_default();
+            let star = save
+                .story
+                .crew
+                .first()
+                .and_then(|&r| disc.players.get(usize::from(r)))
+                .map(|p| p.name())
+                .unwrap_or_else(|| names.0.first().cloned().unwrap_or_default());
             let games = save.story.games;
             // `FUN_001d4438`'s mode-5 row: the star's names, the nickname
             // the career earned and its record.

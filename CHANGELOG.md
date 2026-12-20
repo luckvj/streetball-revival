@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Record the Be A Legend career star's name in Street Legends High Scores instead of opponent slot 0 (`game.rs`).**
+  Resolved the Be A Legend completion Hall of Fame entry from
+  `save.story.crew.first()` (`disc.players`) instead of `names.0.first()` (which
+  is opponent actor slot 0 on side `0`, since Be A Legend's career crew plays on
+  `story::CAREER_SIDE == 1`).
 - **Play `MENU_SELECT` for Circle action bindings and Street School tutorial page dismissals (`audio.rs`, `game.rs`).**
   Updated `menu_sounds` and `in_game_menu_sounds` so pressing Circle (`O` /
   `GamepadButton::East`) on screens where Circle is an action button (Options ->
