@@ -2245,6 +2245,22 @@ fn offscreen_indicators(
         let Some((at, dir)) = offscreen_placement(lx, ly, behind) else {
             continue;
         };
+        let arrow_piece = |atlas: &Handle<Image>, base: usize| {
+            let (kind, flip_x, flip_y) = offind::DIR[dir];
+            let arrow = match kind {
+                0 => offind::ARROW_VERT[base],
+                1 => offind::ARROW_DIAG[base],
+                _ => offind::ARROW_HORIZ[base],
+            };
+            let mut piece = Piece::part(
+                atlas.clone(),
+                arrow,
+                Rect::from_center_size(at + offind::OFFSET[dir], arrow.size()),
+            );
+            piece.flip = flip_x;
+            piece.flip_y = flip_y;
+            piece
+        };
         if pad < 4 {
             let Some((atlas, _)) = art.offind.as_ref() else {
                 continue;
@@ -2255,25 +2271,18 @@ fn offscreen_indicators(
                 badge,
                 Rect::from_center_size(at, badge.size()),
             ));
-            let (kind, flip_x, flip_y) = offind::DIR[dir];
-            let arrow = match kind {
-                0 => offind::ARROW_VERT[pad],
-                1 => offind::ARROW_DIAG[pad],
-                _ => offind::ARROW_HORIZ[pad],
-            };
-            let mut piece = Piece::part(
-                atlas.clone(),
-                arrow,
-                Rect::from_center_size(at + offind::OFFSET[dir], arrow.size()),
-            );
-            piece.flip = flip_x;
-            piece.flip_y = flip_y;
-            out.push(piece);
+            out.push(arrow_piece(atlas, pad));
         } else if let Some(badge) = art.badges.get(pad) {
             out.push(Piece::new(
                 badge.clone(),
                 Rect::from_center_size(at, Vec2::new(38.0, 40.0)),
             ));
+            let k = pad - 4;
+            if let (Some(atlas), Some(&(base, _))) =
+                (art.offind_people.get(k), crate::art::PEOPLE_SHIFTS.get(k))
+            {
+                out.push(arrow_piece(atlas, base));
+            }
         }
     }
 }

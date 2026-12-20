@@ -87,6 +87,9 @@ pub struct Art {
     /// The full off-screen indicator atlas (`/FE/OFFIND.SSH`, 256×128):
     /// 1P..4P badges and their directional arrows (`0x22eb40`).
     pub offind: Option<(Handle<Image>, Vec2)>,
+    /// The off-screen indicator atlas in 5P's and 6P's colours
+    /// ([`PEOPLE_SHIFTS`]), for their directional arrows online.
+    pub offind_people: Vec<Handle<Image>>,
     /// The match HUD's atlas (`/FE/HUD.SSH`): meters, turbo bars, frames.
     pub hud: Option<Handle<Image>>,
     /// The atlas again in 5P's and 6P's colours ([`PEOPLE_SHIFTS`]), for
@@ -270,37 +273,44 @@ pub fn start(
     let numerals = street_assets::font::fonts(&mut disc.iso)
         .ok()
         .and_then(|mut f| (f.len() > 5).then(|| f.swap_remove(5)));
-    let (badges, offind): (Vec<Handle<Image>>, Option<(Handle<Image>, Vec2)>) =
-        match fe::sheet(&mut disc.iso, "/FE/OFFIND.SSH") {
-            Ok(sheet) => match sheet.textures.first() {
-                Some(t) => {
-                    let four: Vec<ssh::Texture> =
-                        (0..4).map(|k| crop(t, 2 + 41 * k, 1, 38, 40)).collect();
-                    let more: Vec<ssh::Texture> = PEOPLE_SHIFTS
-                        .iter()
-                        .enumerate()
-                        .map(|(k, &(from, shift))| {
-                            people_badge(&four[from], shift, numerals.as_ref(), 5 + k as u32)
-                        })
-                        .collect();
-                    let badges = four
-                        .iter()
-                        .chain(&more)
-                        .map(|t| images.add(convert::image(t)))
-                        .collect();
-                    let atlas = (
-                        images.add(convert::image(t)),
-                        Vec2::new(t.width as f32, t.height as f32),
-                    );
-                    (badges, Some(atlas))
-                }
-                None => (Vec::new(), None),
-            },
-            Err(e) => {
-                warn!("player badges: {e}");
-                (Vec::new(), None)
+    let (badges, offind, offind_people): (
+        Vec<Handle<Image>>,
+        Option<(Handle<Image>, Vec2)>,
+        Vec<Handle<Image>>,
+    ) = match fe::sheet(&mut disc.iso, "/FE/OFFIND.SSH") {
+        Ok(sheet) => match sheet.textures.first() {
+            Some(t) => {
+                let four: Vec<ssh::Texture> =
+                    (0..4).map(|k| crop(t, 2 + 41 * k, 1, 38, 40)).collect();
+                let more: Vec<ssh::Texture> = PEOPLE_SHIFTS
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &(from, shift))| {
+                        people_badge(&four[from], shift, numerals.as_ref(), 5 + k as u32)
+                    })
+                    .collect();
+                let badges = four
+                    .iter()
+                    .chain(&more)
+                    .map(|t| images.add(convert::image(t)))
+                    .collect();
+                let atlas = (
+                    images.add(convert::image(t)),
+                    Vec2::new(t.width as f32, t.height as f32),
+                );
+                let offind_people = PEOPLE_SHIFTS
+                    .iter()
+                    .map(|&(_, shift)| images.add(convert::image(&hue_shift(t, shift))))
+                    .collect();
+                (badges, Some(atlas), offind_people)
             }
-        };
+            None => (Vec::new(), None, Vec::new()),
+        },
+        Err(e) => {
+            warn!("player badges: {e}");
+            (Vec::new(), None, Vec::new())
+        }
+    };
     let (hud, hud_people) = match fe::sheet(&mut disc.iso, "/FE/HUD.SSH") {
         Ok(sheet) => match sheet.textures.first() {
             Some(t) => (
@@ -565,6 +575,7 @@ pub fn start(
         logos_wide,
         badges,
         offind,
+        offind_people,
         hud,
         hud_people,
         cards,

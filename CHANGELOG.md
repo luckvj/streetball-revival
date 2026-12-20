@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Draw directional chevron arrows for 5P and 6P off-screen player indicators (`art.rs`, `hud.rs`).**
+  Hue-shifted `/FE/OFFIND.SSH` into `Art::offind_people` using `PEOPLE_SHIFTS`
+  (matching `Art::hud_people`) and drew the corresponding 8-direction chevron
+  arrow beside 5P and 6P badges in `offscreen_indicators` during online 3v3
+  matches.
 - **Preserve GameCube League progress flags, wardrobe, nickname-pending, and 6th-man joins on GCI import (`original_save.rs`).**
   Added the missing big-to-little-endian conversions in `gamecube_scalar_fields`
   for `Section::Unlocks` 6th-man league team joins (`0x24..0x5e`),
