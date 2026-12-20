@@ -5,6 +5,12 @@ its version's part.
 
 ## Unreleased
 
+- **Rumble on trick counters and suppress ball effects during match intros (`pads.rs`, `ballfx.rs`).**
+  Included `Event::Counter` alongside `Event::Steal` in `pads::shake` so both
+  the countering defender and countered ball-handler feel controller vibration,
+  and suppressed ball sparks/trails/streamers while the match opening intro is
+  running (matching `trails.rs`) so the Always-On GB2 Trails cheat does not
+  draw a streamer during the intro.
 - **Guard truncated SCHl headers, restore dunk-mix audio on Game Over, and trim single-part created team names (`street-audio/src/schl.rs`, `song.rs`, `teams.rs`).**
   Checked `data.get(start + 8..)` in `schl::Stream::at` so truncated `< 8`-byte
   `SCHl` blocks return `Error::Format` instead of panicking, cleared the

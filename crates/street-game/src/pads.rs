@@ -354,7 +354,9 @@ fn shake(event: &Event) -> Vec<(usize, f32, f32)> {
         Event::Block { player, shooter } | Event::Goaltend { player, shooter } => {
             vec![(player, 0.5, 0.2), (shooter, 0.6, 0.25)]
         }
-        Event::Steal { player, from, .. } => vec![(player, 0.3, 0.12), (from, 0.5, 0.2)],
+        Event::Steal { player, from, .. } | Event::Counter { player, from } => {
+            vec![(player, 0.3, 0.12), (from, 0.5, 0.2)]
+        }
         Event::Trick {
             fakeout: Some(victim),
             ..
@@ -422,6 +424,9 @@ mod tests {
         };
         let who: Vec<usize> = shake(&block).iter().map(|s| s.0).collect();
         assert_eq!(who, vec![1, 4]);
+        let counter = Event::Counter { player: 2, from: 0 };
+        let who: Vec<usize> = shake(&counter).iter().map(|s| s.0).collect();
+        assert_eq!(who, vec![2, 0]);
         assert!(shake(&Event::RimOut).is_empty());
     }
 

@@ -350,12 +350,14 @@ fn spawn(
     ));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn step(
     time: Res<Time>,
     mut fx: ResMut<BallFx>,
     pool: Res<Sparks>,
     sim: Res<Sim>,
     replay: Res<Replay>,
+    intro: Option<Res<crate::intro::MatchIntro>>,
     cheats: Res<crate::setup::MatchCheats>,
     options: Option<Res<crate::options::Options>>,
     ball: Query<&Transform, (With<BallView>, Without<SparkSprite>)>,
@@ -392,7 +394,7 @@ fn step(
     let at = ball.translation;
     let w = &sim.world;
     let effects_on = crate::options::effects_on(options);
-    let replaying = replay.playing.is_some();
+    let replaying = replay.playing.is_some() || !crate::intro::finished(intro);
     let glow = if replaying || !effects_on {
         Glow::None
     } else {
