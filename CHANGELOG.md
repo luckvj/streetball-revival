@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Step `Display` backward when pressing Left in Options -> PC Settings (`options.rs`, `menu.rs`).**
+  Added `options::pc_step_dir` so pressing Left on three-choice PC Settings rows
+  (`Display` and `Button Prompts`) cycles backward (`Window -> Full Screen ->
+  Borderless`) instead of stepping forward.
 - **Keep explicit Options -> Trax and Pause -> Trax song previews playing when all catalog songs are disabled (`audio.rs`).**
   Marked previewed menu and match songs with `PreviewSong` so `rotate_menu_music`
   and `playlist_music` do not immediately cut off an explicit preview when every

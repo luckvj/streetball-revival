@@ -463,6 +463,15 @@ pub fn pc_step(at: usize, o: &mut Settings, pads: &mut PadSettings) {
     }
 }
 
+/// Directional step on the rewrite's settings page so Left goes backward
+/// through three-choice rows (`Display`, `Button Prompts`).
+pub fn pc_step_dir(at: usize, step: i32, o: &mut Settings, pads: &mut PadSettings) {
+    pc_step(at, o, pads);
+    if step < 0 && matches!(at, pc::DISPLAY | pc::PROMPTS) {
+        pc_step(at, o, pads);
+    }
+}
+
 // ---------- controller layouts ----------// ---------- controller layouts ----------
 
 /// The layouts' names (`contconfig.txt` 9..11).
@@ -867,6 +876,12 @@ mod tests {
             WindowMode::BorderlessFullscreen(MonitorSelection::Current)
         );
         pc_step(pc::DISPLAY, &mut d, &mut pads);
+        assert_eq!(d.display_mode(), DISPLAY_FULLSCREEN);
+        pc_step_dir(pc::DISPLAY, -1, &mut d, &mut pads);
+        assert_eq!(d.display_mode(), DISPLAY_BORDERLESS);
+        pc_step_dir(pc::DISPLAY, -1, &mut d, &mut pads);
+        assert_eq!(d.display_mode(), DISPLAY_WINDOW);
+        pc_step_dir(pc::DISPLAY, -1, &mut d, &mut pads);
         assert_eq!(d.display_mode(), DISPLAY_FULLSCREEN);
         assert_eq!(
             pc_items(&d, &pads, UnlockRow::Offer)[pc::DISPLAY],

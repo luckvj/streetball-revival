@@ -2351,11 +2351,7 @@ fn navigate(
             menus.online.step(cursor, step);
         }
         if page == Page::PcSettings {
-            options::pc_step(cursor, &mut opts.0, &mut pads);
-            // Left goes back round Button Prompts' three choices.
-            if cursor == options::pc::PROMPTS && step < 0 {
-                options::pc_step(cursor, &mut opts.0, &mut pads);
-            }
+            options::pc_step_dir(cursor, step, &mut opts.0, &mut pads);
         }
     }
     // The title takes Start alone (`FUN_002d3cf0`: 0x3d goes on to Main,
