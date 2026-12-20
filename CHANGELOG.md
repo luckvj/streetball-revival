@@ -5,6 +5,12 @@ its version's part.
 
 ## Unreleased
 
+- **Validate seat/team bounds in network messages and SHPS block offsets (`street-net/src/protocol.rs`, `street-assets/src/ssh.rs`).**
+  Rejected out-of-range seat indices (`>= MAX_SEATS`) in `Message::Welcome`,
+  `Message::Inputs`, and `Message::Lobby` (and `team >= 2` in `Message::Lobby`)
+  during decode so malformed packets cannot panic indexing `seat_teams` or lobby
+  arrays, and rejected SHPS blocks with a non-zero `next` offset smaller than
+  the 16-byte header instead of panicking on an inverted slice range.
 - **Play menu navigation SFX in the online lobby (`sfx.rs`).**
   Spawned the front-end `MenuSfxBus` on `OnEnter(Screen::Lobby)` and included
   `Screen::Lobby` in `run_menu_sfx` so navigation cues triggered by

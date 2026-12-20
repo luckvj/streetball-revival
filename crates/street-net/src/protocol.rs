@@ -724,6 +724,9 @@ impl Message {
                 let need = r.uv()?;
                 let start = r.uv()?;
                 let seats = r.bytes(MAX_SEATS)?.to_vec();
+                if seats.iter().any(|&s| usize::from(s) >= MAX_SEATS) {
+                    return Err(DecodeError::Bad("input seat"));
+                }
                 let n = r.len(MAX_RUN)?;
                 let mut prev = vec![Input::default(); seats.len()];
                 let mut ticks = Vec::with_capacity(n);
@@ -754,6 +757,9 @@ impl Message {
             kind::LEAVE => Message::Leave,
             kind::WELCOME => {
                 let seats = r.bytes(MAX_SEATS)?.to_vec();
+                if seats.iter().any(|&s| usize::from(s) >= MAX_SEATS) {
+                    return Err(DecodeError::Bad("welcome seat"));
+                }
                 let setup = setup_in(&mut r)?;
                 Message::Welcome {
                     seats,
@@ -778,9 +784,14 @@ impl Message {
                 let n = r.len(MAX_SEATS)?;
                 let seats = (0..n)
                     .map(|_| {
+                        let seat = r.u8()?;
+                        let team = r.u8()?;
+                        if usize::from(seat) >= MAX_SEATS || team >= 2 {
+                            return Err(DecodeError::Bad("lobby seat/team"));
+                        }
                         Ok(SeatEntry {
-                            seat: r.u8()?,
-                            team: r.u8()?,
+                            seat,
+                            team,
                             name: r.str(MAX_NAME)?,
                             ready: r.bool()?,
                             pick: r.bytes(MAX_PICK)?.to_vec(),
@@ -1354,5 +1365,60 @@ mod tests {
                 .is_none()
         );
         assert!(reassembly.pending.is_empty());
+    }
+
+    #[test]
+    fn out_of_range_seats_and_teams_are_rejected_on_decode() {
+        let setup = MatchSetup::standard(Rules::default(), 1);
+        let bad_welcome = Message::Welcome {
+            seats: vec![MAX_SEATS as u8],
+            setup,
+            setup_version: 0,
+        };
+        assert_eq!(
+            Message::decode(&bad_welcome.encode()),
+            Err(DecodeError::Bad("welcome seat"))
+        );
+
+        let bad_inputs = Message::Inputs {
+            need: 0,
+            start: 0,
+            seats: vec![MAX_SEATS as u8],
+            ticks: vec![],
+        };
+        assert_eq!(
+            Message::decode(&bad_inputs.encode()),
+            Err(DecodeError::Bad("input seat"))
+        );
+
+        let bad_lobby_seat = Message::Lobby {
+            seats: vec![SeatEntry {
+                seat: MAX_SEATS as u8,
+                team: 0,
+                name: "Bad".into(),
+                ready: false,
+                pick: vec![],
+            }],
+            setup_version: 0,
+        };
+        assert_eq!(
+            Message::decode(&bad_lobby_seat.encode()),
+            Err(DecodeError::Bad("lobby seat/team"))
+        );
+
+        let bad_lobby_team = Message::Lobby {
+            seats: vec![SeatEntry {
+                seat: 0,
+                team: 2,
+                name: "Bad".into(),
+                ready: false,
+                pick: vec![],
+            }],
+            setup_version: 0,
+        };
+        assert_eq!(
+            Message::decode(&bad_lobby_team.encode()),
+            Err(DecodeError::Bad("lobby seat/team"))
+        );
     }
 }

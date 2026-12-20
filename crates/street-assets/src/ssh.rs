@@ -175,6 +175,11 @@ fn blocks(buf: &[u8], start: usize, end: usize) -> Result<Vec<Block>> {
     while pos + 16 <= end {
         let head = bytes::u32_le(buf, pos)?;
         let (kind, next) = ((head & 0xff) as u8, (head >> 8) as usize);
+        if next > 0 && next < 16 {
+            return Err(Error::format(format!(
+                "SHPS block next offset {next} is smaller than its 16-byte header"
+            )));
+        }
         let width = bytes::u16_le(buf, pos + 4)?;
         let height = bytes::u16_le(buf, pos + 6)?;
         let block_end = if next == 0 {
@@ -459,5 +464,13 @@ mod tests {
             )
         );
         assert_eq!(p[40], [255, 0, 255, 255]);
+    }
+
+    #[test]
+    fn rejects_block_next_offset_smaller_than_header() {
+        let mut b = sheet();
+        // Corrupt the pixel block's `next` offset to 8 (< 16-byte header).
+        b[24..28].copy_from_slice(&(PIXELS_8BIT as u32 | (8 << 8)).to_le_bytes());
+        assert!(parse(&b).is_err());
     }
 }
