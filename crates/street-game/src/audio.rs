@@ -445,6 +445,18 @@ impl Sounds {
             .unwrap_or(-1)
     }
 
+    /// Whether at least one song in the active Music Experience (Interactive
+    /// or Playlist) is enabled.
+    fn has_enabled_song(&self) -> bool {
+        if self.interactive {
+            (1..=self.path_songs()).any(|k| self.path_song_on(k))
+        } else {
+            (0..music::FRONT_END_SONGS.len()).any(|k| {
+                self.songs_off & (1 << (street_sim::records::FRONT_END_BIT as usize + k)) == 0
+            })
+        }
+    }
+
     /// `DAT_003eb340`: how many songs `pathsong.cfg` registers.
     fn path_songs(&self) -> i32 {
         self.songs.len() as i32
@@ -1133,9 +1145,11 @@ fn start_song(
     if !sounds.interactive {
         commands.remove_resource::<crate::song::MusicLink>();
         let Some(path) = sounds.next_menu_song() else {
+            sounds.current = None;
             return;
         };
         let Some(main) = whole_song(disc, path) else {
+            sounds.current = None;
             return;
         };
         sounds.current = Some(playlist_song_meta(path, &disc.radio));
@@ -1154,6 +1168,7 @@ fn start_song(
         return;
     }
     let Some((song, seed)) = sounds.match_song(court, rucker_owned) else {
+        sounds.current = None;
         return;
     };
     if let Some((path_song, link)) = crate::song::load(&mut disc.iso, &song, seed) {
@@ -1288,6 +1303,16 @@ fn playlist_music(
     save: Option<Res<crate::story::Save>>,
     playing: Query<(Entity, Option<&AudioSink>, Has<PlaylistSong>), With<MatchSong>>,
 ) {
+    if !sounds.has_enabled_song() {
+        for (entity, _, _) in &playing {
+            commands.entity(entity).despawn();
+        }
+        if !playing.is_empty() || sounds.current.is_some() {
+            commands.remove_resource::<crate::song::MusicLink>();
+            sounds.current = None;
+        }
+        return;
+    }
     let swap = playing.is_empty()
         || playing.iter().any(|(_, sink, playlist)| {
             playlist == sounds.interactive || (playlist && sink.is_some_and(|s| s.empty()))

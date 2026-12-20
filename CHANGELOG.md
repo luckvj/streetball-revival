@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Stop match music cleanly and avoid per-frame restart loops when all Trax songs are disabled (`audio.rs`).**
+  Added `Sounds::has_enabled_song`, cleared `Sounds::current` when `start_song`
+  has no enabled track, and updated `playlist_music` to stop the active match
+  song and skip restarting when every song in the active Music Experience is
+  switched off.
 - **Reset transient menu state (`layouts_before`, `rules_before`, user-setup mode flags, dialogs, help) on `exit_to_main` (`menu.rs`).**
   Cleared `layouts_before`, `rules_before`, `league_user_setup`,
   `school_user_setup`, `naming`, `data_ask`, `reward_ask`, and `help` in
