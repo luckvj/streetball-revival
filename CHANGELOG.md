@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Count remote online players when deciding whether to show The Opposition HUD panel (`hud.rs`).**
+  Checked `Control::people()` (both local and remote seats) instead of only
+  local `control.seats` in `opposition` so head-to-head online matches do not
+  label the remote human opponent as CPU opposition.
 - **Validate seat/team bounds in network messages and SHPS block offsets (`street-net/src/protocol.rs`, `street-assets/src/ssh.rs`).**
   Rejected out-of-range seat indices (`>= MAX_SEATS`) in `Message::Welcome`,
   `Message::Inputs`, and `Message::Lobby` (and `team >= 2` in `Message::Lobby`)

@@ -1521,6 +1521,16 @@ fn track_lines(
     lines
 }
 
+/// Which side (0 or 1) has no human player when the other side does, so
+/// "The Opposition:" shows for the CPU side (checking both local and remote
+/// online seats via [`Control::people`]).
+fn opposition_side(control: &Control) -> Option<usize> {
+    let people = control.people();
+    let human = |side: usize| people.iter().any(|&(_, team, _)| team == side);
+    let side = (0..2).find(|&s| !human(s))?;
+    human(1 - side).then_some(side)
+}
+
 /// The Opposition panel (`FUN_002b2a98`): when exactly one side has no
 /// person, "The Opposition:" and that side's three players ("%1S %2S" of
 /// fields 2 and 1, `0x48c170`), on the right for side 1. The team's name
@@ -1532,11 +1542,7 @@ fn opposition(
     disc: &Disc,
     word: &impl Fn(u16) -> String,
 ) -> Option<Panel> {
-    let human = |side: usize| control.seats.iter().any(|s| s.team == side);
-    let side = (0..2).find(|&s| !human(s))?;
-    if !human(1 - side) {
-        return None;
-    }
+    let side = opposition_side(control)?;
     let mut lines = vec![(word(data::words::OPPOSITION), data::colour::PANEL_LABEL)];
     for &record in &lineups[side] {
         if let Some(p) = disc.players.get(record) {
@@ -3541,5 +3547,34 @@ mod tests {
         assert!(!show_track_info(false, false, false));
         assert!(!show_track_info(true, true, false));
         assert!(!show_track_info(true, false, true));
+    }
+
+    #[test]
+    fn opposition_side_counts_remote_online_players() {
+        let world = street_sim::World::new(
+            street_sim::Hoop::native(),
+            vec![
+                street_sim::Player::new(0, [-10.0, 0.0], 0.0),
+                street_sim::Player::new(1, [10.0, 0.0], 0.0),
+            ],
+            street_sim::Rules::default(),
+            1,
+        );
+        // Local 1P on Home vs CPU Away -> Away is the opposition.
+        let mut control = Control::new(&[(crate::controls::Device::Keyboard, 0)], false, &world);
+        assert_eq!(opposition_side(&control), Some(1));
+        // Online 1v1: Remote 2P on Away -> both sides are human, no Opposition panel.
+        control.remote.push(crate::controls::Remote {
+            number: 1,
+            team: 1,
+            player: 1,
+        });
+        assert_eq!(opposition_side(&control), None);
+        // Online co-op: Remote 2P on Home vs CPU Away -> Away is still the opposition.
+        control.remote[0].team = 0;
+        assert_eq!(opposition_side(&control), Some(1));
+        // Demo mode: no humans -> no Opposition panel.
+        control.demo = true;
+        assert_eq!(opposition_side(&control), None);
     }
 }
