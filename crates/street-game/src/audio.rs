@@ -988,6 +988,25 @@ fn rotate_menu_music(
     menu_music(commands, disc, sounds, streams, settings);
 }
 
+/// Front-end pages where Circle (`O` / `GamepadButton::East`) is an action
+/// button (toggle vibration, open Credits/Edit Baller/Edit Moves, preview
+/// move, turn card) rather than Back.
+fn circle_is_action(page: crate::menu::Page) -> bool {
+    use crate::menu::Page;
+    matches!(
+        page,
+        Page::Layouts
+            | Page::Options
+            | Page::Credits
+            | Page::Story
+            | Page::City(_)
+            | Page::EditBaller(_)
+            | Page::MoveSlots(_)
+            | Page::MovePick(..)
+            | Page::Rewards
+    )
+}
+
 fn menu_sounds(
     input: MenuInput,
     mut commands: Commands,
@@ -995,12 +1014,15 @@ fn menu_sounds(
     mut pcm: ResMut<Assets<Pcm>>,
     settings: Res<AudioSettings>,
     scripted: Option<ResMut<crate::sfx::MenuSfx>>,
-    menus: Option<ResMut<crate::menu::Menus>>,
+    mut menus: Option<ResMut<crate::menu::Menus>>,
 ) {
+    let page = menus.as_deref().map(|m| m.top().0);
     // A sound the screen plays itself (Select's question as it opens).
-    let cue = menus.and_then(|mut m| m.cue.take());
+    let cue = menus.as_deref_mut().and_then(|m| m.cue.take());
     let index = if let Some(cue) = cue {
         cue
+    } else if page.is_some_and(circle_is_action) && (input.circle_key() || input.pad_circle()) {
+        cue::MENU_SELECT
     } else if input.back() {
         cue::MENU_BACK
     } else if input.confirm() || input.start() {
@@ -1033,7 +1055,7 @@ fn menu_sounds(
 }
 
 /// Menu navigation SFX while an in-match overlay is open: Pause, Rematch Rules,
-/// Street School lesson menu, or Post-Game boards (`FUN_002bd038`, `0x1a1c40`).
+/// Street School lesson menu/tutorial pages, or Post-Game boards (`FUN_002bd038`, `0x1a1c40`).
 #[allow(clippy::too_many_arguments)]
 fn in_game_menu_sounds(
     input: MenuInput,
@@ -1042,23 +1064,28 @@ fn in_game_menu_sounds(
     mut pcm: ResMut<Assets<Pcm>>,
     settings: Res<AudioSettings>,
     scripted: Option<ResMut<crate::sfx::MenuSfx>>,
-    (paused, rules, lessons, post_game): (
+    (paused, rules, lessons, school_page, post_game): (
         Option<Res<Paused>>,
         Option<Res<crate::rematch_rules::RematchRules>>,
         Option<Res<crate::school_menu::LessonMenu>>,
+        Option<Res<crate::school_prompt::Page>>,
         Option<Res<crate::boards::PostGame>>,
     ),
 ) {
-    let overlay_open = paused.is_some_and(|p| p.open())
+    let overlay_open = paused.as_deref().is_some_and(Paused::open)
         || rules.is_some_and(|r| r.0.is_some())
         || lessons.is_some_and(|l| l.open)
+        || school_page.is_some_and(|p| p.open.is_some())
         || post_game.is_some_and(|g| g.active());
     if !overlay_open {
         return;
     }
-    let index = if input.back() {
+    let on_layout = paused.as_deref().is_some_and(Paused::on_layout);
+    let index = if on_layout && (input.circle_key() || input.pad_circle()) {
+        cue::MENU_SELECT
+    } else if input.back() {
         cue::MENU_BACK
-    } else if input.confirm() || input.circle_key() || input.pad_circle() {
+    } else if input.confirm() {
         cue::MENU_SELECT
     } else if input.up() || input.down() {
         cue::MENU_MOVE

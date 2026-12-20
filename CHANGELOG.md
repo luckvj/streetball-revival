@@ -5,6 +5,14 @@ its version's part.
 
 ## Unreleased
 
+- **Play `MENU_SELECT` for Circle action bindings and Street School tutorial page dismissals (`audio.rs`, `game.rs`).**
+  Updated `menu_sounds` and `in_game_menu_sounds` so pressing Circle (`O` /
+  `GamepadButton::East`) on screens where Circle is an action button (Options ->
+  Credits, Controller Layout vibration toggle, Be A Legend map/city Edit Baller,
+  Edit Baller -> Edit Moves, Edit Moves preview, Rewards card flip, and in-match
+  Pause -> Controller Layout) plays `MENU_SELECT` instead of `MENU_BACK` or
+  silence, and included Street School tutorial pages (`school_prompt::Page`) in
+  `in_game_menu_sounds`.
 - **Keep Layout B / Layout C Shoot binding active during opening tip-off and own-team passes in flight (`controls.rs`).**
   Updated `controls::read` (`layout_offence`) so dual-purpose Shoot/Block
   buttons on Controller Layout B and Layout C map to `button::SHOOT` during

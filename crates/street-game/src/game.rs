@@ -133,6 +133,16 @@ impl Paused {
         self.open
     }
 
+    /// Whether the pause screen is currently on its Controller Layout panel
+    /// (where Circle toggles vibration rather than backing out).
+    pub fn on_layout(&self) -> bool {
+        self.open
+            && !self.asking
+            && !self.challenge
+            && self.notice.is_none()
+            && self.page == crate::pause::Page::Layout
+    }
+
     /// Holds the match paused with `why` on the pause screen.
     pub fn hold(&mut self, why: &'static str) {
         if self.notice != Some(why) {
