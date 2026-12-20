@@ -28,6 +28,9 @@ use crate::{
 #[derive(Resource, Default)]
 pub struct Message(pub String);
 
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct MenuNavigate;
+
 #[derive(Resource, Default)]
 struct CheatEntries(std::collections::HashMap<Device, crate::cheats::EntryState>);
 
@@ -972,6 +975,7 @@ impl Plugin for MenuPlugin {
                     card_menu,
                     crate::attract::idle,
                     navigate
+                        .in_set(MenuNavigate)
                         .run_if(crate::transition::idle)
                         .run_if(crate::attract::takes_presses),
                     card_hold,
@@ -2833,6 +2837,8 @@ fn navigate(
             let city = crate::map_view::ROW_CITY[cursor.min(5)];
             if crate::map_view::row_available(&save.story, cursor) {
                 menus.stack.push((Page::City(city), 0));
+            } else {
+                menus.cue = Some(crate::audio::cue::MENU_REFUSE);
             }
             return;
         }
@@ -2844,6 +2850,7 @@ fn navigate(
             // A locked event says what unlocks it.
             if !save.story.open(rows[cursor]) {
                 message.0 = story::event_help(&save.story, &disc, rows[cursor], &|_| None);
+                menus.cue = Some(crate::audio::cue::MENU_REFUSE);
                 return;
             }
             // The event's intro first.
@@ -2917,6 +2924,7 @@ fn navigate(
                 UpdateStage::Pick => match u.beaten.get(cursor) {
                     Some(&p) if crew.contains(&p) => {
                         message.0 = "Already on your team.".into();
+                        menus.cue = Some(crate::audio::cue::MENU_REFUSE);
                     }
                     Some(&p) => {
                         // The career's list takes the focus on its first
@@ -2934,6 +2942,8 @@ fn navigate(
                     if cursor != 0 {
                         u.slot = cursor.min(crew.len());
                         menus.update_step(UpdateStage::Accept, 1);
+                    } else {
+                        menus.cue = Some(crate::audio::cue::MENU_REFUSE);
                     }
                 }
                 UpdateStage::Accept => {
@@ -3194,6 +3204,7 @@ fn navigate(
                 return;
             };
             if !crate::choosecourt::open(&save.story, &disc, court) {
+                menus.cue = Some(crate::audio::cue::MENU_REFUSE);
                 return;
             }
             if let Some(c) = disc.courts.get(court) {
@@ -8288,7 +8299,7 @@ fn players_navigate(
     use crate::choose::Press;
     let mode = menus.players.mode;
     let anyone = setup.seats.is_empty();
-    let (mut go_on, mut leave) = (false, false);
+    let (mut go_on, mut leave, mut refused) = (false, false, false);
     for &d in devices {
         let who = if anyone { Device::Keyboard } else { d };
         let (dx, dy) = (input.step_of(d), input.vertical_of(d));
@@ -8299,14 +8310,17 @@ fn players_navigate(
             } else if dy != 0 {
                 p.step(0, dy);
             }
-            if confirm {
-                p.pick(mode);
+            if confirm && p.pick(mode) == Press::Refused {
+                refused = true;
             }
             if back && p.undo(mode) == Press::Leave {
                 leave = true;
             }
         }
         go_on |= confirm;
+    }
+    if refused {
+        menus.cue = Some(crate::audio::cue::MENU_REFUSE);
     }
     if leave {
         return PlayersOutcome::Left;

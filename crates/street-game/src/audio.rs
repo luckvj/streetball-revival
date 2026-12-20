@@ -617,6 +617,8 @@ pub mod cue {
     pub const MENU_CHANGE: usize = 2;
     pub const MENU_SELECT: usize = 9;
     pub const MENU_BACK: usize = 4;
+    /// Locked city/event/court or refused tile confirm (`FUN_001a1908(.., 6, 1)`).
+    pub const MENU_REFUSE: usize = 6;
 }
 
 pub struct AudioPlugin;
@@ -635,7 +637,12 @@ impl Plugin for AudioPlugin {
             .add_systems(Startup, load_front_end)
             .add_systems(FixedUpdate, speech_clock.before(crate::game::SimStep))
             .add_systems(OnEnter(Screen::Menu), first_menu_song)
-            .add_systems(Update, menu_sounds.run_if(in_state(Screen::Menu)))
+            .add_systems(
+                Update,
+                menu_sounds
+                    .after(crate::menu::MenuNavigate)
+                    .run_if(in_state(Screen::Menu)),
+            )
             .add_systems(
                 Update,
                 in_game_menu_sounds.run_if(in_state(Screen::Playing)),

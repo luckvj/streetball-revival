@@ -5,6 +5,13 @@ its version's part.
 
 ## Unreleased
 
+- **Play front-end refused sound (`cue::MENU_REFUSE = 6`) on locked/refused confirmations and order `menu_sounds` after `menu::navigate` (`audio.rs`, `menu.rs`).**
+  Added `audio::cue::MENU_REFUSE` (`6`, matching `FUN_001a1908(.., 6, 1)`),
+  wired it on locked city (`Page::Story`), locked event (`Page::City`), locked
+  court (`Page::ChooseCourt`), refused `ChoosePlayers` tiles
+  (`Press::Refused`), and refused `UpdateTeam` baller/duplicate picks, and
+  ordered `menu_sounds.after(crate::menu::navigate)` so per-action sound cues
+  consume on the same frame instead of racing with `MENU_SELECT`.
 - **Skip sneaker squeak / court-step detection while a player is airborne (`squeak.rs`).**
   Added `detect_grounded_cut` so airborne players (`height > 0.0`) do not fire
   mid-air sneaker squeaks or carry pre-takeoff velocity samples across landings.
