@@ -724,6 +724,7 @@ impl Server {
             self.refuse(from, Refusal::Disc);
             return;
         }
+        let per_side = self.cfg.seats_per_side.clamp(1, 3);
         if !self.matches.contains_key(&join.match_name) {
             // A creator with nobody to seat is a host that only watches.
             let Some(setup) = join.create.clone() else {
@@ -749,7 +750,7 @@ impl Server {
                 return;
             }
             let name = join.match_name.clone();
-            let host = match Host::new(name.clone(), setup, &self.disc) {
+            let mut host = match Host::new(name.clone(), setup, &self.disc) {
                 Ok(host) => host,
                 Err(why) => {
                     self.events.push(ServerEvent::Refused {
@@ -761,7 +762,10 @@ impl Server {
                     return;
                 }
             };
-            let mut host = host;
+            if host.assign(&join, per_side).is_none() {
+                self.refuse(from, Refusal::Full);
+                return;
+            }
             host.creator = Some(from);
             self.matches.insert(name.clone(), host);
             self.events.push(ServerEvent::Created { name });
@@ -771,7 +775,7 @@ impl Server {
             self.refuse(from, Refusal::Full);
             return;
         }
-        let Some(seats) = host.assign(&join, self.cfg.seats_per_side.clamp(1, 3)) else {
+        let Some(seats) = host.assign(&join, per_side) else {
             self.refuse(from, Refusal::Full);
             return;
         };
@@ -1324,6 +1328,43 @@ mod validation_tests {
         let valid = MatchSetup::standard(Default::default(), 1);
         server.join(addr(5200), join("healthy", Some(valid)));
         assert!(server.host("healthy").is_some());
+    }
+
+    #[test]
+    fn unassignable_creator_join_does_not_leave_an_orphaned_match() {
+        let network = MemoryNetwork::new(Conditions::default(), 1);
+        let mut server = Server::new(
+            Box::new(network.endpoint(addr(7375))),
+            ServerConfig {
+                seats_per_side: 1,
+                ..ServerConfig::default()
+            },
+            stand_ins(),
+        );
+        let overcrowded = Join {
+            match_name: "orphan".into(),
+            players: vec![
+                Joiner {
+                    name: "P1".into(),
+                    team: Some(0),
+                },
+                Joiner {
+                    name: "P2".into(),
+                    team: Some(0),
+                },
+            ],
+            create: Some(MatchSetup::standard(Default::default(), 1)),
+            disc: Disc::stand_ins().digest(),
+        };
+        server.join(addr(5300), overcrowded);
+        assert!(server.host("orphan").is_none());
+        assert!(server.owners.is_empty());
+        assert!(
+            !server
+                .events
+                .iter()
+                .any(|e| matches!(e, ServerEvent::Created { name } if name == "orphan"))
+        );
     }
 
     #[test]

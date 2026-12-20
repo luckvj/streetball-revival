@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Avoid creating orphaned matches when a creator's requested seats cannot fit (`street-net/src/server.rs`).**
+  Checked `host.assign(&join, per_side)` before inserting a newly created match
+  into `Server::matches` and emitting `ServerEvent::Created`, preventing empty
+  orphaned matches when a creator requests more seats on a side than
+  `seats_per_side` allows.
 - **Clamp User Setup name picker when another seat claims a saved name (`menu.rs`).**
   Clamped `UserStage::Pick`'s cursor and scroll window in both `users_navigate`
   and `user_columns` via `clamp_pick` so another seat claiming a saved profile
