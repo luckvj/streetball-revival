@@ -7968,11 +7968,14 @@ fn crew_navigate(
                 let at = menus.crew_pick.at();
                 if let Some(&record) = menus.locals.get(at)
                     && menus.crew_pick.pick(record, Mode::Crew)
-                    && menus.crew_pick.picks.len() == Mode::Crew.picks()
                 {
-                    menus.crew_stage = Stage::City;
-                    menus.crew_city = text(19, "NEW YORK");
-                    type_into(typing, Field::CrewCity);
+                    if menus.crew_pick.picks.len() == Mode::Crew.picks() {
+                        menus.crew_stage = Stage::City;
+                        menus.crew_city = text(19, "NEW YORK");
+                        type_into(typing, Field::CrewCity);
+                    }
+                } else {
+                    menus.cue = Some(crate::audio::cue::MENU_REFUSE);
                 }
             } else if input.back() && !menus.crew_pick.undo() {
                 // Nothing to take back: "Cancel and Return to Choose
@@ -8256,11 +8259,14 @@ fn team_navigate(
     if input.confirm() {
         if let Some(&record) = list.get(menus.team_pick.at())
             && menus.team_pick.pick(record, Mode::MyTeam)
-            && menus.team_pick.picks.len() == Mode::MyTeam.picks()
         {
-            menus.crew_stage = Stage::City;
-            menus.crew_city = text(20, "NEW YORK");
-            type_into(typing, Field::CrewCity);
+            if menus.team_pick.picks.len() == Mode::MyTeam.picks() {
+                menus.crew_stage = Stage::City;
+                menus.crew_city = text(20, "NEW YORK");
+                type_into(typing, Field::CrewCity);
+            }
+        } else {
+            menus.cue = Some(crate::audio::cue::MENU_REFUSE);
         }
     } else if input.back() && !menus.team_pick.undo() {
         menus.crew_stage = Stage::Cancel;

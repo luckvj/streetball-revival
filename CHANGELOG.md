@@ -5,6 +5,9 @@ its version's part.
 
 ## Unreleased
 
+- **Play refused sound when picking an already-selected or empty player in Create Team and Story Crew (`menu.rs`).**
+  Wired `audio::cue::MENU_REFUSE` (`6`) when `Picker::pick` refuses a confirm
+  in `Page::StoryCrew` and `Page::CreateTeam`.
 - **Query `SidelineCamera` specifically in `head_turn::turn_heads` (`head_turn.rs`).**
   Restricted `turn_heads`'s camera query from `With<Camera3d>` to
   `With<SidelineCamera>` so `Aim::Camera` head-tracking cannot pick the
