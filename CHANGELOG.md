@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Reset transient menu state (`layouts_before`, `rules_before`, user-setup mode flags, dialogs, help) on `exit_to_main` (`menu.rs`).**
+  Cleared `layouts_before`, `rules_before`, `league_user_setup`,
+  `school_user_setup`, `naming`, `data_ask`, `reward_ask`, and `help` in
+  `exit_to_main` so exiting via Select ("Exit to Main Menu?") never leaks stale
+  mode or dialog state into subsequent menu navigation.
 - **Keep physical Square / Cross bindings for Instant Replay trigger and skip on Controller Layout B (`controls.rs`, `tape.rs`).**
   Stored unremapped physical button bits (`Seat::physical_buttons`) in
   `controls::read` and read them in `tape::step` so pressing Square (matching

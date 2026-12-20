@@ -3461,8 +3461,16 @@ fn exit_to_main(
     menus.moves.preview = None;
     menus.options_before = None;
     menus.options_top = 0;
+    menus.layouts_before = None;
     menus.trax_before = None;
     menus.trax_top = 0;
+    menus.rules_before = None;
+    menus.league_user_setup = false;
+    menus.school_user_setup = false;
+    menus.naming = None;
+    menus.data_ask = None;
+    menus.reward_ask = None;
+    menus.help = false;
     menus.data_deleted = false;
     menus.rewards_bought = false;
     menus.hold_ms = crate::exit_ask::hold_ms(asked.class);
@@ -9259,6 +9267,10 @@ mod tests {
             data_deleted: true,
             rewards_bought: true,
             options_before: Some(before),
+            layouts_before: Some((before.layouts, before.vibration)),
+            league_user_setup: true,
+            school_user_setup: true,
+            help: true,
             ..Default::default()
         };
         let mut save = story::Save {
@@ -9293,6 +9305,8 @@ mod tests {
             street_sim::Difficulty::from_level(before.difficulty)
         );
         assert!(menus.options_before.is_none());
+        assert!(menus.layouts_before.is_none());
+        assert!(!menus.league_user_setup && !menus.school_user_setup && !menus.help);
     }
 
     /// The rewrite's own Select uses moved to PC Settings: Online, Watch A
