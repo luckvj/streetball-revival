@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Remove deleted Created Ballers from league team 6th-man rosters immediately (`teams.rs`, `menu.rs`).**
+  Stripped all created-baller records (`>= BALLER_RECORDS`) before re-attaching
+  active sixth men in `teams::apply_all` and marked `team_editing.dirty = true`
+  when deleting a baller in Options -> Game Data so a deleted baller who had
+  joined a league team no longer lingers on that team's roster.
 - **Avoid redundant autosave prompt on leaving Options -> Game Data after a manual Save (`menu.rs`).**
   Cleared `menus.data_deleted` when a memory card save succeeds in `card_menu`
   so manually saving after deleting data in Options -> Game Data does not

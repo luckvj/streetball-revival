@@ -28,21 +28,17 @@ pub const SAVE_ROW: usize = PLAYER_ROW + TEAM_PLAYERS;
 /// The Delete Team row (only for a saved team).
 pub const DELETE_ROW: usize = SAVE_ROW + 1;
 
-/// Puts every saved team after the database's teams (replacing any put
-/// there before), and each league team's sixth man, a created baller who
-/// joined it (`FUN_001ebf80(team, 5)`: the database's field 9, else the
-/// game data's +0x3c), after its five.
-pub fn apply_all(disc: &mut Disc, story: &Story) {
-    let base = disc.base_teams;
-    disc.teams.truncate(base);
+fn sync_league_sixth_men(teams: &mut [db::Team], story: &Story) {
     let created: Vec<usize> = story.ballers.iter().map(|b| b.record()).collect();
-    for (k, t) in disc
-        .teams
+    let baller_base = usize::from(street_sim::story::BALLER_RECORDS);
+    for (k, t) in teams
         .iter_mut()
         .take(street_sim::story::LEAGUE_TEAMS)
         .enumerate()
     {
-        t.roster.retain(|r| !created.contains(r));
+        // Strip any previously-joined created baller (even one just deleted
+        // from `story.ballers`) before re-attaching the current sixth man.
+        t.roster.retain(|&r| r < baller_base);
         if t.roster.len() < 6
             && let Some(record) = story.sixth_man(k as u16)
             && created.contains(&usize::from(record))
@@ -50,6 +46,16 @@ pub fn apply_all(disc: &mut Disc, story: &Story) {
             t.roster.push(usize::from(record));
         }
     }
+}
+
+/// Puts every saved team after the database's teams (replacing any put
+/// there before), and each league team's sixth man, a created baller who
+/// joined it (`FUN_001ebf80(team, 5)`: the database's field 9, else the
+/// game data's +0x3c), after its five.
+pub fn apply_all(disc: &mut Disc, story: &Story) {
+    let base = disc.base_teams;
+    disc.teams.truncate(base);
+    sync_league_sixth_men(&mut disc.teams, story);
     for (k, t) in story.teams.iter().enumerate() {
         disc.teams.push(db::Team {
             index: base + k,
@@ -324,5 +330,33 @@ mod tests {
         assert_eq!(cycle(&list, "A", -1).as_deref(), Some("B"));
         assert_eq!(cycle(&list, "typed", 1).as_deref(), Some("A"));
         assert_eq!(cycle(&[], "x", 1), None);
+    }
+
+    #[test]
+    fn deleting_a_joined_baller_strips_them_from_the_league_roster() {
+        let record = street_sim::story::BALLER_RECORDS;
+        let mut teams = vec![db::Team {
+            index: 0,
+            name: "City Squad".into(),
+            city: "City".into(),
+            nickname: "Squad".into(),
+            roster: vec![0, 1, 2, 3, 4],
+            logo: 0,
+        }];
+        let mut story = Story::default();
+        story.ballers.push(street_sim::story::CreatedBaller {
+            slot: 0,
+            ..Default::default()
+        });
+        story.join_team(0, record);
+        sync_league_sixth_men(&mut teams, &story);
+        assert_eq!(teams[0].roster, vec![0, 1, 2, 3, 4, usize::from(record)]);
+
+        // Deleting the baller removes them from `story.ballers` before
+        // `sync_league_sixth_men` runs; the 6th-man slot must still clear.
+        story.ballers.clear();
+        story.leave_team(record);
+        sync_league_sixth_men(&mut teams, &story);
+        assert_eq!(teams[0].roster, vec![0, 1, 2, 3, 4]);
     }
 }

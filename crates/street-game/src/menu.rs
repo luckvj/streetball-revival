@@ -3599,6 +3599,7 @@ fn delete_entry(
             save.story.ballers.remove(row);
             // Its place on a league team goes with it.
             save.story.leave_team(record);
+            team_editing.dirty = true;
             (done(), Some(b.record()))
         }
     }
