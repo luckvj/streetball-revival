@@ -183,7 +183,7 @@ pub fn import(bytes: &[u8], disc: &Disc) -> Result<Import, String> {
         });
     }
     notes.push("League Challenge progress imported separately for each user name; guest progress is not stored in original user records. Original team IDs and packed region flags are retained with each profile.".into());
-    notes.push("Street School's33 result nibbles,26 signed launch counters and completion payout flag imported separately for each user. Shared lifetime School trophy follows the original game record.".into());
+    notes.push("Street School's 33 result nibbles, 26 signed launch counters and completion payout flag imported separately for each user. Shared lifetime School trophy follows the original game record.".into());
     import_scores(original.section(Section::HighScores), &mut story);
     let mut mapped_stars = Vec::new();
     for career_index in 0..10 {
@@ -352,6 +352,9 @@ fn gamecube_scalar_fields(gci: &GciSave) -> Result<Ps2Save, String> {
     for at in [0, 4, 8, 12, 16, 20, 0x18, 0x1c] {
         swap32(target, unlocks, at);
     }
+    for team in 0..street_sim::story::LEAGUE_TEAMS {
+        swap16(target, unlocks, 0x24 + team * 2);
+    }
     let options = source(Section::Options)?;
     let target = result.section_mut(Section::Options);
     swap16(target, options, 0);
@@ -378,13 +381,15 @@ fn gamecube_scalar_fields(gci: &GciSave) -> Result<Ps2Save, String> {
         {
             swap32(target, users, at + field);
         }
+        swap16(target, users, at + 0x30);
         swap16(target, users, at + 0x32);
     }
     let careers = source(Section::Careers)?;
     let target = result.section_mut(Section::Careers);
     for row in 0..10 {
         let at = row * 0xc88;
-        for field in (0xc..0x1c).step_by(4).chain((0x64c..0x658).step_by(4)) {
+        target[at + 1] = careers[at + 1];
+        for field in (0xc..0x1c).step_by(4).chain((0x64c..0x664).step_by(4)) {
             swap32(target, careers, at + field);
         }
         target[at + 0x1c..at + 0x2d].copy_from_slice(&careers[at + 0x1c..at + 0x2d]);
@@ -1548,5 +1553,59 @@ mod tests {
         let back = Story::read(&imported.story.write()).unwrap();
         assert!(back.careers[0].as_ref().unwrap().nickname_pending);
         assert_eq!(back.ballers[0].moves, baller.moves);
+    }
+
+    #[test]
+    fn gamecube_scalar_fields_preserves_progress_flags_wardrobe_pending_and_sixth_men() {
+        let mut bytes = vec![0u8; 64 + 7 * 8192];
+        bytes[..4].copy_from_slice(b"GNZE");
+        bytes[4..6].copy_from_slice(b"69");
+        let name = &street_assets::save::GCI_FILENAME;
+        bytes[8..8 + name.len()].copy_from_slice(name);
+        bytes[0x38..0x3a].copy_from_slice(&7u16.to_be_bytes());
+
+        const OFFSETS: [usize; 6] = [0x3200, 0x3600, 0x3800, 0x4400, 0x5c00, 0xda00];
+        for (i, (&offset, &len)) in OFFSETS
+            .iter()
+            .zip(street_assets::save::SECTION_LENGTHS.iter())
+            .enumerate()
+        {
+            let payload_at = 64 + offset;
+            let footer = 0xdeadfadeu32 + len as u32;
+            bytes[payload_at + len..payload_at + len + 4].copy_from_slice(&footer.to_be_bytes());
+            match i {
+                0 => {
+                    // League team 3 sixth-man joined baller (career 0 = 245).
+                    bytes[payload_at + 0x24 + 3 * 2..payload_at + 0x24 + 3 * 2 + 2]
+                        .copy_from_slice(&245i16.to_be_bytes());
+                }
+                3 => {
+                    // User 0 progress_flags at +0x30 (region 1, unbeaten bit clear).
+                    bytes[payload_at + 0x30..payload_at + 0x32]
+                        .copy_from_slice(&0x0081u16.to_be_bytes());
+                }
+                4 => {
+                    // Career 0 nickname_pending at +1 and wardrobe words at +0x658..+0x664.
+                    bytes[payload_at + 1] = 1;
+                    bytes[payload_at + 0x658..payload_at + 0x65c]
+                        .copy_from_slice(&0b1000_0001u32.to_be_bytes());
+                    bytes[payload_at + 0x65c..payload_at + 0x660]
+                        .copy_from_slice(&(1u32 | (1 << (7 * 3 + 2))).to_be_bytes());
+                    bytes[payload_at + 0x660..payload_at + 0x664]
+                        .copy_from_slice(&(1u32 | (1 << 10)).to_be_bytes());
+                }
+                _ => {}
+            }
+        }
+
+        let gci = GciSave::parse(&bytes).unwrap();
+        let ps2 = gamecube_scalar_fields(&gci).unwrap();
+        assert_eq!(half(ps2.section(Section::Unlocks), 0x24 + 3 * 2), 245);
+        assert_eq!(ps2.user_info(0).unwrap().progress_flags(), 0x0081);
+        let career = ps2.career(0).unwrap();
+        assert_eq!(career[1] & 1, 1);
+        assert_eq!(word(career, 0x658), 0b1000_0001);
+        assert_eq!(word(career, 0x65c), 1 | (1 << (7 * 3 + 2)));
+        assert_eq!(word(career, 0x660), 1 | (1 << 10));
     }
 }

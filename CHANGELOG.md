@@ -5,6 +5,12 @@ its version's part.
 
 ## Unreleased
 
+- **Preserve GameCube League progress flags, wardrobe, nickname-pending, and 6th-man joins on GCI import (`original_save.rs`).**
+  Added the missing big-to-little-endian conversions in `gamecube_scalar_fields`
+  for `Section::Unlocks` 6th-man league team joins (`0x24..0x5e`),
+  `Section::Users` `progress_flags` (`+0x30`), and `Section::Careers`
+  `nickname_pending` (`+0x01`) plus wardrobe bitsets (`0x658..0x664`), and fixed
+  spacing in the Street School import note.
 - **Avoid creating orphaned matches when a creator's requested seats cannot fit (`street-net/src/server.rs`).**
   Checked `host.assign(&join, per_side)` before inserting a newly created match
   into `Server::matches` and emitting `ServerEvent::Created`, preventing empty
