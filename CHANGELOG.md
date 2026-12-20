@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Stop front-end menu music cleanly when all Playlist Trax songs are disabled (`audio.rs`).**
+  Updated `rotate_menu_music` to stop active non-preview `MenuSong` playback and
+  skip per-frame restart attempts when every Playlist song is switched off in
+  Options -> Trax.
 - **Stop match music cleanly and avoid per-frame restart loops when all Trax songs are disabled (`audio.rs`).**
   Added `Sounds::has_enabled_song`, cleared `Sounds::current` when `start_song`
   has no enabled track, and updated `playlist_music` to stop the active match

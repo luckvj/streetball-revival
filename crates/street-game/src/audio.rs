@@ -445,15 +445,19 @@ impl Sounds {
             .unwrap_or(-1)
     }
 
+    /// Whether at least one front-end / Playlist song is enabled.
+    fn has_enabled_front_end_song(&self) -> bool {
+        (0..music::FRONT_END_SONGS.len())
+            .any(|k| self.songs_off & (1 << (street_sim::records::FRONT_END_BIT as usize + k)) == 0)
+    }
+
     /// Whether at least one song in the active Music Experience (Interactive
     /// or Playlist) is enabled.
     fn has_enabled_song(&self) -> bool {
         if self.interactive {
             (1..=self.path_songs()).any(|k| self.path_song_on(k))
         } else {
-            (0..music::FRONT_END_SONGS.len()).any(|k| {
-                self.songs_off & (1 << (street_sim::records::FRONT_END_BIT as usize + k)) == 0
-            })
+            self.has_enabled_front_end_song()
         }
     }
 
@@ -974,7 +978,7 @@ fn rotate_menu_music(
     sounds: ResMut<Sounds>,
     streams: ResMut<Assets<Streamed>>,
     settings: Res<AudioSettings>,
-    playing: Query<(Entity, Option<&AudioSink>), With<MenuSong>>,
+    playing: Query<(Entity, Option<&AudioSink>, Has<InteractivePreview>), With<MenuSong>>,
     held: Res<MenuSongCue>,
     transition: Option<Res<crate::transition::Transition>>,
 ) {
@@ -982,19 +986,27 @@ fn rotate_menu_music(
     // it (the title's until the zoom, a DVD page's to their end): stopped,
     // and the next song starts as the hold ends.
     if held.0 || transition.is_some_and(|t| t.holds_song()) {
-        for (entity, _) in &playing {
+        for (entity, _, _) in &playing {
             commands.entity(entity).despawn();
+        }
+        return;
+    }
+    if !sounds.has_enabled_front_end_song() {
+        for (entity, _, interactive_preview) in &playing {
+            if !interactive_preview {
+                commands.entity(entity).despawn();
+            }
         }
         return;
     }
     if !playing.is_empty()
         && !playing
             .iter()
-            .any(|(_, sink)| sink.is_some_and(|s| s.empty()))
+            .any(|(_, sink, _)| sink.is_some_and(|s| s.empty()))
     {
         return;
     }
-    for (entity, _) in &playing {
+    for (entity, _, _) in &playing {
         commands.entity(entity).despawn();
     }
     menu_music(commands, disc, sounds, streams, settings);
