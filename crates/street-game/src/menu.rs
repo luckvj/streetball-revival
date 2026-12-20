@@ -1845,15 +1845,17 @@ fn navigate(
                 }
                 let result = entry.handle_action(mode, button.action());
                 consumed |= result.consumed;
-                match result.feedback {
-                    Some(crate::cheats::Feedback::Accepted(cheat)) => {
-                        cheats.apply(cheat);
-                        crate::rewards::grant_cheat(&mut save.story, &disc, cheat);
-                        save.store();
-                        message.0 = format!("{} activated", cheat.name());
+                if let Some(feedback) = result.feedback {
+                    menus.cue = Some(usize::from(feedback.sound_event()));
+                    match feedback {
+                        crate::cheats::Feedback::Accepted(cheat) => {
+                            cheats.apply(cheat);
+                            crate::rewards::grant_cheat(&mut save.story, &disc, cheat);
+                            save.store();
+                            message.0 = format!("{} activated", cheat.name());
+                        }
+                        crate::cheats::Feedback::Rejected => message.0 = "Invalid code".into(),
                     }
-                    Some(crate::cheats::Feedback::Rejected) => message.0 = "Invalid code".into(),
-                    None => {}
                 }
             }
             consumed |= held && mode != 1;

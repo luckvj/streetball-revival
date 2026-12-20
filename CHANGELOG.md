@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Play traced cheat-entry feedback sounds (`9` accepted / `6` rejected) in User Setup (`menu.rs`).**
+  Wired `cheats::Feedback::sound_event()` into `menus.cue` when entering cheat
+  codes in User Setup (`FUN_002453e8`), playing `9` on accepted codes and `6`
+  on rejected sequences instead of falling through to raw face-button menu SFX.
 - **Play refused sound on empty/locked team and League Challenge confirmations (`menu.rs`).**
   Wired `audio::cue::MENU_REFUSE` (`6`) on empty/locked tiles in `ChooseTeam`
   and `LeagueTeam`, and on already-beaten or locked-boss confirmations in
