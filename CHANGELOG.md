@@ -5,6 +5,9 @@ its version's part.
 
 ## Unreleased
 
+- **Skip sneaker squeak / court-step detection while a player is airborne (`squeak.rs`).**
+  Added `detect_grounded_cut` so airborne players (`height > 0.0`) do not fire
+  mid-air sneaker squeaks or carry pre-takeoff velocity samples across landings.
 - **Cancel remaining hoop-fire burn ticks and pending ignition on reset or replay start (`fire.rs`).**
   Cleared `Fire::burn` and `Fire::lit` inside `Fire::out` so extinguishing rim
   fireworks on game reset or Instant Replay start does not resume spawning

@@ -75,6 +75,18 @@ fn detect_cut(state: &mut CutState, heading: f32, speed: f32) -> bool {
     cut
 }
 
+/// Grounded wrapper around [`detect_cut`]: an airborne player cannot plant
+/// or cut on the court, and clearing the sample window in mid-air prevents a
+/// landing from triggering a spurious squeak against pre-takeoff velocity.
+fn detect_grounded_cut(state: &mut CutState, heading: f32, speed: f32, height: f32) -> bool {
+    if height > 0.0 {
+        state.past.clear();
+        state.cooldown = state.cooldown.saturating_sub(1);
+        return false;
+    }
+    detect_cut(state, heading, speed)
+}
+
 /// `0x1a51e0..0x1a5214`: every second fired squeak (`DAT_004bb2c8 & 1 == 0`)
 /// increments `DAT_004bb2cc` and fires `COURT_STEP` (`0x46`) when that
 /// second counter is odd — i.e., on squeaks 2, 6, 10, 14, ...
@@ -116,7 +128,7 @@ fn squeak_system(
         states.resize_with(sim.world.players.len(), CutState::default);
     }
     for (i, player) in sim.world.players.iter().enumerate() {
-        if !detect_cut(&mut states[i], player.heading, player.speed) {
+        if !detect_grounded_cut(&mut states[i], player.heading, player.speed, player.height) {
             continue;
         }
         *cuts += 1;
@@ -183,5 +195,17 @@ mod tests {
         let mut squeaks = 0;
         let fired: Vec<usize> = (1..=12).filter(|_| court_step_due(&mut squeaks)).collect();
         assert_eq!(fired, vec![2, 6, 10]);
+    }
+
+    #[test]
+    fn airborne_players_do_not_squeak_or_leak_pre_jump_velocity() {
+        let mut state = CutState::default();
+        for _ in 0..10 {
+            assert!(!detect_grounded_cut(&mut state, 0.0, 9.0, 0.0));
+        }
+        // Jumping and slowing down or turning in mid-air must not squeak.
+        assert!(!detect_grounded_cut(&mut state, 1.5, 1.0, 2.0));
+        // Landing immediately after does not compare against pre-jump samples.
+        assert!(!detect_grounded_cut(&mut state, 1.5, 1.0, 0.0));
     }
 }
