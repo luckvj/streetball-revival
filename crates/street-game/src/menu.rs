@@ -3793,6 +3793,9 @@ fn card_menu(
     }
     if flow.done {
         let saved = flow.saved;
+        if saved {
+            menus.data_deleted = false;
+        }
         card.flow = None;
         card.closed = true;
         if let Some(stack) = menus.after_card.take() {

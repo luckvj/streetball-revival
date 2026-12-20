@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Avoid redundant autosave prompt on leaving Options -> Game Data after a manual Save (`menu.rs`).**
+  Cleared `menus.data_deleted` when a memory card save succeeds in `card_menu`
+  so manually saving after deleting data in Options -> Game Data does not
+  trigger a second save prompt upon exiting Game Data.
 - **Preserve premade baller outfit and variant when choosing Edit in Be A Legend (`menu.rs`).**
   Copied `clothing` and `clothing_variant` from the premade player record before
   computing `worn_wardrobe()` on `Page::PremadeAsk` Edit, matching My Team's
