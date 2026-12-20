@@ -2117,6 +2117,12 @@ pub(crate) fn fire_events(
                 fx.fire(&[ev::CROWD_BIG, 1]);
                 fx.stop_loop(ev::READY_LOOP);
                 fx.stop_loop(ev::GAMEBREAKER_LOOP);
+                // If a team won while a Gamebreaker meter was full, READY_LOOP
+                // held speech paused; resume without clearing the queue so the
+                // closing commentary line (`word_less(6)`) still plays.
+                if let Some(speech) = speech.as_deref_mut() {
+                    speech.resume(false);
+                }
             }
             _ => {}
         }

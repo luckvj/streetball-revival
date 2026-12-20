@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Resume commentary on game over when a Gamebreaker meter was full (`sfx.rs`).**
+  Called `SpeechManager::resume(false)` on `Event::GameOver` in `sfx::fire_events`
+  when stopping `READY_LOOP`, so a match ending while either team's Gamebreaker
+  meter is full still plays the queued closing commentary line.
 - **Keep commentary paused when an Instant Replay ends while a Gamebreaker meter is full (`sfx.rs`).**
   Guarded `SpeechManager::resume(false)` on replay end in `sfx::fire_events`
   with `!w.teams.iter().any(|t| t.meter_full())` (matching `audio::pause_audio`
