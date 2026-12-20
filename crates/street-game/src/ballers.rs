@@ -115,14 +115,20 @@ pub const TEAM_OUTFIT: u8 = 80;
 /// The fourth trophy's Jordan's code, listed while record 167 is unlocked.
 pub const JORDAN_OUTFIT: u8 = 71;
 
+/// Whether any Be A Legend career headed by `record` has cleared Rucker Park
+/// '78 (court 10), unlocking the Street Champ jersey (code 81).
+fn street_champ_unlocked(story: &Story, record: u16) -> bool {
+    let Some(ev) = street_sim::story::EVENTS.iter().position(|e| e.court == 10) else {
+        return false;
+    };
+    (0..street_sim::story::CAREER_SLOTS)
+        .filter_map(|slot| story.career_at(slot))
+        .any(|c| c.crew.first() == Some(&record) && c.cleared(ev))
+}
+
 /// What the outfit list adds for the baller of `record` from the save.
 pub fn outfit_extras(story: &Story, disc: &crate::setup::Disc, record: u16) -> OutfitExtras {
-    let champ_event = street_sim::story::EVENTS.iter().position(|e| e.court == 10);
-    let champ = (0..street_sim::story::CAREER_SLOTS)
-        .filter_map(|slot| story.career_at(slot))
-        .find(|c| c.crew.first() == Some(&record))
-        .zip(champ_event)
-        .is_some_and(|(c, ev)| c.cleared(ev));
+    let champ = street_champ_unlocked(story, record);
     let mut tail: Vec<u8> = (0..JERSEY_CODES.len())
         .filter(|&k| {
             disc.cards.iter().any(|c| {
@@ -935,6 +941,27 @@ pub fn slot_items(disc: &Disc, story: &Story) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn street_champ_checks_all_careers_for_the_baller() {
+        let mut story = Story::default();
+        let record = BALLER_RECORDS;
+        let ev = street_sim::story::EVENTS
+            .iter()
+            .position(|e| e.court == 10)
+            .unwrap();
+        let mut fresh_career = street_sim::story::Career::default();
+        fresh_career.crew.push(record);
+        story.careers[0] = Some(fresh_career);
+        assert!(!street_champ_unlocked(&story, record));
+
+        let mut champ_career = street_sim::story::Career::default();
+        champ_career.crew.push(record);
+        champ_career.street_cleared |= 1 << street_sim::story::street_ordinal(ev);
+        story.careers[3] = Some(champ_career);
+        assert!(street_champ_unlocked(&story, record));
+        assert!(!street_champ_unlocked(&story, record + 1));
+    }
 
     /// `FUN_001e4720`'s codes and tables, read from the disc's executable:
     /// 81 (0x1e4774), 80 (0x1e47ac), record 167 and Jordan's 71 (0x1e4944,

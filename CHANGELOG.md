@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Check all Be A Legend careers for Street Champ jersey unlock (`ballers.rs`).**
+  Updated `ballers::outfit_extras` to check every career slot headed by the
+  created baller (instead of stopping at the first matching career slot) when
+  determining whether the Rucker Park '78 Street Champ jersey is unlocked.
 - **Clear and hide limb glow ribbons immediately during replays, intros, or when Visual Effects are off (`trails.rs`).**
   Handled `suppressed` before the 60 Hz sample gate in `trails::sweep` and
   cleared `ribbon.past` immediately instead of decaying one sample per tick,
