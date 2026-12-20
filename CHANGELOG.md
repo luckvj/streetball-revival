@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Reset Create Team stage and logo state when starting a new team from Created Teams (`menu.rs`).**
+  Reset `crew_stage`, `crew_logo`, and `team_help_gone` when opening
+  `Page::CreateTeam` from `Page::Teams` (PC Settings -> Created Teams), matching
+  `Page::MyTeam -> Create Team` so prior crew/team-creation state never leaks
+  into a new team.
 - **Preserve `Smooth Motion` and `Button Prompts` when cancelling Options changes (`menu.rs`).**
   Kept `smooth` and `prompts` alongside the other PC Settings fields in
   `put_back_options` so cancelling Options or exiting via Select does not revert

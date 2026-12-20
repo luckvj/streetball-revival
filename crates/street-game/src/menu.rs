@@ -2447,6 +2447,9 @@ fn navigate(
                 if cursor == made {
                     // A new team: its five from the grid first (class 0x35).
                     menus.team_pick = Default::default();
+                    menus.crew_stage = crate::create_team::Stage::Pick;
+                    menus.crew_logo = 0;
+                    menus.team_help_gone = false;
                     menus.push(Page::CreateTeam, 0);
                 } else {
                     menus.push(Page::EditTeam(cursor), 0);
