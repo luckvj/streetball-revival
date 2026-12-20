@@ -565,7 +565,8 @@ fn dunk_mix(link: &mut MusicLink, e: &Event, interactive: bool, live: bool) {
         | Event::Score { .. }
         | Event::RimOut
         | Event::ShotClockViolation { .. }
-        | Event::GamebreakerReady { .. } => link.mix(false),
+        | Event::GamebreakerReady { .. }
+        | Event::GameOver { .. } => link.mix(false),
         Event::Deflection { .. } if live => link.mix(false),
         _ => {}
     }
@@ -722,6 +723,12 @@ mod tests {
         assert!(!dry_off(&link));
         link.groove = false;
         dunk_mix(&mut link, &take_off(3), true, true);
+        assert!(!dry_off(&link));
+        // GameOver always restores the stream so the outro is never muted.
+        link.groove = true;
+        dunk_mix(&mut link, &take_off(2), true, true);
+        assert!(dry_off(&link));
+        dunk_mix(&mut link, &Event::GameOver { winner: 0 }, true, true);
         assert!(!dry_off(&link));
     }
 

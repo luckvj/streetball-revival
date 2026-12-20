@@ -47,7 +47,10 @@ impl Stream {
             return Err(Error::Format(format!("no SCHl block at {start:#x}")));
         }
         let size = u32_at(data, start + 4).unwrap_or(0) as usize;
-        let (patch, _) = Patch::parse(&data[start + 8..])?;
+        let payload = data
+            .get(start + 8..)
+            .ok_or_else(|| Error::Format(format!("SCHl block at {start:#x} cut short")))?;
+        let (patch, _) = Patch::parse(payload)?;
         if patch.codec != Codec::EaXa {
             return Err(Error::Format("SCHl stream is not XA".into()));
         }
@@ -234,5 +237,16 @@ impl Iterator for Reader {
         let s = self.block[self.next];
         self.next += 1;
         Some(s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncated_schl_header_returns_format_error() {
+        assert!(Stream::at(b"SCHl", 0).is_err());
+        assert!(Stream::at(b"SCHl\x08\x00\x00", 0).is_err());
     }
 }

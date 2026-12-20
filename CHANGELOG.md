@@ -5,6 +5,12 @@ its version's part.
 
 ## Unreleased
 
+- **Guard truncated SCHl headers, restore dunk-mix audio on Game Over, and trim single-part created team names (`street-audio/src/schl.rs`, `song.rs`, `teams.rs`).**
+  Checked `data.get(start + 8..)` in `schl::Stream::at` so truncated `< 8`-byte
+  `SCHl` blocks return `Error::Format` instead of panicking, cleared the
+  dunk-mix mute on `Event::GameOver` so the outro always plays, and used
+  `boards::join_name` in `teams::apply_all` and `teams::slot_items` so teams
+  with an empty city or name do not get stray spaces.
 - **Draw directional chevron arrows for 5P and 6P off-screen player indicators (`art.rs`, `hud.rs`).**
   Hue-shifted `/FE/OFFIND.SSH` into `Art::offind_people` using `PEOPLE_SHIFTS`
   (matching `Art::hud_people`) and drew the corresponding 8-direction chevron

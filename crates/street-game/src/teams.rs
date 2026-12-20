@@ -59,7 +59,7 @@ pub fn apply_all(disc: &mut Disc, story: &Story) {
     for (k, t) in story.teams.iter().enumerate() {
         disc.teams.push(db::Team {
             index: base + k,
-            name: format!("{} {}", t.city, t.name),
+            name: crate::boards::join_name(&t.city, &t.name, " "),
             city: t.city.clone(),
             nickname: t.name.clone(),
             roster: t.roster.iter().map(|&r| usize::from(r)).collect(),
@@ -248,7 +248,13 @@ pub fn slot_items(story: &Story) -> Vec<String> {
         .teams
         .iter()
         .enumerate()
-        .map(|(k, t)| format!("{}. {} {}", k + 1, t.city, t.name))
+        .map(|(k, t)| {
+            format!(
+                "{}. {}",
+                k + 1,
+                crate::boards::join_name(&t.city, &t.name, " ")
+            )
+        })
         .collect();
     if story.teams.len() < TEAM_SLOTS {
         out.push("New Team".into());
