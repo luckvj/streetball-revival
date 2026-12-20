@@ -178,6 +178,12 @@ impl Typing {
     }
 }
 
+/// Truncates a string to at most `max` Unicode scalar values without splitting
+/// multi-byte UTF-8 characters.
+fn clamp_chars(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
 /// Adds one typed character: the database spells ballers' names in
 /// capitals.
 fn push_up_to(text: &mut String, c: char, capitals: bool, max: usize) {
@@ -287,8 +293,7 @@ pub fn type_text(
                             h.rotate_left(5) ^ u32::from(c)
                         });
                     if !list.is_empty() {
-                        *text = list[roll as usize % list.len()].to_uppercase();
-                        text.truncate(max);
+                        *text = clamp_chars(&list[roll as usize % list.len()].to_uppercase(), max);
                     }
                 }
             }
@@ -303,7 +308,7 @@ pub fn type_text(
     }
     let ctrl = held.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     for key in keys.read() {
-        if key.state != ButtonState::Pressed || done {
+        if key.state != ButtonState::Pressed || done || cancel {
             continue;
         }
         if ctrl {
@@ -478,5 +483,9 @@ mod tests {
         let mut t = String::new();
         push_up_to(&mut t, 'b', false, MAX_LEN);
         assert_eq!(t, "b");
+        assert_eq!(
+            clamp_chars("JOSÉ-ANDRÉS-GARCÍA", MAX_LEN),
+            "JOSÉ-ANDRÉS-GARC"
+        );
     }
 }

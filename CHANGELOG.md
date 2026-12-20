@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Avoid UTF-8 boundary panics on Create Baller `RANDOM` names and stop key processing on `cancel` (`typing.rs`).**
+  Replaced byte-based `String::truncate(max)` with char-based `clamp_chars`
+  when rolling a `RANDOM` name on the Create Baller keyboard, and stopped
+  consuming queued `KeyboardInput` events once `cancel` triggers.
 - **Play refused sound when picking an already-selected or empty player in Create Team and Story Crew (`menu.rs`).**
   Wired `audio::cue::MENU_REFUSE` (`6`) when `Picker::pick` refuses a confirm
   in `Page::StoryCrew` and `Page::CreateTeam`.
