@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Clamp post-game choice index when online rematch availability changes (`game.rs`).**
+  Clamped `choice` to `options.len().saturating_sub(1)` in `game::results` so
+  losing rematch eligibility (e.g. when an online opponent disconnects on the
+  post-game menu while `CONTINUE` is highlighted) cannot panic on confirm.
 - **Check all Be A Legend careers for Street Champ jersey unlock (`ballers.rs`).**
   Updated `ballers::outfit_extras` to check every career slot headed by the
   created baller (instead of stopping at the first matching career slot) when

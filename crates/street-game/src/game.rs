@@ -2519,6 +2519,7 @@ fn results(
     } else {
         vec!["CONTINUE"]
     };
+    *choice = (*choice).min(options.len().saturating_sub(1));
     let mut lines = if let Some(page) = pages.get(*screen) {
         page.clone()
     } else {
