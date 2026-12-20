@@ -325,10 +325,21 @@ impl Plugin for GamePlugin {
                     |mut hud: ResMut<crate::hud::HudState>| *hud = default(),
                     |mut fx: ResMut<crate::screen_fx::ScreenFx>| *fx = default(),
                     |mut tick: ResMut<TickEvents>| *tick = default(),
-                    // The game's start: not finished, its options copied.
-                    |mut after: ResMut<AfterGame>, opts: Res<crate::options::Options>| {
+                    // The game's start: not finished, all pause-editable options
+                    // gathered (including volumes, vibration, camera, layouts,
+                    // and Trax) so `spawn_return` saves any in-match change.
+                    |mut after: ResMut<AfterGame>,
+                     opts: Res<crate::options::Options>,
+                     sound: Res<crate::audio::AudioSettings>,
+                     pads: Res<crate::pads::PadSettings>,
+                     setup: Res<setup::MatchSetup>| {
                         *after = AfterGame {
-                            options: Some(opts.0),
+                            options: Some(crate::options::gather(
+                                &opts.0,
+                                &sound,
+                                &pads,
+                                setup.rules.difficulty,
+                            )),
                             ..default()
                         };
                     },
@@ -699,19 +710,22 @@ fn spawn_return(
         Option<Res<crate::art::Art>>,
         Option<ResMut<crate::session::Session>>,
     ),
-    (mut after, menus, opts, setup): (
+    (mut after, menus, opts, sound, pads, setup): (
         ResMut<AfterGame>,
         Res<menu::Menus>,
         Res<crate::options::Options>,
+        Res<crate::audio::AudioSettings>,
+        Res<crate::pads::PadSettings>,
         Res<setup::MatchSetup>,
     ),
 ) {
     commands.spawn((Camera2d, DespawnOnExit(Screen::Returning)));
     // The card's save after the load (`FUN_0029d5a8`); the rewrite's own
-    // games (online, a watched one) have none.
-    let changed = after
-        .options
-        .is_some_and(|o| crate::options::changed(&o, &opts.0));
+    // games (online, a watched one) have none. Compare full gathered settings
+    // so in-match Pause changes to volumes, vibration, camera, layouts, or
+    // Trax all trigger the post-match save.
+    let now = crate::options::gather(&opts.0, &sound, &pads, setup.rules.difficulty);
+    let changed = after.options.is_some_and(|o| o != now);
     after.saves = !setup.online
         && crate::card::saves_after_game(
             *mode,

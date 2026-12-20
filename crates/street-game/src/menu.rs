@@ -5075,6 +5075,8 @@ fn options_keys(
     if input.confirm() {
         match cursor {
             row::LAYOUT => {
+                keep(menus, save, opts, sound, setup);
+                menus.options_before = None;
                 menus.layouts_before = Some((opts.0.layouts, pads.vibration));
                 menus.push(Page::Layouts, 0);
             }
@@ -5139,15 +5141,18 @@ fn layouts_keys(
         pads.vibration = !pads.vibration;
         return;
     }
+    let dirty = opts.0.layouts != before.0 || pads.vibration != before.1;
     if input.any(&[], &[GamepadButton::Start]) {
-        keep_options(save, opts, sound, pads, setup);
+        if dirty {
+            keep_options(save, opts, sound, pads, setup);
+            menus.save_to_card();
+        }
         menus.layouts_before = None;
         menus.stack.pop();
-        menus.save_to_card();
         return;
     }
     if input.back() {
-        if opts.0.layouts != before.0 || pads.vibration != before.1 {
+        if dirty {
             menus.push(Page::LayoutsAsk, 1);
         } else {
             menus.layouts_before = None;
@@ -5198,10 +5203,12 @@ fn layouts_keys(
             2 => menus.controller_view = (menus.controller_view + 1) % 3,
             3 => pads.vibration = !pads.vibration,
             _ => {
-                keep_options(save, opts, sound, pads, setup);
+                if dirty {
+                    keep_options(save, opts, sound, pads, setup);
+                    menus.save_to_card();
+                }
                 menus.layouts_before = None;
                 menus.stack.pop();
-                menus.save_to_card();
             }
         }
     }

@@ -5,6 +5,13 @@ its version's part.
 
 ## Unreleased
 
+- **Detect all in-match Pause option changes for post-match save and skip spurious card saves on unchanged Controller Layout (`game.rs`, `menu.rs`).**
+  Gathered full `Settings` (including `AudioSettings` volumes, `PadSettings`
+  vibration, camera type, controller layouts, and Trax) in `AfterGame::options`
+  at match start and in `spawn_return` so any setting changed in Pause triggers
+  the post-match card save on return to the front end; gated front-end
+  `Page::Layouts` Start/Exit card saves on dirty layout/vibration changes and
+  synced `options_before` on entering Controller Layout.
 - **Persist Options -> Trax changes into `save.story.settings` before card save and align Opposition HUD panel with `ActorLineups` (`menu.rs`, `hud.rs`).**
   Called `keep_options` in `trax_keys` before `menus.save_to_card()` so Trax
   changes saved on Start or Exit are written to `street_save.dat` instead of
