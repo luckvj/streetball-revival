@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Query `SidelineCamera` specifically in `head_turn::turn_heads` (`head_turn.rs`).**
+  Restricted `turn_heads`'s camera query from `With<Camera3d>` to
+  `With<SidelineCamera>` so `Aim::Camera` head-tracking cannot pick the
+  post-game Baller Breakdown 3D preview camera when both exist during
+  `Screen::Playing`.
 - **Suppress special-pass ball motion trail immediately when a replay starts (`ballfx.rs`).**
   Added `&& !replaying` to the pass-trail visibility gate in `ballfx::step`
   (matching sparks and streamers) so high-refresh-rate frames with `frames == 0`

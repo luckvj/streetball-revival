@@ -48,7 +48,7 @@ pub fn turn_heads(
     intro: Option<Res<crate::intro::MatchIntro>>,
     players: Query<(&SimPlayer, &Rig)>,
     mut nodes: Query<(&mut Transform, Option<&ChildOf>)>,
-    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    cameras: Query<&GlobalTransform, With<crate::view::SidelineCamera>>,
     mut turns: Local<Vec<Turn>>,
 ) {
     if tape.as_deref().is_some_and(|t| t.replaying())
