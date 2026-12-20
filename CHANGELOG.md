@@ -5,7 +5,13 @@ its version's part.
 
 ## Unreleased
 
-- **Detect all in-match Pause option changes for post-match save and skip spurious card saves on unchanged Controller Layout (`game.rs`, `menu.rs`).**
+- **Keep Layout B / Layout C Shoot binding active during opening tip-off and own-team passes in flight (`controls.rs`).**
+  Updated `controls::read` (`layout_offence`) so dual-purpose Shoot/Block
+  buttons on Controller Layout B and Layout C map to `button::SHOOT` during
+  `OpeningToss::Flight` (fixing tip-off jumps on Layout B/C) and while an
+  own-team `BallState::Pass` is in flight (fixing alley-oop leaps on Layout
+  B/C), while keeping `button::JUMP` for shots, rebounds, and loose balls.
+- **Detect all in-match Pause option changes for post-match save and gate Layouts saves (`game.rs`, `menu.rs`).**
   Gathered full `Settings` (including `AudioSettings` volumes, `PadSettings`
   vibration, camera type, controller layouts, and Trax) in `AfterGame::options`
   at match start and in `spawn_return` so any setting changed in Pause triggers

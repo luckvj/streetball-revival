@@ -345,6 +345,24 @@ pub fn off_screen(world: &World, project: impl Fn(Vec3) -> Option<Vec2>, size: V
 /// Keyboard: WASD or arrows, J or Space shoot, K pass or switch, L trick or
 /// steal, I block or rebound, Shift Q E R the turbos, U kick pass, O
 /// strategy, P pocket or cancel.
+/// Whether a player on `team` uses the offensive binding of a dual-purpose
+/// Layout B / Layout C button (`options::remap`): while their team holds the
+/// ball, while their team's pass is in flight (so alley-oop leaps work), or
+/// during the opening tip-off (which reads `button::SHOOT`).
+fn layout_offence(world: &World, team: usize) -> bool {
+    if world.opening_toss == street_sim::OpeningToss::Flight {
+        return true;
+    }
+    match world.ball.state {
+        street_sim::BallState::Held(h) => world.team_of(h) == team,
+        street_sim::BallState::Pass => world
+            .ball
+            .pass
+            .is_some_and(|p| world.team_of(p.from) == team),
+        _ => false,
+    }
+}
+
 pub fn read(
     keys: Res<ButtonInput<KeyCode>>,
     gamepads: Query<(Entity, &Gamepad)>,
@@ -380,7 +398,6 @@ pub fn read(
         ),
         Err(_) => (0.0, 0),
     };
-    let holder_team = sim.world.handler().map(|h| sim.world.team_of(h));
     let devices: Vec<Option<Device>> = control.seats.iter().map(|s| s.device).collect();
     let pads: Vec<Entity> = gamepads.iter().map(|(e, _)| e).collect();
     for (k, seat) in control.seats.iter_mut().enumerate() {
@@ -388,7 +405,7 @@ pub fn read(
         let s = sample(&keys, &gamepads, device);
         // The player's controller layout (Options → Controller Layout).
         let layout = layouts[seat.number.min(MAX_SEATS - 1)];
-        let offence = holder_team == Some(seat.team);
+        let offence = layout_offence(&sim.world, seat.team);
         let held = crate::options::remap(layout, s.held, offence);
         let mut pad = Input::default().with(held);
         // The camera's yaw word, which the pad builder adds to the pad's
@@ -519,5 +536,36 @@ mod tests {
         assert!(c.several());
         assert_eq!(c.seat_of(4).map(|s| s.number), Some(2));
         assert!(Control::new(&chosen, true, &world()).seat_of(4).is_none());
+    }
+
+    #[test]
+    fn layout_offence_covers_tip_off_and_team_passes_in_flight() {
+        let mut w = world();
+        // Held by team 0: team 0 is on offence, team 1 is on defence.
+        w.ball.state = street_sim::BallState::Held(0);
+        assert!(layout_offence(&w, 0));
+        assert!(!layout_offence(&w, 1));
+        // Team 0 pass in flight (alley-oop leap): team 0 stays on offence.
+        w.ball.state = street_sim::BallState::Pass;
+        w.ball.pass = Some(street_sim::ball::Pass {
+            from: 0,
+            to: 1,
+            tried: 0,
+            via: street_sim::ball::Via::Direct,
+            catch: street_sim::ball::NO_CATCH,
+            since: 0,
+        });
+        assert!(layout_offence(&w, 0));
+        assert!(!layout_offence(&w, 1));
+        // Loose ball (non-tip-off): both teams use defensive/rebound binding.
+        w.ball.state = street_sim::BallState::Loose;
+        w.ball.pass = None;
+        w.opening_toss = street_sim::OpeningToss::None;
+        assert!(!layout_offence(&w, 0));
+        assert!(!layout_offence(&w, 1));
+        // Opening tip-off flight: both teams map Layout B/C shoot button to SHOOT.
+        w.opening_toss = street_sim::OpeningToss::Flight;
+        assert!(layout_offence(&w, 0));
+        assert!(layout_offence(&w, 1));
     }
 }
