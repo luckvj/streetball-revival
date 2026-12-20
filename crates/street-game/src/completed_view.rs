@@ -174,11 +174,11 @@ pub fn pieces(
     {
         let (first, last) = &board.baller;
         let own = e.props.get(&13).map_or(3, |&f| f as usize);
-        let (font, name) = if last.trim().is_empty() {
-            (own, first.clone())
-        } else {
-            (fonts::LIST_SMALL, format!("{first} {last}"))
-        };
+        let single = first.trim().is_empty() || last.trim().is_empty();
+        let (font, name) = (
+            if single { own } else { fonts::LIST_SMALL },
+            crate::boards::join_name(first, last, " "),
+        );
         let colour = e
             .props
             .get(&10)

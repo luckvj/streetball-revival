@@ -140,7 +140,7 @@ fn u32_at(d: &[u8], at: usize) -> Result<u32> {
 
 impl Map {
     pub fn parse(d: &[u8]) -> Result<Self> {
-        if d.get(..4) != Some(b"xDFP") || d.get(4..6) != Some(&[3, 4]) {
+        if d.len() < 0x24 || d.get(..4) != Some(b"xDFP") || d.get(4..6) != Some(&[3, 4]) {
             return Err(Error::Format("not a PathFinder 3.4 map (PFDx)".into()));
         }
         let (tracks, sections, events, routers) = (d[0x0d], d[0x0e], d[0x0f], d[0x10]);
@@ -589,5 +589,11 @@ mod tests {
                 Cue::Stop
             ]
         );
+    }
+
+    #[test]
+    fn truncated_header_returns_format_error_instead_of_panicking() {
+        assert!(Map::parse(b"xDFP\x03\x04").is_err());
+        assert!(Map::parse(b"xDFP\x03\x04\x00\x00\x00\x00\x00\x00\x00").is_err());
     }
 }

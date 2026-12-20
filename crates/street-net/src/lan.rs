@@ -41,7 +41,12 @@ impl Beacon {
         out.extend(self.port.to_le_bytes());
         out.extend([self.people, self.capacity, u8::from(self.started)]);
         for s in [&self.host, &self.match_name, &self.code] {
-            let bytes = &s.as_bytes()[..s.len().min(32)];
+            let end = s
+                .char_indices()
+                .take_while(|&(i, c)| i + c.len_utf8() <= 32)
+                .last()
+                .map_or(0, |(i, c)| i + c.len_utf8());
+            let bytes = &s.as_bytes()[..end];
             out.push(bytes.len() as u8);
             out.extend(bytes);
         }
@@ -172,11 +177,19 @@ mod tests {
         assert_eq!(Beacon::decode(b"hello"), None);
         let bytes = beacon.encode();
         assert_eq!(Beacon::decode(&bytes[..bytes.len() - 1]), None);
-        // Long names are cut, not refused.
+        // Long names are cut on UTF-8 char boundaries, not refused.
         let long = Beacon {
             host: "x".repeat(100),
-            ..beacon
+            ..beacon.clone()
         };
         assert_eq!(Beacon::decode(&long.encode()).unwrap().host.len(), 32);
+        let multibyte = Beacon {
+            host: format!("{}é", "a".repeat(31)),
+            ..beacon
+        };
+        assert_eq!(
+            Beacon::decode(&multibyte.encode()).unwrap().host,
+            "a".repeat(31)
+        );
     }
 }

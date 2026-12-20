@@ -5,6 +5,12 @@ its version's part.
 
 ## Unreleased
 
+- **Fix single-name baller completion board, PathFinder header bounds, and LAN beacon UTF-8 truncation (`completed_view.rs`, `street-audio/src/path.rs`, `street-net/src/lan.rs`).**
+  Used `boards::join_name` and single-name font sizing when either first or last
+  name is empty on the Be A Legend completion board, rejected truncated `< 0x24`
+  byte `PFDx` headers before indexing in `path::Map::parse`, and truncated LAN
+  beacon strings on UTF-8 character boundaries instead of splitting multi-byte
+  codepoints at byte 32.
 - **Stop lower-body animation channel when `Animator::hold` freezes playback (`street-render/src/animation.rs`).**
   Zeroed `lower.speed` alongside `current.speed` and `previous.speed` in
   `Animator::hold` so running-catch lower-body clips do not keep advancing
