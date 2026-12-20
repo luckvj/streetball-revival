@@ -2993,6 +2993,8 @@ fn navigate(
                 save.story.sync_league_user();
                 save.store();
                 *menus.stack.last_mut().unwrap() = (Page::League, 0);
+            } else {
+                menus.cue = Some(crate::audio::cue::MENU_REFUSE);
             }
             return;
         }
@@ -3007,6 +3009,7 @@ fn navigate(
             if cursor <= matches.len() {
                 if save.story.league_done(r, cursor) {
                     message.0 = "Won. On to the next".into();
+                    menus.cue = Some(crate::audio::cue::MENU_REFUSE);
                 } else {
                     start_league_match(
                         r,
@@ -3017,9 +3020,9 @@ fn navigate(
                         &mut running,
                         &mut message,
                     );
-                    team_set(session.as_deref_mut(), &setup, 1);
                     // Choose Players (class 0x1d in mode 4), then the game.
                     if running.0.is_some() {
+                        team_set(session.as_deref_mut(), &setup, 1);
                         begin_story_players(
                             &mut menus,
                             &disc,
@@ -3028,6 +3031,8 @@ fn navigate(
                             crate::choose::Mode::League,
                         );
                         menus.push(Page::ChoosePlayers, 0);
+                    } else {
+                        menus.cue = Some(crate::audio::cue::MENU_REFUSE);
                     }
                 }
             }
@@ -3155,6 +3160,7 @@ fn navigate(
             let Some(team) =
                 crate::chooseteam::pick(&crate::chooseteam::grid(&disc, &save.story), i, roll)
             else {
+                menus.cue = Some(crate::audio::cue::MENU_REFUSE);
                 return;
             };
             setup.teams[side] = team;

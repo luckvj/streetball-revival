@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Play refused sound on empty/locked team and League Challenge confirmations (`menu.rs`).**
+  Wired `audio::cue::MENU_REFUSE` (`6`) on empty/locked tiles in `ChooseTeam`
+  and `LeagueTeam`, and on already-beaten or locked-boss confirmations in
+  `LeagueRegion` (also skipping `team_set` when `start_league_match` refuses).
 - **Report front-end mode 3 for Pick Up matches with two or more players on the same side (`game.rs`, `view.rs`).**
   Updated `game::front_end_mode` to check per-side seat counts (matching
   `FUN_00297c40`) so 2-player co-op and 3–4 player Pick Up games report mode 3,
