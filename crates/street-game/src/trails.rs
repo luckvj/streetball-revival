@@ -85,10 +85,12 @@ impl Plugin for TrailsPlugin {
 
 fn spawn_ribbons(
     mut commands: Commands,
+    mut clock: ResMut<Clock>,
     sim: Res<Sim>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    clock.0 = 0.0;
     let material = materials.add(StandardMaterial {
         base_color: Color::WHITE,
         alpha_mode: AlphaMode::Blend,
@@ -173,6 +175,20 @@ fn sweep(
     mut ribbons: Query<(&mut Ribbon, &Mesh3d, &mut Visibility)>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
+    let w = &sim.world;
+    let suppressed = replay.playing.is_some()
+        || !crate::intro::finished(intro)
+        || !crate::options::effects_on(options);
+    if suppressed {
+        clock.0 = 0.0;
+        for (mut ribbon, _, mut visibility) in &mut ribbons {
+            ribbon.past.clear();
+            if *visibility != Visibility::Hidden {
+                *visibility = Visibility::Hidden;
+            }
+        }
+        return;
+    }
     clock.0 += time.delta_secs();
     let mut samples = 0;
     while clock.0 >= 1.0 / RATE {
@@ -182,16 +198,8 @@ fn sweep(
     if samples == 0 {
         return;
     }
-    let w = &sim.world;
-    let suppressed = replay.playing.is_some()
-        || !crate::intro::finished(intro)
-        || !crate::options::effects_on(options);
     for (mut ribbon, mesh, mut visibility) in &mut ribbons {
-        let colour = if suppressed {
-            None
-        } else {
-            glow(w, &sim.pass_style, ribbon.player)
-        };
+        let colour = glow(w, &sim.pass_style, ribbon.player);
         let ends = players
             .iter()
             .find(|(p, _)| p.0 == ribbon.player)

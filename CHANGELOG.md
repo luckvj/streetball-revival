@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Clear and hide limb glow ribbons immediately during replays, intros, or when Visual Effects are off (`trails.rs`).**
+  Handled `suppressed` before the 60 Hz sample gate in `trails::sweep` and
+  cleared `ribbon.past` immediately instead of decaying one sample per tick,
+  preventing leftover limb ribbons from lingering into Instant Replays or
+  after toggling Visual Effects off.
 - **Fix Circle confirm sound on Credits and refused sounds on Rewards, Move Preview, and Edit Star (`menu.rs`).**
   Wired `audio::cue::MENU_SELECT` when pressing Circle on `Page::Credits` to
   open `CreditsRoll(CoreTeam)` (avoiding `MENU_BACK` after `MenuNavigate`
