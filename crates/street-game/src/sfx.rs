@@ -1569,7 +1569,9 @@ pub(crate) fn fire_events(
         {
             if replaying {
                 manager.pause(true);
-            } else {
+            } else if !w.teams.iter().any(|t| t.meter_full()) {
+                // Keep commentary paused while either team's Gamebreaker meter
+                // is full (`FUN_001ad958` slot 1, matching `audio::pause_audio`).
                 manager.resume(false);
             }
         }
