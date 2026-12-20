@@ -749,6 +749,12 @@ pub enum PreviewTrack {
 #[derive(Resource, Default)]
 pub struct Preview(pub Option<PreviewTrack>);
 
+/// Marker for a song explicitly previewed from Options -> Trax or
+/// Pause -> Trax, so disabling all songs in the catalog does not immediately
+/// cut off an active preview.
+#[derive(Component)]
+struct PreviewSong;
+
 #[allow(clippy::too_many_arguments)]
 fn preview_menu_song(
     mut commands: Commands,
@@ -792,6 +798,7 @@ fn preview_menu_song(
                 PlaybackSettings::ONCE.with_volume(vol),
                 Part::Music,
                 MenuSong,
+                PreviewSong,
                 DespawnOnExit(Screen::Menu),
             ));
         }
@@ -809,6 +816,7 @@ fn preview_menu_song(
                     PlaybackSettings::LOOP.with_volume(vol),
                     Part::Music,
                     MenuSong,
+                    PreviewSong,
                     InteractivePreview,
                     DespawnOnExit(Screen::Menu),
                 ));
@@ -821,6 +829,7 @@ fn preview_menu_song(
                     PlaybackSettings::ONCE.with_volume(vol),
                     Part::Music,
                     MenuSong,
+                    PreviewSong,
                     InteractivePreview,
                     DespawnOnExit(Screen::Menu),
                 ));
@@ -889,6 +898,7 @@ fn preview_match_song(
                 Part::Music,
                 MatchSong,
                 PlaylistSong,
+                PreviewSong,
                 DespawnOnExit(Screen::Playing),
             ));
         }
@@ -903,7 +913,8 @@ fn preview_match_song(
                 for entity in &playing {
                     commands.entity(entity).despawn();
                 }
-                spawn_song(&mut commands, &mut path_songs, &settings, path_song, link);
+                let entity = spawn_song(&mut commands, &mut path_songs, &settings, path_song, link);
+                commands.entity(entity).insert(PreviewSong);
             } else if let Some(main) = streamed(&mut disc, &song.main()) {
                 commands.remove_resource::<crate::song::MusicLink>();
                 for entity in &playing {
@@ -914,6 +925,7 @@ fn preview_match_song(
                     song_playback(&settings),
                     Part::Music,
                     MatchSong,
+                    PreviewSong,
                     DespawnOnExit(Screen::Playing),
                 ));
             }
@@ -978,7 +990,7 @@ fn rotate_menu_music(
     sounds: ResMut<Sounds>,
     streams: ResMut<Assets<Streamed>>,
     settings: Res<AudioSettings>,
-    playing: Query<(Entity, Option<&AudioSink>, Has<InteractivePreview>), With<MenuSong>>,
+    playing: Query<(Entity, Option<&AudioSink>, Has<PreviewSong>), With<MenuSong>>,
     held: Res<MenuSongCue>,
     transition: Option<Res<crate::transition::Transition>>,
 ) {
@@ -992,8 +1004,8 @@ fn rotate_menu_music(
         return;
     }
     if !sounds.has_enabled_front_end_song() {
-        for (entity, _, interactive_preview) in &playing {
-            if !interactive_preview {
+        for (entity, sink, is_preview) in &playing {
+            if !is_preview || sink.is_some_and(|s| s.empty()) {
                 commands.entity(entity).despawn();
             }
         }
@@ -1207,15 +1219,17 @@ fn spawn_song(
     settings: &AudioSettings,
     path_song: crate::song::PathSong,
     link: crate::song::MusicLink,
-) {
+) -> Entity {
     commands.insert_resource(link);
-    commands.spawn((
-        AudioPlayer(path_songs.add(path_song)),
-        song_playback(settings),
-        Part::Music,
-        MatchSong,
-        DespawnOnExit(Screen::Playing),
-    ));
+    commands
+        .spawn((
+            AudioPlayer(path_songs.add(path_song)),
+            song_playback(settings),
+            Part::Music,
+            MatchSong,
+            DespawnOnExit(Screen::Playing),
+        ))
+        .id()
 }
 
 /// A song being read on a worker thread, with its own handle on the disc.
@@ -1313,26 +1327,38 @@ fn playlist_music(
     settings: Res<AudioSettings>,
     setup: Res<MatchSetup>,
     save: Option<Res<crate::story::Save>>,
-    playing: Query<(Entity, Option<&AudioSink>, Has<PlaylistSong>), With<MatchSong>>,
+    playing: Query<
+        (
+            Entity,
+            Option<&AudioSink>,
+            Has<PlaylistSong>,
+            Has<PreviewSong>,
+        ),
+        With<MatchSong>,
+    >,
 ) {
     if !sounds.has_enabled_song() {
-        for (entity, _, _) in &playing {
-            commands.entity(entity).despawn();
+        let mut stopped = false;
+        for (entity, sink, _, is_preview) in &playing {
+            if !is_preview || sink.is_some_and(|s| s.empty()) {
+                commands.entity(entity).despawn();
+                stopped = true;
+            }
         }
-        if !playing.is_empty() || sounds.current.is_some() {
+        if stopped || (playing.is_empty() && sounds.current.is_some()) {
             commands.remove_resource::<crate::song::MusicLink>();
             sounds.current = None;
         }
         return;
     }
     let swap = playing.is_empty()
-        || playing.iter().any(|(_, sink, playlist)| {
+        || playing.iter().any(|(_, sink, playlist, _)| {
             playlist == sounds.interactive || (playlist && sink.is_some_and(|s| s.empty()))
         });
     if !swap {
         return;
     }
-    for (entity, _, _) in &playing {
+    for (entity, _, _, _) in &playing {
         commands.entity(entity).despawn();
     }
     commands.remove_resource::<crate::song::MusicLink>();

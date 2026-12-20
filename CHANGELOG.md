@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Keep explicit Options -> Trax and Pause -> Trax song previews playing when all catalog songs are disabled (`audio.rs`).**
+  Marked previewed menu and match songs with `PreviewSong` so `rotate_menu_music`
+  and `playlist_music` do not immediately cut off an explicit preview when every
+  song in the active Trax catalog is toggled off.
 - **Stop front-end menu music cleanly when all Playlist Trax songs are disabled (`audio.rs`).**
   Updated `rotate_menu_music` to stop active non-preview `MenuSong` playback and
   skip per-frame restart attempts when every Playlist song is switched off in
