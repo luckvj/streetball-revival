@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Sync career progression fields and clear stale session state on Options -> Game Data -> Load (`menu.rs`).**
+  Applied `story::apply_progression_fields` to `disc.players`, cleared stale
+  `setup.users`, and reset `menus.data_deleted` in `reload_data` so loading a
+  save restores career player fields and does not trigger an unnecessary
+  autosave on leaving Game Data.
 - **Allow changing `Display` in Options -> PC Settings when launched with a CLI/launcher display flag (`menu.rs`).**
   Removed `options::DisplayOverride` when stepping or confirming `Display` in
   Options -> PC Settings so switching between Window, Borderless, and Full

@@ -3710,6 +3710,7 @@ fn reload_data(world: &mut World) {
             disc.players = players;
             ballers::apply_all(&mut disc, &data);
             teams::apply_all(&mut disc, &data);
+            story::apply_progression_fields(&data, &mut disc);
             Ok(())
         }
         Err(e) => Err(format!("Could not load players: {e}")),
@@ -3732,7 +3733,9 @@ fn reload_data(world: &mut World) {
         let mut setup = world.resource_mut::<MatchSetup>();
         setup.rules.difficulty = street_sim::Difficulty::from_level(settings.difficulty);
         setup.teams = [0, 1];
+        setup.users.clear();
     }
+    world.resource_mut::<Menus>().data_deleted = false;
     *world.resource_mut::<ballers::Editing>() = Default::default();
     *world.resource_mut::<teams::TeamEditing>() = Default::default();
 }
