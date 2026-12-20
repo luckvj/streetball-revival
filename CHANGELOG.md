@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Persist Pause menu settings changes when choosing `Quit Game -> REMATCH` (`game.rs`).**
+  Saved gathered settings to `save.story.settings` and `street_save.dat` when
+  transitioning from Pause -> Quit Game -> REMATCH into the Rematch Rules
+  dialog, since the dialog's early-return path bypasses the normal
+  closing-pause save.
 - **Step `Display` backward when pressing Left in Options -> PC Settings (`options.rs`, `menu.rs`).**
   Added `options::pc_step_dir` so pressing Left on three-choice PC Settings rows
   (`Display` and `Button Prompts`) cycles backward (`Window -> Full Screen ->

@@ -1584,10 +1584,17 @@ fn pause(
                         quit(&mut running, &mut next);
                     }
                     2 => {
-                        // REMATCH (`FUN_002bd3f8`): the rematch rules over
-                        // the court first (`FUN_0025dc88`), then the same
-                        // game again with them (it counts once, when it
-                        // ends), with no load.
+                        // REMATCH (`FUN_002bd3f8`): persist any Pause edits
+                        // before handing off to the rematch rules dialog
+                        // (`FUN_0025dc88`), whose early return skips the
+                        // closing-pause save below.
+                        save.story.settings = Some(crate::options::gather(
+                            &opts.0,
+                            &sound,
+                            &pads,
+                            setup.rules.difficulty,
+                        ));
+                        save.store();
                         paused.asking = false;
                         rules.0 = Some(crate::rematch_rules::RulesDialog::new(&setup.rules));
                     }
