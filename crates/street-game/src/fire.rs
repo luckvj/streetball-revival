@@ -85,8 +85,11 @@ impl Fire {
         self.lit = Some(ball_x);
     }
 
-    /// Slots 53 and 58: every particle out.
+    /// Slots 53 and 58: every particle out, and any remaining burn or pending
+    /// ignition cancelled so flames do not resume after a replay or reset.
     pub fn out(&mut self) {
+        self.burn = 0;
+        self.lit = None;
         for p in &mut self.particles {
             p.life = 0;
         }
@@ -310,6 +313,9 @@ mod tests {
         f.light(-3.0);
         f.step([0.0; 3], &mut d);
         f.out();
+        assert!(f.particles.iter().all(|p| p.life == 0));
+        // Stepping after reset/replay-start must not spawn leftover burn flames.
+        f.step([0.0; 3], &mut d);
         assert!(f.particles.iter().all(|p| p.life == 0));
     }
 }

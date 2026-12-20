@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Cancel remaining hoop-fire burn ticks and pending ignition on reset or replay start (`fire.rs`).**
+  Cleared `Fire::burn` and `Fire::lit` inside `Fire::out` so extinguishing rim
+  fireworks on game reset or Instant Replay start does not resume spawning
+  leftover flames on subsequent updates.
 - **Clamp rounded non-unbeaten `WIN%` averages to `.999` in High Scores and User Setup (`score_view.rs`, `users.rs`).**
   Used `u64`/`f64` arithmetic and clamped rounded thousandths to `999` when
   `losses > 0` so extreme records such as `2000W-1L` render `.999` instead of
