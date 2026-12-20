@@ -5,6 +5,8 @@ its version's part.
 
 ## Unreleased
 
+## v0.1.13-beta
+
 - **Count remote online players when deciding whether to show The Opposition HUD panel (`hud.rs`).**
   Checked `Control::people()` (both local and remote seats) instead of only
   local `control.seats` in `opposition` so head-to-head online matches do not
