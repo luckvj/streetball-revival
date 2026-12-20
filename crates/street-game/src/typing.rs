@@ -352,9 +352,12 @@ pub fn type_text(
     if done {
         typing.key = (0, 0);
         // A name can't be empty (an address can: nothing to join yet).
-        // (Create Baller's last name may stay empty, as the premades' do.)
+        // (A baller's last name may stay empty, as the premades' do.)
         if text.trim().is_empty()
-            && !matches!(field, Field::Server | Field::UserName | Field::CabLast)
+            && !matches!(
+                field,
+                Field::Server | Field::UserName | Field::CabLast | Field::BallerLast
+            )
         {
             *text = if field == Field::PlayerName {
                 "Player".into()

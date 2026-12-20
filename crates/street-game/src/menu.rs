@@ -3614,8 +3614,9 @@ fn delete_entry(
             if let Some(t) = save.story.teams.iter().find(|t| t.roster.contains(&record)) {
                 return (
                     format!(
-                        "{} {} is on the Created Team {} {}. The Created Team must be deleted first.",
-                        b.first_name, b.last_name, t.city, t.name
+                        "{} is on the Created Team {}. The Created Team must be deleted first.",
+                        crate::boards::join_name(&b.first_name, &b.last_name, " "),
+                        crate::boards::join_name(&t.city, &t.name, " "),
                     ),
                     None,
                 );

@@ -368,7 +368,7 @@ const RUCKER_CLASSIC_TRACK: &str = "Just Blaze: \"Young Guru\"";
 /// Joins a player's first and last name with `sep`, omitting whichever half
 /// is blank (so legends or created ballers with only a last name do not get
 /// a leading space or blank line).
-fn join_name(first: &str, last: &str, sep: &str) -> String {
+pub(crate) fn join_name(first: &str, last: &str, sep: &str) -> String {
     let first = first.trim();
     let last = last.trim();
     match (first.is_empty(), last.is_empty()) {

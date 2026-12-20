@@ -135,11 +135,7 @@ impl Ask {
 /// A delete list's row for a created baller (`FUN_00258a48`'s "%d.  %s"
 /// of the slot and the name).
 pub fn baller_row(slot: usize, first: &str, last: &str) -> String {
-    let name = if last.trim().is_empty() {
-        first.to_owned()
-    } else {
-        format!("{first} {last}")
-    };
+    let name = crate::boards::join_name(first, last, " ");
     format!("{}.  {name}", slot + 1)
 }
 
@@ -150,6 +146,7 @@ mod tests {
     #[test]
     fn a_baller_row_counts_from_one() {
         assert_eq!(baller_row(0, "PLAYER", ""), "1.  PLAYER");
+        assert_eq!(baller_row(1, "", "STRETCH"), "2.  STRETCH");
         assert_eq!(baller_row(4, "JAY", "Z"), "5.  JAY Z");
     }
 

@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Allow empty last names in Edit Baller and clean up Game Data delete formatting (`typing.rs`, `game_data.rs`, `menu.rs`).**
+  Allowed `Field::BallerLast` to stay empty when editing a created baller
+  (matching `Field::CabLast` in Create Baller), and used `boards::join_name`
+  in `game_data::baller_row` and the baller-on-team delete notice so
+  single-name ballers and teams do not render extra spaces.
 - **Resume commentary on game over when a Gamebreaker meter was full (`sfx.rs`).**
   Called `SpeechManager::resume(false)` on `Event::GameOver` in `sfx::fire_events`
   when stopping `READY_LOOP`, so a match ending while either team's Gamebreaker
