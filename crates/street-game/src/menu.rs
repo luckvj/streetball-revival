@@ -2123,15 +2123,11 @@ fn navigate(
         return;
     }
     if input.back() {
-        if page == Page::Completed(0) {
-            save.story.restart_league();
-            save.store();
-        }
-        // The boards leave on any key the way Cross does, through the
-        // card's save; so does a finished tournament's bracket.
-        if matches!(page, Page::Completed(_)) {
-            menus.stack.pop();
-            menus.save_to_card();
+        // The boards leave on any key the way Cross does (opening JoinTeam
+        // when the League Challenge team holds created ballers, else saving
+        // and returning to Main); so does a finished tournament's bracket.
+        if let Page::Completed(mode) = page {
+            leave_completed(mode, &mut menus, &disc, &mut save);
             return;
         }
         if matches!(page, Page::Bracket(ev) if tournament_over(&save.story, ev)) {
@@ -2486,7 +2482,10 @@ fn navigate(
                         message.0 = "Team saved".into();
                         menus.stack.pop();
                     }
-                    Err(full) => message.0 = full.into(),
+                    Err(full) => {
+                        message.0 = full.into();
+                        menus.cue = Some(crate::audio::cue::MENU_REFUSE);
+                    }
                 },
                 teams::DELETE_ROW if slot < save.story.teams.len() => {
                     save.story.teams.remove(slot);
@@ -2544,7 +2543,10 @@ fn navigate(
                         // (`FUN_002745d8`: `FUN_001e6888`, then the card).
                         menus.save_to_card();
                     }
-                    Err(e) => message.0 = e,
+                    Err(e) => {
+                        message.0 = e;
+                        menus.cue = Some(crate::audio::cue::MENU_REFUSE);
+                    }
                 },
                 1 => {
                     if let Some(top) = menus.stack.last_mut() {
@@ -2580,7 +2582,10 @@ fn navigate(
                             menus.save_to_card();
                         }
                     }
-                    Err(e) => message.0 = e,
+                    Err(e) => {
+                        message.0 = e;
+                        menus.cue = Some(crate::audio::cue::MENU_REFUSE);
+                    }
                 }
             }
             return;
@@ -2631,23 +2636,7 @@ fn navigate(
             return;
         }
         Page::Completed(mode) => {
-            // The league board (`FUN_002a4898`): a challenge team holding
-            // created ballers goes on to "join a team", which saves for
-            // it; the challenge starts over either way (`FUN_001de8d0`).
-            if mode == 0 {
-                let joiners = crate::join_view::joiners(&disc, &save.story);
-                save.story.restart_league();
-                save.store();
-                if !joiners.is_empty() {
-                    menus.join = crate::join_view::Join::new(joiners);
-                    *menus.stack.last_mut().unwrap() = (Page::JoinTeam, 0);
-                    return;
-                }
-            }
-            // Both boards save, then go back to Main (`FUN_002a4878`,
-            // the Be A Legend board's: `FUN_002d7d40(screen, 3)`).
-            menus.stack.truncate(2);
-            menus.save_to_card();
+            leave_completed(mode, &mut menus, &disc, &mut save);
             return;
         }
         Page::DevelopmentRecipient(id) => {
@@ -2667,6 +2656,7 @@ fn navigate(
                     menus.stack.pop();
                 } else {
                     message.0 = "Not enough Reward Points.".into();
+                    menus.cue = Some(crate::audio::cue::MENU_REFUSE);
                 }
             } else {
                 menus.stack.pop();
@@ -2694,7 +2684,10 @@ fn navigate(
                         start_wizard(star, cursor == 1, &mut editing, &disc, &mut menus);
                         menus.wizard_career = Some(slot);
                     }
-                    None => message.0 = "No room for another baller.".into(),
+                    None => {
+                        message.0 = "No room for another baller.".into();
+                        menus.cue = Some(crate::audio::cue::MENU_REFUSE);
+                    }
                 },
                 CareerChoice::NewBaller => {
                     show_premade(&mut editing, &disc, 0);
@@ -2766,7 +2759,10 @@ fn navigate(
                             message.0 = "Baller created".into();
                             menus.save_to_card();
                         }
-                        Err(e) => message.0 = e,
+                        Err(e) => {
+                            message.0 = e;
+                            menus.cue = Some(crate::audio::cue::MENU_REFUSE);
+                        }
                     }
                 } else {
                     let female = b.female;
@@ -2794,7 +2790,10 @@ fn navigate(
                         editing.baller = Some(b);
                         menus.wizard_career = Some(slot);
                     }
-                    _ => message.0 = "No room for another baller.".into(),
+                    _ => {
+                        message.0 = "No room for another baller.".into();
+                        menus.cue = Some(crate::audio::cue::MENU_REFUSE);
+                    }
                 }
                 return;
             }
@@ -2867,6 +2866,7 @@ fn navigate(
             if street_sim::story::EVENTS[ev].kind == street_sim::story::EventKind::Tournament {
                 if save.story.crew.len() < CREW_SIZE {
                     message.0 = "Pick a crew of three first".into();
+                    menus.cue = Some(crate::audio::cue::MENU_REFUSE);
                 } else if let Some(top) = menus.stack.last_mut() {
                     *top = (Page::Bracket(ev), 0);
                 }
@@ -2890,6 +2890,8 @@ fn navigate(
                         crate::choose::Mode::Legend,
                     );
                     menus.push(Page::ChoosePlayers, 0);
+                } else {
+                    menus.cue = Some(crate::audio::cue::MENU_REFUSE);
                 }
             }
             return;
@@ -2900,8 +2902,10 @@ fn navigate(
                 menus.stack.pop();
             } else if cursor == 0 {
                 message.0 = "Your baller always starts.".into();
+                menus.cue = Some(crate::audio::cue::MENU_REFUSE);
             } else if n <= CREW_SIZE {
                 message.0 = "Win games to add players to your bench (Update Team).".into();
+                menus.cue = Some(crate::audio::cue::MENU_REFUSE);
             } else {
                 save.story.toggle_starter(cursor);
                 save.store();
@@ -3144,6 +3148,8 @@ fn navigate(
                 info!("Unlock Everything: {new} cards new");
             } else if !crate::rewards::everything_owned(&save.story, &disc) {
                 menus.unlock_asked = true;
+            } else {
+                menus.cue = Some(crate::audio::cue::MENU_REFUSE);
             }
         }
         (Page::PlayIt, 2 | 3) => {
@@ -3277,6 +3283,7 @@ fn navigate(
             crate::online::Row::Browse => {
                 if menus.online.server.trim().is_empty() {
                     message.0 = "Type the server's address under Join With Code first.".into();
+                    menus.cue = Some(crate::audio::cue::MENU_REFUSE);
                 } else {
                     match crate::online::MatchBrowser::new(&menus.online.server) {
                         Ok(browser) => {
@@ -3285,7 +3292,10 @@ fn navigate(
                             menus.online.matches.clear();
                             menus.push(Page::MatchBrowser, 0);
                         }
-                        Err(why) => message.0 = why,
+                        Err(why) => {
+                            message.0 = why;
+                            menus.cue = Some(crate::audio::cue::MENU_REFUSE);
+                        }
                     }
                 }
             }
@@ -3551,6 +3561,26 @@ fn keep_options(
         setup.rules.difficulty,
     ));
     save.store();
+}
+
+/// Leaves a League Challenge or Be A Legend completion board: when the League
+/// Challenge team holds created ballers, opens "join a team" (`FUN_002a4898`);
+/// otherwise saves to the card and returns to Main (`FUN_002a4878`).
+fn leave_completed(mode: usize, menus: &mut Menus, disc: &Disc, save: &mut crate::story::Save) {
+    if mode == 0 {
+        let joiners = crate::join_view::joiners(disc, &save.story);
+        save.story.restart_league();
+        save.store();
+        if !joiners.is_empty() {
+            menus.join = crate::join_view::Join::new(joiners);
+            if let Some(top) = menus.stack.last_mut() {
+                *top = (Page::JoinTeam, 0);
+            }
+            return;
+        }
+    }
+    menus.stack.truncate(2);
+    menus.save_to_card();
 }
 
 /// Leaving a decided tournament's bracket: Update Team when the title

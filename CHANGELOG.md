@@ -5,6 +5,13 @@ its version's part.
 
 ## Unreleased
 
+- **Preserve League 6th-man Join Team flow on Back and play refused SFX on rejected menu actions (`menu.rs`).**
+  Shared `leave_completed` between Back and Confirm on `Page::Completed` so
+  pressing Triangle/Esc on the League Challenge completion board still opens
+  `Page::JoinTeam` when the challenge team has created ballers (and returns to
+  Main otherwise instead of popping one page), and wired `MENU_REFUSE` on
+  rejected confirm actions across team/baller editors, Development Points,
+  Be A Legend events/lineup, PC Settings Unlock Everything, and Online Browse.
 - **Fix single-name baller completion board, PathFinder header bounds, and LAN beacon UTF-8 truncation (`completed_view.rs`, `street-audio/src/path.rs`, `street-net/src/lan.rs`).**
   Used `boards::join_name` and single-name font sizing when either first or last
   name is empty on the Be A Legend completion board, rejected truncated `< 0x24`
