@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Preserve premade baller outfit and variant when choosing Edit in Be A Legend (`menu.rs`).**
+  Copied `clothing` and `clothing_variant` from the premade player record before
+  computing `worn_wardrobe()` on `Page::PremadeAsk` Edit, matching My Team's
+  premade Edit and Be A Legend's premade Yes paths.
 - **Sync career progression fields and clear stale session state on Options -> Game Data -> Load (`menu.rs`).**
   Applied `story::apply_progression_fields` to `disc.players`, cleared stale
   `setup.users`, and reset `menus.data_deleted` in `reload_data` so loading a

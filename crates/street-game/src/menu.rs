@@ -2777,6 +2777,8 @@ fn navigate(
                     (Some(star), Some(p)) => {
                         let mut b = ballers::new(star, p);
                         b.first_name = p.first_name.clone();
+                        b.clothing = (p.clothing & 0x3fff) as u8;
+                        b.clothing_variant = ((p.clothing as u16) >> 14).min(2) as u8;
                         b.wardrobe = b.worn_wardrobe();
                         let female = b.female;
                         start_wizard(star, female, &mut editing, &disc, &mut menus);
