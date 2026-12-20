@@ -4970,7 +4970,10 @@ pub fn step_camera(
                 || tape.as_ref().is_some_and(|t| t.replaying())),
         gamebreaker_over: gamebreaker_task.as_ref().is_some_and(|t| t.ended),
         camera_mode: native_camera_row(
-            running.as_deref().map_or(2, crate::game::front_end_mode),
+            crate::game::front_end_mode(
+                running.as_deref().unwrap_or(&crate::story::Running(None)),
+                setup.as_deref().map_or(&[], |s| &s.seats),
+            ),
             setup.as_ref().map_or(1, |s| s.seats.len().max(1)),
             options.as_ref().map_or(0, |o| o.0.camera),
         ),

@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Report front-end mode 3 for Pick Up matches with two or more players on the same side (`game.rs`, `view.rs`).**
+  Updated `game::front_end_mode` to check per-side seat counts (matching
+  `FUN_00297c40`) so 2-player co-op and 3–4 player Pick Up games report mode 3,
+  forcing the Wide camera (`view::native_camera_row`) and disabling Pause ->
+  Camera Type (`pause::disabled`) just like the PS2 original.
 - **Play front-end refused sound (`cue::MENU_REFUSE = 6`) on locked/refused confirmations and order `menu_sounds` after `menu::navigate` (`audio.rs`, `menu.rs`).**
   Added `audio::cue::MENU_REFUSE` (`6`, matching `FUN_001a1908(.., 6, 1)`),
   wired it on locked city (`Page::Story`), locked event (`Page::City`), locked

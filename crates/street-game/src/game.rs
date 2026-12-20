@@ -1386,15 +1386,31 @@ pub(crate) fn note_events(
 /// pause).
 const ONLINE_ITEMS: [&str; 2] = ["Keep Playing", "Leave Match"];
 
-/// The front end's mode as the pause screen reads it (game record
-/// +0x78): 1 Street School, 2 Pick Up, 4 the League Challenge, 5 Be A
+/// The front end's mode as the pause screen and camera manager read it (game
+/// record +0x78): 1 Street School, 2 Pick Up, 3 Pick Up with two or more
+/// people on the same side (`FUN_00297c40`), 4 the League Challenge, 5 Be A
 /// Legend (a story event's game).
-pub(crate) fn front_end_mode(running: &crate::story::Running) -> u32 {
+pub(crate) fn front_end_mode(
+    running: &crate::story::Running,
+    seats: &[(crate::controls::Device, usize)],
+) -> u32 {
     match running.0 {
         Some(crate::story::Run::School(_)) => 1,
         Some(crate::story::Run::League(..)) => 4,
         Some(crate::story::Run::StoryEvent(_)) => 5,
-        None => 2,
+        None => {
+            let mut per_side = [0usize; 2];
+            for &(_, side) in seats {
+                if let Some(n) = per_side.get_mut(side) {
+                    *n += 1;
+                }
+            }
+            if per_side[0] >= 2 || per_side[1] >= 2 {
+                3
+            } else {
+                2
+            }
+        }
     }
 }
 
@@ -1484,7 +1500,7 @@ fn pause(
     let over = matches!(sim.world.phase, Phase::Over { .. });
     let held = paused.notice.is_some();
     let was_open = paused.open;
-    let mode = front_end_mode(&running);
+    let mode = front_end_mode(&running, &setup.seats);
     let disabled = crate::pause::disabled(crate::pause::Context {
         mode,
         users: setup.seats.len().max(1),
@@ -2004,7 +2020,7 @@ fn draw_pause(
         );
     } else if let (true, Some(look), Some(gm)) = (paused.open, look.as_deref(), gm.as_deref()) {
         labels.tidy();
-        let mode = front_end_mode(&running);
+        let mode = front_end_mode(&running, &setup.seats);
         let disabled = crate::pause::disabled(crate::pause::Context {
             mode,
             users: setup.seats.len().max(1),
@@ -3757,5 +3773,43 @@ mod tests {
         // Unseated device falls back to the first seated player.
         assert_eq!(pausing_seat(&control, Some(Device::Keyboard)), 0);
         assert_eq!(pausing_seat(&control, None), 0);
+    }
+
+    #[test]
+    fn front_end_mode_uses_mode_3_when_two_people_share_a_side_in_pick_up() {
+        let kb = Device::Keyboard;
+        let pad1 = Device::Pad(Entity::from_raw_u32(1).unwrap());
+        let pad2 = Device::Pad(Entity::from_raw_u32(2).unwrap());
+        let pickup = crate::story::Running(None);
+        // 1P and 1v1 Pick Up stay mode 2.
+        assert_eq!(front_end_mode(&pickup, &[]), 2);
+        assert_eq!(front_end_mode(&pickup, &[(kb, 0)]), 2);
+        assert_eq!(front_end_mode(&pickup, &[(kb, 0), (pad1, 1)]), 2);
+        // Two or more people on one side in Pick Up switch to mode 3.
+        assert_eq!(front_end_mode(&pickup, &[(kb, 0), (pad1, 0)]), 3);
+        assert_eq!(front_end_mode(&pickup, &[(kb, 1), (pad1, 1)]), 3);
+        assert_eq!(front_end_mode(&pickup, &[(kb, 0), (pad1, 0), (pad2, 1)]), 3);
+        // Story/League/School keep their own modes regardless of seats.
+        assert_eq!(
+            front_end_mode(
+                &crate::story::Running(Some(crate::story::Run::School(0))),
+                &[(kb, 0), (pad1, 0)]
+            ),
+            1
+        );
+        assert_eq!(
+            front_end_mode(
+                &crate::story::Running(Some(crate::story::Run::League(0, 0))),
+                &[(kb, 0), (pad1, 0)]
+            ),
+            4
+        );
+        assert_eq!(
+            front_end_mode(
+                &crate::story::Running(Some(crate::story::Run::StoryEvent(0))),
+                &[(kb, 0), (pad1, 0)]
+            ),
+            5
+        );
     }
 }
