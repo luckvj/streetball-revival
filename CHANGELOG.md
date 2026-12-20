@@ -5,6 +5,12 @@ its version's part.
 
 ## Unreleased
 
+- **Fix Circle confirm sound on Credits and refused sounds on Rewards, Move Preview, and Edit Star (`menu.rs`).**
+  Wired `audio::cue::MENU_SELECT` when pressing Circle on `Page::Credits` to
+  open `CreditsRoll(CoreTeam)` (avoiding `MENU_BACK` after `MenuNavigate`
+  pushes `CreditsRoll`), and wired `audio::cue::MENU_REFUSE` when previewing a
+  locked move, redeeming Development Points with no baller/career, or opening
+  Edit Star with no crew.
 - **Avoid leading spaces or blank lines for single-name ballers on post-game boards and the HUD Opposition panel (`boards.rs`, `hud.rs`).**
   Handled blank `first_name` alongside blank `last_name` in `boards::full_name`,
   `Board::TopBallers`, `Board::Breakdown`, and `hud::opposition_panel`.

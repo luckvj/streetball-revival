@@ -4453,7 +4453,10 @@ fn edit_star(
         {
             open_baller(slot, editing, progress, disc, menus);
         }
-        _ => message.0 = "Pick your crew first".into(),
+        _ => {
+            message.0 = "Pick your crew first".into();
+            menus.cue = Some(crate::audio::cue::MENU_REFUSE);
+        }
     }
 }
 
@@ -4674,6 +4677,7 @@ fn credits_keys(input: &MenuInput, menus: &mut Menus) {
                 menus.push(Page::CreditsRoll(crate::credits::Team::NuFx), 0);
             } else if input.pad_circle() || input.circle_key() {
                 menus.credits = None;
+                menus.cue = Some(crate::audio::cue::MENU_SELECT);
                 menus.push(Page::CreditsRoll(crate::credits::Team::CoreTeam), 0);
             } else if triangle {
                 menus.stack.pop();
@@ -4780,6 +4784,7 @@ fn rewards_keys(
                 Some(card) if card.category == crate::rewards::DEVELOPMENT => {
                     if crate::rewards::development_recipients(&save.story).is_empty() {
                         message.0 = "Create a baller or start a career first.".into();
+                        menus.cue = Some(crate::audio::cue::MENU_REFUSE);
                     } else {
                         menus.push(Page::DevelopmentRecipient(card.id as usize), 0);
                     }
@@ -5495,6 +5500,9 @@ fn moves_keys(
                     .get(cursor)
                     .copied()
                     .filter(|&r| em::standing(disc, &save.story, &b, r) != em::Standing::Locked);
+                if menus.moves.preview.is_none() {
+                    menus.cue = Some(crate::audio::cue::MENU_REFUSE);
+                }
                 return;
             }
             if input.back() {
