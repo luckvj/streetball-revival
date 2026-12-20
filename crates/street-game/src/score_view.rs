@@ -140,14 +140,14 @@ const TOP: u8 = 0;
 /// The share as the table writes it (`FUN_002d2f08`, English): ".950", or
 /// "1.000" with no losses; ".000" with no games.
 pub fn share_text(wins: u32, losses: u32) -> String {
-    let games = wins as f32 + losses as f32;
-    if games <= 0.0 {
+    let games = u64::from(wins) + u64::from(losses);
+    if games == 0 {
         return ".000".into();
     }
     if losses == 0 {
         return "1.000".into();
     }
-    let thousandths = (wins as f32 / games * 1000.0 + 0.5).floor() as i32;
+    let thousandths = ((f64::from(wins) / games as f64 * 1000.0 + 0.5).floor() as u32).min(999);
     format!(".{thousandths:03}")
 }
 
@@ -340,6 +340,7 @@ mod tests {
         assert_eq!(share_text(3, 0), "1.000");
         assert_eq!(share_text(0, 0), ".000");
         assert_eq!(share_text(2, 1), ".667");
+        assert_eq!(share_text(2000, 1), ".999");
         assert_eq!(figure_text(500_000), "500,000");
         assert_eq!(figure_text(4), "4");
         assert_eq!(figure_text(1_234_567), "1,234,567");

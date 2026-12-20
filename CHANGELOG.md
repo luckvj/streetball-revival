@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Clamp rounded non-unbeaten `WIN%` averages to `.999` in High Scores and User Setup (`score_view.rs`, `users.rs`).**
+  Used `u64`/`f64` arithmetic and clamped rounded thousandths to `999` when
+  `losses > 0` so extreme records such as `2000W-1L` render `.999` instead of
+  `.1000`.
 - **Honor explicit `Button Prompts` override immediately in `prompts::xbox_pictures` (`prompts.rs`).**
   Checked `PROMPTS_XBOX` and `PROMPTS_PLAYSTATION` ahead of `nav.style` in
   `prompts::xbox_pictures` so explicit PlayStation/Xbox prompt overrides apply

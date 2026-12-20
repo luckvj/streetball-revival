@@ -217,7 +217,7 @@ fn average(wins: u32, losses: u32) -> String {
     } else if u64::from(wins) == games {
         "1.000".into()
     } else {
-        let thousandths = (f64::from(wins) / games as f64 * 1000.0 + 0.5).floor() as u32;
+        let thousandths = ((f64::from(wins) / games as f64 * 1000.0 + 0.5).floor() as u32).min(999);
         format!(".{thousandths:03}")
     }
 }
@@ -1007,6 +1007,7 @@ mod tests {
         assert_eq!(average(1, 2), ".333");
         assert_eq!(average(0, 4), ".000");
         assert_eq!(average(u32::MAX, u32::MAX), ".500");
+        assert_eq!(average(2000, 1), ".999");
     }
 
     #[test]
