@@ -120,6 +120,8 @@ pub struct Paused {
     trax_cursor: usize,
     /// The controller panel's view (offence, defence, ...).
     panel_view: u8,
+    /// The pausing pad's player slot (`DAT_003fef04`, 0..=3).
+    pauser: usize,
     /// Updates since the screen opened: the lit row pulses by them.
     ticks: u64,
 }
@@ -1496,6 +1498,7 @@ fn pause(
             paused.page = Page::List;
             paused.cursor = crate::pause::next_row(row::COUNT - 1, 1, &disabled);
             paused.choice = 0;
+            paused.pauser = pausing_seat(&control, input.paused_by());
             paused.ticks = 0;
         } else if online.is_none() && paused.page != Page::List {
             // Start closes an open page first (`FUN_002bd038`, event
@@ -1616,7 +1619,7 @@ fn pause(
                 if input.up() || input.down() {
                     paused.panel_cursor = if paused.panel_cursor == 1 { 2 } else { 1 };
                 }
-                let player = pausing_player(&control);
+                let player = paused.pauser.min(3);
                 if step != 0 {
                     if paused.panel_cursor == 1 {
                         let l = &mut opts.0.layouts[player];
@@ -1626,11 +1629,10 @@ fn pause(
                     }
                 }
                 // Circle toggles vibration (`0x2bd360..0x2bd3bc`,
-                // `func_0x002149f8`); Back/Start closes the panel.
+                // `func_0x002149f8`); Triangle / Esc / Start closes the panel.
                 if input.circle_key() || input.pad_circle() {
                     pads.vibration = !pads.vibration;
-                }
-                if input.back() {
+                } else if input.back() {
                     paused.page = Page::List;
                 }
             }
@@ -1889,14 +1891,23 @@ fn draw_school_menu(
     crate::school_menu::show(&mut commands, &mut slots, &out);
 }
 
-/// The first seated player's slot (the pause screen is the pausing
-/// pad's, `DAT_003fef04`; the rewrite keeps the first seat's).
-fn pausing_player(control: &crate::controls::Control) -> usize {
+/// The pausing pad's player slot (`DAT_003fef04`): matches the pausing device
+/// to its seat (`seat.number`), falling back to the first seated player when
+/// paused from an unseated device.
+fn pausing_seat(
+    control: &crate::controls::Control,
+    device: Option<crate::controls::Device>,
+) -> usize {
+    if let Some(dev) = device
+        && let Some(seat) = control.seats.iter().find(|s| s.device == Some(dev))
+    {
+        return seat.number.min(3);
+    }
     control
         .seats
         .iter()
-        .position(|s| s.device.is_some())
-        .unwrap_or(0)
+        .find(|s| s.device.is_some())
+        .map_or(0, |s| s.number)
         .min(3)
 }
 
@@ -1917,10 +1928,9 @@ fn draw_pause(
         Res<crate::pads::PadSettings>,
         Option<Res<crate::audio::Sounds>>,
     ),
-    (disc, running, control, sim, setup): (
+    (disc, running, sim, setup): (
         Res<setup::Disc>,
         Res<crate::story::Running>,
-        Res<crate::controls::Control>,
         Res<Sim>,
         Res<setup::MatchSetup>,
     ),
@@ -2007,7 +2017,7 @@ fn draw_pause(
             } else {
                 Default::default()
             };
-            let player = pausing_player(&control);
+            let player = paused.pauser.min(3);
             let view = View {
                 page: paused.page,
                 cursor: paused.cursor,
@@ -3689,5 +3699,25 @@ mod tests {
         ));
         // A seat on every controller: everyone is playing already.
         assert!(!is_challenger(&[seat(None)], pad));
+    }
+
+    #[test]
+    fn pausing_seat_tracks_the_pausing_players_slot() {
+        let pad1 = Device::Pad(Entity::from_raw_u32(1).unwrap());
+        let pad2 = Device::Pad(Entity::from_raw_u32(2).unwrap());
+        let mut s1 = seat(Some(pad1));
+        s1.number = 0;
+        let mut s2 = seat(Some(pad2));
+        s2.number = 1;
+        let control = crate::controls::Control {
+            seats: vec![s1, s2],
+            demo: false,
+            remote: Vec::new(),
+        };
+        assert_eq!(pausing_seat(&control, Some(pad1)), 0);
+        assert_eq!(pausing_seat(&control, Some(pad2)), 1);
+        // Unseated device falls back to the first seated player.
+        assert_eq!(pausing_seat(&control, Some(Device::Keyboard)), 0);
+        assert_eq!(pausing_seat(&control, None), 0);
     }
 }

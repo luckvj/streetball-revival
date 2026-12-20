@@ -5,6 +5,13 @@ its version's part.
 
 ## Unreleased
 
+- **Track the pausing player's slot (`DAT_003fef04`) and stop Circle from closing in-match Pause -> Controller Layout (`game.rs`).**
+  Stored `Paused::pauser` from `input.paused_by()` when opening Pause so 2P–4P
+  players view and edit their own controller layout in Pause -> Controller Layout
+  instead of always editing Player 1's slot, and changed `Page::Layout` back
+  handling to `else if input.back()` so pressing Circle on a controller toggles
+  vibration without immediately closing the panel.
+
 ## v0.1.12-beta
 
 - **Support Bluetooth DualSense / DualShock 4 controllers on macOS via Apple's `GameController.framework` (`mac_gc.rs`, issue #5).**
