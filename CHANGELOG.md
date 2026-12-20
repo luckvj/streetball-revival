@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Stop lower-body animation channel when `Animator::hold` freezes playback (`street-render/src/animation.rs`).**
+  Zeroed `lower.speed` alongside `current.speed` and `previous.speed` in
+  `Animator::hold` so running-catch lower-body clips do not keep advancing
+  between simulation steps or during Instant Replays.
 - **Allow empty last names in Edit Baller and clean up Game Data delete formatting (`typing.rs`, `game_data.rs`, `menu.rs`).**
   Allowed `Field::BallerLast` to stay empty when editing a created baller
   (matching `Field::CabLast` in Create Baller), and used `boards::join_name`

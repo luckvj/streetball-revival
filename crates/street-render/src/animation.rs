@@ -229,6 +229,9 @@ impl Animator {
     /// its frame (a replay showing a recorded pose).
     pub fn hold(&mut self) {
         self.current.speed = 0.0;
+        if let Some(lower) = &mut self.lower {
+            lower.speed = 0.0;
+        }
         if let Some((previous, _, _)) = &mut self.previous {
             previous.speed = 0.0;
         }
@@ -837,5 +840,35 @@ mod tests {
         // Calling with restart resets frame to 0.0
         animator.play_with_mirror_and_heading_restart(&clip, 0.1, false, true, false, None, true);
         assert_eq!(animator.current.frame, 0.0);
+    }
+
+    #[test]
+    fn hold_stops_current_lower_and_previous_channels() {
+        let clip = Arc::new(Clip {
+            name: "test".into(),
+            states: vec![0; 60],
+            rotations: anim::Rotations {
+                bones: vec![0],
+                frames: vec![vec![Quat::IDENTITY.to_array()]; 60],
+            },
+            native_interpolation: None,
+            root: None,
+            channel_of: HashMap::from([(0, 0)]),
+        });
+        let mut animator = Animator::new(clip.clone());
+        animator.current.frame = 5.0;
+        let mut lower = animator.current.clone();
+        lower.frame = 12.0;
+        lower.speed = 1.0;
+        animator.lower = Some(lower);
+        animator.previous = Some((animator.current.clone(), 0.25, None));
+        animator.fade_seconds = 10.0;
+
+        animator.hold();
+        animator.advance(1.0);
+
+        assert_eq!(animator.current.frame, 5.0);
+        assert_eq!(animator.lower.as_ref().unwrap().frame, 12.0);
+        assert_eq!(animator.previous.as_ref().unwrap().0.frame, 5.0);
     }
 }
