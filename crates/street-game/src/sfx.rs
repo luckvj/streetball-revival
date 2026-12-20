@@ -823,6 +823,7 @@ impl Plugin for SfxPlugin {
         app.add_audio_source::<SfxBus>()
             .add_systems(Startup, load_menu_sfx.after(crate::audio::load_front_end))
             .add_systems(OnEnter(Screen::Menu), start_menu_sfx)
+            .add_systems(OnEnter(Screen::Lobby), start_lobby_sfx)
             // The load back to the front end is a front-end screen: its
             // transition's sound plays there.
             .add_systems(OnEnter(Screen::Returning), start_return_sfx)
@@ -830,7 +831,10 @@ impl Plugin for SfxPlugin {
             .add_systems(
                 Update,
                 run_menu_sfx.run_if(|s: Res<State<Screen>>| {
-                    matches!(s.get(), Screen::Menu | Screen::Returning | Screen::Playing)
+                    matches!(
+                        s.get(),
+                        Screen::Menu | Screen::Lobby | Screen::Returning | Screen::Playing
+                    )
                 }),
             )
             .add_systems(OnEnter(Screen::Playing), start_match)
@@ -1166,6 +1170,10 @@ pub struct MenuSfxBus;
 
 fn start_menu_sfx(commands: Commands, menu: Option<Res<MenuSfx>>, buses: ResMut<Assets<SfxBus>>) {
     menu_sfx_player(commands, menu, buses, Screen::Menu);
+}
+
+fn start_lobby_sfx(commands: Commands, menu: Option<Res<MenuSfx>>, buses: ResMut<Assets<SfxBus>>) {
+    menu_sfx_player(commands, menu, buses, Screen::Lobby);
 }
 
 fn start_return_sfx(commands: Commands, menu: Option<Res<MenuSfx>>, buses: ResMut<Assets<SfxBus>>) {

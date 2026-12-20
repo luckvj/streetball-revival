@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Play menu navigation SFX in the online lobby (`sfx.rs`).**
+  Spawned the front-end `MenuSfxBus` on `OnEnter(Screen::Lobby)` and included
+  `Screen::Lobby` in `run_menu_sfx` so navigation cues triggered by
+  `audio::menu_sounds` play immediately in the lobby instead of staying silent
+  and bursting out on the next screen.
 - **Rumble on trick counters and suppress ball effects during match intros (`pads.rs`, `ballfx.rs`).**
   Included `Event::Counter` alongside `Event::Steal` in `pads::shake` so both
   the countering defender and countered ball-handler feel controller vibration,
