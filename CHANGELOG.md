@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Match created teams by baller roster membership when deleting a Created Baller in Options -> Game Data (`menu.rs`).**
+  Removed created teams containing the deleted baller's record id rather than
+  matching only by team nickname, preventing an unrelated created team with the
+  same nickname (different city) from being deleted first.
 - **Persist Pause menu settings changes when choosing `Quit Game -> REMATCH` (`game.rs`).**
   Saved gathered settings to `save.story.settings` and `street_save.dat` when
   transitioning from Pause -> Quit Game -> REMATCH into the Rematch Rules

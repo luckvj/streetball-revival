@@ -3344,17 +3344,21 @@ fn navigate(
         (Page::DataAsk, row) => {
             let ask = menus.data_ask.take();
             menus.stack.pop();
-            let (kind, at, teams) = match ask {
+            let (kind, at, drop_teams) = match ask {
                 Some(crate::game_data::Ask::Sure { kind, row: at, .. }) if row == 0 => {
-                    (kind, at, Vec::new())
+                    (kind, at, false)
                 }
-                Some(crate::game_data::Ask::OnTeam { row: at, teams, .. }) if row == 0 => {
-                    (2, at, teams)
-                }
+                Some(crate::game_data::Ask::OnTeam { row: at, .. }) if row == 0 => (2, at, true),
                 _ => return,
             };
-            for name in teams {
-                if let Some(t) = save.story.teams.iter().position(|t| t.name == name) {
+            if drop_teams && let Some(b) = save.story.ballers.get(at) {
+                let record = b.record() as u16;
+                while let Some(t) = save
+                    .story
+                    .teams
+                    .iter()
+                    .position(|t| t.roster.contains(&record))
+                {
                     delete_entry(1, t, &mut save, &mut team_editing);
                 }
             }
