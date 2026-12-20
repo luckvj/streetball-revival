@@ -1540,10 +1540,10 @@ fn opposition(
     let mut lines = vec![(word(data::words::OPPOSITION), data::colour::PANEL_LABEL)];
     for &record in &lineups[side] {
         if let Some(p) = disc.players.get(record) {
-            let name = if p.last_name.trim().is_empty() {
-                p.first_name.clone()
-            } else {
-                format!("{} {}", p.first_name, p.last_name)
+            let name = match (p.first_name.trim(), p.last_name.trim()) {
+                ("", last) => last.to_owned(),
+                (first, "") => first.to_owned(),
+                (first, last) => format!("{first} {last}"),
             };
             lines.push((name, data::colour::PANEL_TEXT));
         }

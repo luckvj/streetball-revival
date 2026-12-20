@@ -5,6 +5,9 @@ its version's part.
 
 ## Unreleased
 
+- **Avoid leading spaces or blank lines for single-name ballers on post-game boards and the HUD Opposition panel (`boards.rs`, `hud.rs`).**
+  Handled blank `first_name` alongside blank `last_name` in `boards::full_name`,
+  `Board::TopBallers`, `Board::Breakdown`, and `hud::opposition_panel`.
 - **Order in-game menu SFX before overlay input and enable menu SFX in the online lobby (`game.rs`, `audio.rs`).**
   Added `game::InGameOverlayInput` and scheduled `audio::in_game_menu_sounds`
   before it so confirm/back presses that close Pause, Rematch Rules, Street

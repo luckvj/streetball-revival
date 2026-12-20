@@ -365,15 +365,24 @@ pub const JERSEY_RECORDS: [u16; 25] = [
 /// The Rucker Classic's track (the literal at `FUN_00262ba8`'s 0x5d0a item).
 const RUCKER_CLASSIC_TRACK: &str = "Just Blaze: \"Young Guru\"";
 
+/// Joins a player's first and last name with `sep`, omitting whichever half
+/// is blank (so legends or created ballers with only a last name do not get
+/// a leading space or blank line).
+fn join_name(first: &str, last: &str, sep: &str) -> String {
+    let first = first.trim();
+    let last = last.trim();
+    match (first.is_empty(), last.is_empty()) {
+        (true, _) => last.to_owned(),
+        (_, true) => first.to_owned(),
+        (false, false) => format!("{first}{sep}{last}"),
+    }
+}
+
 /// "First Last" of a player record.
 fn full_name(disc: &Disc, record: usize) -> String {
-    disc.players.get(record).map_or_else(String::new, |p| {
-        if p.last_name.trim().is_empty() {
-            p.first_name.clone()
-        } else {
-            format!("{} {}", p.first_name, p.last_name)
-        }
-    })
+    disc.players
+        .get(record)
+        .map_or_else(String::new, |p| join_name(&p.first_name, &p.last_name, " "))
 }
 
 /// Names as the hookups join them in one value: "A, B,\nC" (`0x48fdf8`
@@ -1365,12 +1374,10 @@ fn board_pieces(
                 };
                 let rec = record(slot).and_then(|r| disc.players.get(r).cloned());
                 if let Some(p) = &rec {
-                    let two = if p.last_name.trim().is_empty() {
-                        p.first_name.clone()
-                    } else {
-                        format!("{}\n{}", p.first_name, p.last_name)
-                    };
-                    fills.insert(name, Fill::Text(two));
+                    fills.insert(
+                        name,
+                        Fill::Text(join_name(&p.first_name, &p.last_name, "\n")),
+                    );
                 }
                 // Created ballers (team 37) show their chosen icon sheet
                 // (`0xb0..=0xb6`, `FUN_00223d88`); other players use their
@@ -1410,12 +1417,7 @@ fn board_pieces(
                 .unwrap_or(0);
             let line = Line6::of(stats, slot);
             if let Some(p) = record(slot).and_then(|r| disc.players.get(r)) {
-                let two = if p.last_name.trim().is_empty() {
-                    p.first_name.clone()
-                } else {
-                    format!("{}\n{}", p.first_name, p.last_name)
-                };
-                fills.insert(3, Fill::Text(two));
+                fills.insert(3, Fill::Text(join_name(&p.first_name, &p.last_name, "\n")));
             }
             let t = world.team_of(slot);
             let (_, city, name) = team_parts(t);
@@ -1943,5 +1945,15 @@ mod tests {
         // The cut corner's outside is empty; the navy border is opaque.
         assert_eq!(at(566.0, 67.0)[3], 0);
         assert_eq!(at(72.0, 250.0), [0x08, 0x08, 0x52, 0xff]);
+    }
+
+    #[test]
+    fn join_name_omits_blank_first_or_last_name() {
+        assert_eq!(join_name("Biggie", "Little", " "), "Biggie Little");
+        assert_eq!(join_name("Biggie", "Little", "\n"), "Biggie\nLittle");
+        assert_eq!(join_name("Stretch", "", " "), "Stretch");
+        assert_eq!(join_name("Stretch", " ", "\n"), "Stretch");
+        assert_eq!(join_name("", "Stretch", " "), "Stretch");
+        assert_eq!(join_name(" ", "Stretch", "\n"), "Stretch");
     }
 }
