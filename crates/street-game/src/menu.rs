@@ -3505,6 +3505,8 @@ fn put_back_options(
         full_screen: opts.0.full_screen,
         display_mode: opts.0.display_mode,
         wide: opts.0.wide,
+        smooth: opts.0.smooth,
+        prompts: opts.0.prompts,
         ..before
     };
     sound.music = before.music;
@@ -9298,6 +9300,8 @@ mod tests {
         let mut opts = options::Options::default();
         opts.0.autosave = !before.autosave;
         opts.0.full_screen = !before.full_screen;
+        opts.0.smooth = !before.smooth;
+        opts.0.prompts = street_sim::records::PROMPTS_XBOX;
         let mut sound = AudioSettings::default();
         let mut difficulty = street_sim::Difficulty::Hard;
         let mut editing = ballers::Editing::default();
@@ -9317,6 +9321,8 @@ mod tests {
         assert_eq!(opts.0.autosave, before.autosave);
         // The rewrite's own settings are not the screen's to put back.
         assert_eq!(opts.0.full_screen, !before.full_screen);
+        assert_eq!(opts.0.smooth, !before.smooth);
+        assert_eq!(opts.0.prompts, street_sim::records::PROMPTS_XBOX);
         assert_eq!(
             difficulty,
             street_sim::Difficulty::from_level(before.difficulty)

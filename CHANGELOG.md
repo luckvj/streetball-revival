@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Preserve `Smooth Motion` and `Button Prompts` when cancelling Options changes (`menu.rs`).**
+  Kept `smooth` and `prompts` alongside the other PC Settings fields in
+  `put_back_options` so cancelling Options or exiting via Select does not revert
+  settings already saved in Options -> PC Settings.
 - **Remove deleted Created Ballers from league team 6th-man rosters immediately (`teams.rs`, `menu.rs`).**
   Stripped all created-baller records (`>= BALLER_RECORDS`) before re-attaching
   active sixth men in `teams::apply_all` and marked `team_editing.dirty = true`
