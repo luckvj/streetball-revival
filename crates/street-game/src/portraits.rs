@@ -25,6 +25,17 @@ pub const ICONS: usize = 0xb0;
 /// The sheet a tile shows for a record without a portrait (`+0xc0` -1).
 pub const NONE: usize = 0x4d;
 
+/// The `XAPORTS` sheet index for a database player record: created ballers
+/// (team 37) use their icon sheet `0xb0..=0xb6` (`FUN_00223d88`), other
+/// records use their portrait index or [`NONE`] when negative.
+pub fn sheet_for(team: i16, portrait: i16) -> usize {
+    if team == 37 {
+        ICONS + usize::try_from(portrait).unwrap_or(0).min(6)
+    } else {
+        usize::try_from(portrait).unwrap_or(NONE)
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct Portraits {
     data: Vec<u8>,
@@ -118,4 +129,19 @@ impl Portraits {
 /// Startup: read the archive.
 pub fn start(mut commands: Commands, mut disc: ResMut<Disc>) {
     commands.insert_resource(Portraits::read(&mut disc));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sheet_for_maps_created_ballers_to_icons_and_missing_to_none() {
+        assert_eq!(sheet_for(37, 0), ICONS);
+        assert_eq!(sheet_for(37, 6), ICONS + 6);
+        assert_eq!(sheet_for(37, 99), ICONS + 6);
+        assert_eq!(sheet_for(37, -1), ICONS);
+        assert_eq!(sheet_for(5, 12), 12);
+        assert_eq!(sheet_for(5, -1), NONE);
+    }
 }

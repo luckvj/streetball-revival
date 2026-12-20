@@ -1372,10 +1372,11 @@ fn board_pieces(
                     };
                     fills.insert(name, Fill::Text(two));
                 }
-                // Created ballers' portraits are built from parts in the
-                // game; they keep the empty tile here.
-                let pic = rec.filter(|p| p.team != 37).and_then(|p| {
-                    let k = usize::try_from(p.portrait).ok()?;
+                // Created ballers (team 37) show their chosen icon sheet
+                // (`0xb0..=0xb6`, `FUN_00223d88`); other players use their
+                // portrait sheet (or `portraits::NONE` when negative).
+                let pic = rec.and_then(|p| {
+                    let k = crate::portraits::sheet_for(p.team, p.portrait);
                     portraits.as_deref_mut()?.get(painter.images, k)
                 });
                 fills.insert(portrait, Fill::Picture(pic));

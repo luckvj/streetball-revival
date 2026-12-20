@@ -941,11 +941,7 @@ pub(crate) fn tile_pieces(
         )),
         (Tile::Empty, _) => None,
         (_, Some(p)) => {
-            let sheet = if p.team == 37 {
-                crate::portraits::ICONS + usize::try_from(p.portrait).unwrap_or(0).min(6)
-            } else {
-                usize::try_from(p.portrait).unwrap_or(crate::portraits::NONE)
-            };
+            let sheet = crate::portraits::sheet_for(p.team, p.portrait);
             portraits
                 .and_then(|ps| ps.get(images, sheet))
                 .map(|h| (h, back_size))

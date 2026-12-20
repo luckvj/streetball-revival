@@ -5,6 +5,12 @@ its version's part.
 
 ## Unreleased
 
+- **Show Created Baller icons on the post-game Top Ballers board (`portraits.rs`, `boards.rs`, `choose.rs`).**
+  Added `portraits::sheet_for` mapping team-37 created ballers to their icon
+  sheets (`0xb0..=0xb6`, `FUN_00223d88`) and negative portraits to
+  `portraits::NONE` (`0x4d`), and used it in `Board::TopBallers` (and
+  `choose.rs`) so created ballers no longer appear as blank tiles on Top
+  Ballers.
 - **Avoid UTF-8 boundary panics on Create Baller `RANDOM` names and stop key processing on `cancel` (`typing.rs`).**
   Replaced byte-based `String::truncate(max)` with char-based `clamp_chars`
   when rolling a `RANDOM` name on the Create Baller keyboard, and stopped
