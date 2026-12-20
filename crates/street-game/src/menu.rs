@@ -4777,6 +4777,7 @@ fn rewards_keys(
             if found.category == crate::rewards::DEVELOPMENT {
                 if crate::rewards::development_recipients(&save.story).is_empty() {
                     message.0 = "Create a baller or start a career first.".into();
+                    menus.cue = Some(crate::audio::cue::MENU_REFUSE);
                 } else {
                     menus.push(Page::DevelopmentRecipient(card as usize), 0);
                 }
@@ -4787,7 +4788,10 @@ fn rewards_keys(
                     save.store();
                     menus.rewards_bought = true;
                 }
-                Err(note) => message.0 = note,
+                Err(note) => {
+                    message.0 = note;
+                    menus.cue = Some(crate::audio::cue::MENU_REFUSE);
+                }
             }
         }
         return;
@@ -5368,7 +5372,10 @@ fn cab_ask_keys(
                         menus.save_to_card();
                     }
                 }
-                Err(e) => message.0 = e,
+                Err(e) => {
+                    message.0 = e;
+                    menus.cue = Some(crate::audio::cue::MENU_REFUSE);
+                }
             }
         }
         CabAsk::WizardPoor | CabAsk::Poor { .. } => {}
@@ -5436,6 +5443,9 @@ fn moves_keys(
         } else if input.confirm() {
             let row = list.get(cursor).copied();
             menus.moves.preview = row.filter(|&r| !em::browse_locked(disc, &save.story, r));
+            if menus.moves.preview.is_none() {
+                menus.cue = Some(crate::audio::cue::MENU_REFUSE);
+            }
         }
         return;
     }
@@ -5480,6 +5490,9 @@ fn moves_keys(
                     .get(cursor)
                     .copied()
                     .filter(|&r| r != street_sim::story::EMPTY_MOVE_SLOT);
+                if menus.moves.preview.is_none() {
+                    menus.cue = Some(crate::audio::cue::MENU_REFUSE);
+                }
                 return;
             }
             if pad_start || input.any(&[KeyCode::Escape], &[]) {
@@ -8140,12 +8153,15 @@ fn join_keys(input: &MenuInput, menus: &mut Menus, save: &mut story::Save) {
         join.first = crate::chooseteam::scroll(join.first, join.cursor);
         return;
     }
-    if input.confirm()
-        && grid
+    if input.confirm() {
+        if grid
             .get(menus.join.cursor)
             .is_some_and(|c| c.team.is_some())
-    {
-        menus.join.ask = Some(1);
+        {
+            menus.join.ask = Some(1);
+        } else {
+            menus.cue = Some(crate::audio::cue::MENU_REFUSE);
+        }
     }
 }
 
@@ -8256,6 +8272,7 @@ fn team_navigate(
                     }
                     save.store();
                     team_editing.team = None;
+                    team_editing.dirty = true;
                     // The card's save (0x3f) over Create Team's grid;
                     // saved, the screen goes back to My Team
                     // (`FUN_00280b60`: `FUN_002d7d40(.., 6)`).

@@ -5,6 +5,12 @@ its version's part.
 
 ## Unreleased
 
+- **Apply newly created teams to the live team table immediately and complete refused SFX cues (`menu.rs`).**
+  Set `team_editing.dirty = true` when `My Team -> Create Team` commits a team
+  so `teams::apply_commit` adds it to `disc.teams` immediately (without
+  requiring a restart), and wired `MENU_REFUSE` on locked/empty move previews
+  in The Moves / Move Slots, failed Reward/Edit Baller commits, and blank cells
+  in Join Team.
 - **Preserve League 6th-man Join Team flow on Back and play refused SFX on rejected menu actions (`menu.rs`).**
   Shared `leave_completed` between Back and Confirm on `Page::Completed` so
   pressing Triangle/Esc on the League Challenge completion board still opens
