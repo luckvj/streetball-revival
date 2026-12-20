@@ -849,8 +849,9 @@ pub(crate) fn step(
     control: Res<Control>,
     names: Option<Res<Names>>,
     gm: Option<Res<Gm>>,
-    (setup, disc, intro, tape, task, sounds, options): (
+    (setup, actors, disc, intro, tape, task, sounds, options): (
         Res<MatchSetup>,
+        Option<Res<crate::setup::ActorLineups>>,
         Res<Disc>,
         Option<Res<crate::intro::MatchIntro>>,
         Option<Res<crate::tape::Tape>>,
@@ -906,7 +907,8 @@ pub(crate) fn step(
         hud.hidden = false;
         // Not in Street School (`FUN_002b2a98`: game `+0x9c` 4).
         if !control.demo && !school && w.tick == 0 {
-            hud.panel = opposition(w, &control, &setup, &disc, &word);
+            let lineups = actors.as_deref().map_or(&setup.lineups, |a| &a.0);
+            hud.panel = opposition(w, &control, lineups, &disc, &word);
         }
     }
     hud.intro_over = intro_over;
@@ -1526,7 +1528,7 @@ fn track_lines(
 fn opposition(
     _w: &street_sim::World,
     control: &Control,
-    setup: &MatchSetup,
+    lineups: &[[usize; 3]; 2],
     disc: &Disc,
     word: &impl Fn(u16) -> String,
 ) -> Option<Panel> {
@@ -1536,12 +1538,14 @@ fn opposition(
         return None;
     }
     let mut lines = vec![(word(data::words::OPPOSITION), data::colour::PANEL_LABEL)];
-    for &record in &setup.lineups[side] {
+    for &record in &lineups[side] {
         if let Some(p) = disc.players.get(record) {
-            lines.push((
-                format!("{} {}", p.first_name, p.last_name),
-                data::colour::PANEL_TEXT,
-            ));
+            let name = if p.last_name.trim().is_empty() {
+                p.first_name.clone()
+            } else {
+                format!("{} {}", p.first_name, p.last_name)
+            };
+            lines.push((name, data::colour::PANEL_TEXT));
         }
     }
     Some(Panel {

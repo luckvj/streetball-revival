@@ -2036,7 +2036,13 @@ fn navigate(
         return;
     }
     if matches!(page, Page::Trax | Page::TraxAsk) {
-        trax_keys(&input, &mut menus, &mut opts, &mut commands);
+        trax_keys(
+            &input,
+            &mut menus,
+            &mut save,
+            (&mut opts, &sound, &pads, &setup),
+            &mut commands,
+        );
         return;
     }
     if matches!(page, Page::Options | Page::OptionsAsk) {
@@ -4859,14 +4865,20 @@ fn reward_card_picture(
 
 /// Trax (`FUN_00265978` and the radio's own keys): up and down along
 /// the rows, the list scrolling one row at a time; left and right change
-/// the row's choice; Cross previews a Playlist song (the rewrite cannot
-/// yet play an Interactive one alone) and leaves on Exit; Start leaves
-/// keeping the changes; Triangle leaves, asking first when something
-/// changed ("Do you want to cancel your changes?": Yes puts them back).
+/// the row's choice; Cross previews a song (Playlist or Interactive) and
+/// leaves on Exit; Start leaves keeping the changes; Triangle leaves, asking
+/// first when something changed ("Do you want to cancel your changes?": Yes
+/// puts them back).
 fn trax_keys(
     input: &MenuInput,
     menus: &mut Menus,
-    opts: &mut options::Options,
+    save: &mut story::Save,
+    (opts, sound, pads, setup): (
+        &mut options::Options,
+        &AudioSettings,
+        &crate::pads::PadSettings,
+        &MatchSetup,
+    ),
     commands: &mut Commands,
 ) {
     let (page, cursor) = menus.top();
@@ -4879,10 +4891,11 @@ fn trax_keys(
         }
         menus.stack.pop();
     };
-    // Leaving with the songs changed applies them and saves
-    // (`FUN_00265978` case 0x18: `FUN_0021a108`, `FUN_00219f58`).
-    let keep = |menus: &mut Menus, opts: &options::Options| {
+    // Leaving with the songs changed applies them into the save and writes
+    // to the card (`FUN_00265978` case 0x18: `FUN_0021a108`, `FUN_00219f58`).
+    let keep = |menus: &mut Menus, save: &mut story::Save, opts: &options::Options| {
         if opts.0 != before {
+            keep_options(save, opts, sound, pads, setup);
             menus.save_to_card();
         }
     };
@@ -4928,7 +4941,7 @@ fn trax_keys(
         return;
     }
     if input.any(&[], &[GamepadButton::Start]) {
-        keep(menus, opts);
+        keep(menus, save, opts);
         leave(menus);
         return;
     }
@@ -4943,7 +4956,7 @@ fn trax_keys(
     if input.confirm() {
         match rows.get(cursor) {
             Some(crate::trax_view::Row::Exit) => {
-                keep(menus, opts);
+                keep(menus, save, opts);
                 leave(menus);
             }
             Some(&crate::trax_view::Row::Song { bit, .. }) => {

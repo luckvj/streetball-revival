@@ -5,6 +5,12 @@ its version's part.
 
 ## Unreleased
 
+- **Persist Options -> Trax changes into `save.story.settings` before card save and align Opposition HUD panel with `ActorLineups` (`menu.rs`, `hud.rs`).**
+  Called `keep_options` in `trax_keys` before `menus.save_to_card()` so Trax
+  changes saved on Start or Exit are written to `street_save.dat` instead of
+  writing stale settings, and updated `hud::opposition` to read `ActorLineups`
+  (falling back to `MatchSetup::lineups`) while omitting trailing spaces on
+  single-name players.
 - **Track the pausing player's slot (`DAT_003fef04`) and stop Circle from closing in-match Pause -> Controller Layout (`game.rs`).**
   Stored `Paused::pauser` from `input.paused_by()` when opening Pause so 2P–4P
   players view and edit their own controller layout in Pause -> Controller Layout
