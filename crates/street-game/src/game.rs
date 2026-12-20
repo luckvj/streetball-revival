@@ -271,6 +271,12 @@ impl EventLog {
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SimStep;
 
+/// In-match overlay input handlers (Pause, Street School menus/prompts,
+/// Rematch Rules, Post-Game boards) so `audio::in_game_menu_sounds` can read
+/// the open overlay state before a confirm/back closes it.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct InGameOverlayInput;
+
 #[derive(Component)]
 struct ResultsText;
 
@@ -479,12 +485,15 @@ impl Plugin for GamePlugin {
                         .chain(),
                     view::update_hud,
                     crate::hud::draw,
-                    school_menu_keys.before(pause),
-                    school_page_keys.before(pause),
-                    pause,
+                    (
+                        school_menu_keys.before(pause),
+                        school_page_keys.before(pause),
+                        pause,
+                        results,
+                    )
+                        .in_set(InGameOverlayInput),
                     draw_pause.after(pause),
                     draw_school_menu.after(pause),
-                    results,
                 )
                     .run_if(in_state(Screen::Playing)),
             );

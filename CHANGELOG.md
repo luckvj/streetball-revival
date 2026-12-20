@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Order in-game menu SFX before overlay input and enable menu SFX in the online lobby (`game.rs`, `audio.rs`).**
+  Added `game::InGameOverlayInput` and scheduled `audio::in_game_menu_sounds`
+  before it so confirm/back presses that close Pause, Rematch Rules, Street
+  School menus, or Post-Game boards do not race with overlay dismissal and
+  drop their sound; also enabled `menu_sounds` during `Screen::Lobby`.
 - **Show Be A Legend career progress on Created Baller slots (`careers.rs`).**
   Updated `careers::baller_slots` to look up each created baller's matching
   Be A Legend career standing (`points/500` or `Complete`) instead of always

@@ -641,11 +641,15 @@ impl Plugin for AudioPlugin {
                 Update,
                 menu_sounds
                     .after(crate::menu::MenuNavigate)
-                    .run_if(in_state(Screen::Menu)),
+                    .run_if(|s: Res<State<Screen>>| {
+                        matches!(s.get(), Screen::Menu | Screen::Lobby)
+                    }),
             )
             .add_systems(
                 Update,
-                in_game_menu_sounds.run_if(in_state(Screen::Playing)),
+                in_game_menu_sounds
+                    .before(crate::game::InGameOverlayInput)
+                    .run_if(in_state(Screen::Playing)),
             )
             .add_systems(Update, rotate_menu_music.run_if(in_state(Screen::Menu)))
             .init_resource::<Preview>()
