@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Clamp User Setup name picker when another seat claims a saved name (`menu.rs`).**
+  Clamped `UserStage::Pick`'s cursor and scroll window in both `users_navigate`
+  and `user_columns` via `clamp_pick` so another seat claiming a saved profile
+  cannot leave a browsing seat pointing past the end of `saved_names` and panic
+  on confirm.
 - **Apply newly created teams to the live team table immediately and complete refused SFX cues (`menu.rs`).**
   Set `team_editing.dirty = true` when `My Team -> Create Team` commits a team
   so `teams::apply_commit` adds it to `disc.teams` immediately (without

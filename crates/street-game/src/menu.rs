@@ -8588,20 +8588,14 @@ fn users_navigate(
         }
         UserStage::Pick { at, first } => {
             let rows = names.len() + 1;
-            let mut at = at;
+            let (mut at, first) = clamp_pick(at, first, rows);
             if up && at > 0 {
                 at -= 1;
             }
             if down && at + 1 < rows {
                 at += 1;
             }
-            let first = if at < first {
-                at
-            } else if at >= first + crate::users::at::LIST_ROWS {
-                at + 1 - crate::users::at::LIST_ROWS
-            } else {
-                first
-            };
+            let (at, first) = clamp_pick(at, first, rows);
             menus.user_stages[cursor] = UserStage::Pick { at, first };
             if confirm {
                 if at == 0 {
@@ -8639,6 +8633,23 @@ fn users_navigate(
             }
         }
     }
+}
+
+/// Clamp a User Setup name-picker selection and scroll window to `rows`
+/// (`New` plus the remaining unclaimed saved names). Another seat claiming a
+/// saved name shrinks the list for seats still browsing it.
+fn clamp_pick(at: usize, first: usize, rows: usize) -> (usize, usize) {
+    let at = at.min(rows.saturating_sub(1));
+    let max_first = rows.saturating_sub(crate::users::at::LIST_ROWS);
+    let first = first.min(max_first);
+    let first = if at < first {
+        at
+    } else if at >= first + crate::users::at::LIST_ROWS {
+        at + 1 - crate::users::at::LIST_ROWS
+    } else {
+        first
+    };
+    (at, first)
 }
 
 /// Where User Setup goes (`FUN_00297c40`'s next class): Street School's
@@ -8703,11 +8714,11 @@ fn user_columns<'a>(
                     .unwrap_or(UserStage::START);
                 match stage {
                     UserStage::Ask { yes } => Column::Ask { yes },
-                    UserStage::Pick { at, first } => Column::Pick {
-                        names: saved_names(story, setup, k),
-                        at,
-                        first,
-                    },
+                    UserStage::Pick { at, first } => {
+                        let names = saved_names(story, setup, k);
+                        let (at, first) = clamp_pick(at, first, names.len() + 1);
+                        Column::Pick { names, at, first }
+                    }
                     UserStage::Typing => match typed {
                         Some((seat, t)) if *seat == k => Column::Typing(t),
                         _ => Column::Ask { yes: true },
@@ -9794,5 +9805,16 @@ mod tests {
             menus.stack.pop();
         }
         assert_eq!(menus.top(), (Page::Main, 0));
+    }
+
+    #[test]
+    fn clamp_pick_keeps_selection_and_scroll_in_bounds_when_list_shrinks() {
+        // Hovering on the last of 6 rows (1 "New" + 5 saved names), then
+        // another seat claims a saved name leaving 5 rows total.
+        assert_eq!(clamp_pick(5, 1, 5), (4, 0));
+        // When all saved names are claimed, only "New" (row 0) remains.
+        assert_eq!(clamp_pick(3, 1, 1), (0, 0));
+        // Scrolling down past the visible window advances `first`.
+        assert_eq!(clamp_pick(6, 0, 8), (6, 2));
     }
 }
