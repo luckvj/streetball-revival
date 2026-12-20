@@ -467,7 +467,7 @@ fn step(
         }
     }
     for (trail, mesh, mut vis) in &mut trail {
-        let shown = effects_on && trail.past.len() >= 2;
+        let shown = effects_on && !replaying && trail.past.len() >= 2;
         let want = if shown {
             Visibility::Inherited
         } else {

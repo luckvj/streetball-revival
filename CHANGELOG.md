@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Suppress special-pass ball motion trail immediately when a replay starts (`ballfx.rs`).**
+  Added `&& !replaying` to the pass-trail visibility gate in `ballfx::step`
+  (matching sparks and streamers) so high-refresh-rate frames with `frames == 0`
+  do not briefly show the special-pass trail inside an Instant Replay.
 - **Play traced cheat-entry feedback sounds (`9` accepted / `6` rejected) in User Setup (`menu.rs`).**
   Wired `cheats::Feedback::sound_event()` into `menus.cue` when entering cheat
   codes in User Setup (`FUN_002453e8`), playing `9` on accepted codes and `6`
