@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Honor explicit `Button Prompts` override immediately in `prompts::xbox_pictures` (`prompts.rs`).**
+  Checked `PROMPTS_XBOX` and `PROMPTS_PLAYSTATION` ahead of `nav.style` in
+  `prompts::xbox_pictures` so explicit PlayStation/Xbox prompt overrides apply
+  immediately without waiting for `PadNav::style` to re-sync.
 - **Reset Create Team stage and logo state when starting a new team from Created Teams (`menu.rs`).**
   Reset `crew_stage`, `crew_logo`, and `team_help_gone` when opening
   `Page::CreateTeam` from `Page::Teams` (PC Settings -> Created Teams), matching

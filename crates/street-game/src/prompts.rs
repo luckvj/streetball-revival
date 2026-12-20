@@ -47,13 +47,14 @@ const GREY: u8 = 10;
 const BRIGHT: u32 = 450;
 const EDGE: u32 = 45;
 
-/// The picture the screens show for this style and setting: Xbox for an
-/// Xbox pad, and for the keyboard when the setting asks for Xbox.
+/// The picture the screens show for this style and setting: an explicit
+/// PlayStation or Xbox choice always wins; under Auto, Xbox for an Xbox pad
+/// and PlayStation for PlayStation pads and keyboard.
 pub fn xbox_pictures(style: ButtonStyle, prompts: u8) -> bool {
-    match style {
-        ButtonStyle::Xbox => true,
-        ButtonStyle::PlayStation => false,
-        ButtonStyle::Keyboard => prompts == PROMPTS_XBOX,
+    match prompts {
+        PROMPTS_XBOX => true,
+        PROMPTS_PLAYSTATION => false,
+        _ => style == ButtonStyle::Xbox,
     }
 }
 
@@ -489,6 +490,8 @@ mod tests {
         assert!(!xbox_pictures(S::Keyboard, PROMPTS_AUTO));
         assert!(xbox_pictures(S::Keyboard, PROMPTS_XBOX));
         assert!(xbox_pictures(S::Xbox, PROMPTS_AUTO));
+        assert!(!xbox_pictures(S::Xbox, PROMPTS_PLAYSTATION));
+        assert!(xbox_pictures(S::PlayStation, PROMPTS_XBOX));
         let mut p = PROMPTS_AUTO;
         let names: Vec<_> = (0..3)
             .map(|_| {
