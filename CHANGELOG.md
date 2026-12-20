@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Resume interactive groove when song rotation has no replacement track (`audio.rs`).**
+  Cleared `link.next` and restarted the active song's groove in `audio::next_song`
+  when `sounds.rotate_song()` returns `None` (matching the load-error fallback),
+  preventing a previewed interactive track from stalling silent with all music
+  cues blocked when all catalog tracks are disabled in Trax.
 - **Clamp post-game choice index when online rematch availability changes (`game.rs`).**
   Clamped `choice` to `options.len().saturating_sub(1)` in `game::results` so
   losing rematch eligibility (e.g. when an online opponent disconnects on the

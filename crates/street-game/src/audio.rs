@@ -1303,6 +1303,11 @@ fn next_song(
     }
     let previous = sounds.current.clone();
     let (Some(path), Some((song, seed))) = (disc_path, sounds.rotate_song()) else {
+        if let Some(link) = link.as_mut() {
+            link.next = false;
+            link.opened(sim.world.tick, true);
+        }
+        sounds.current = previous;
         return;
     };
     let Some(owner) = playing.iter().next() else {
