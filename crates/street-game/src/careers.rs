@@ -106,25 +106,39 @@ pub fn slots(story: &Story, disc: &Disc) -> Vec<Slot> {
         .collect()
 }
 
+/// The best Be A Legend career standing `(points, complete)` for a created
+/// baller whose player record heads one or more career crews.
+fn baller_career_standing(story: &Story, record: u16) -> (u32, bool) {
+    (0..street_sim::story::CAREER_SLOTS)
+        .filter(|&slot| {
+            story
+                .career_at(slot)
+                .is_some_and(|c| c.crew.first() == Some(&record))
+        })
+        .filter_map(|slot| story.career_standing(slot))
+        .max_by_key(|&(points, complete)| (complete, points))
+        .unwrap_or_default()
+}
+
 /// My Team's Create A Baller (class 0x3d, `FUN_002cd930(screen, 1)` over
-/// the same layout): the ten slots, a created baller's with its name. The
-/// original's slots are the careers' ballers, each with its progress; the
-/// rewrite keeps its six created ballers apart from the careers, so a
-/// created one reads "0/500" and the last four stay empty.
+/// the same layout): the ten slots, a created baller's with its name and
+/// any matching Be A Legend career's progress (falling back to 0/500 when
+/// the baller has not started a career yet).
 pub fn baller_slots(story: &Story, disc: &Disc) -> Vec<Slot> {
     (0..SLOTS)
         .map(|k| {
             let made = k < street_sim::story::BALLER_SLOTS
                 && story.ballers.iter().any(|b| usize::from(b.slot) == k);
-            match disc
-                .players
-                .get(usize::from(street_sim::story::BALLER_RECORDS) + k)
-            {
-                Some(p) if made => Slot::Career {
-                    name: baller_name(&p.first_name, &p.last_name),
-                    points: 0,
-                    complete: false,
-                },
+            let record = street_sim::story::BALLER_RECORDS + k as u16;
+            match disc.players.get(usize::from(record)) {
+                Some(p) if made => {
+                    let (points, complete) = baller_career_standing(story, record);
+                    Slot::Career {
+                        name: baller_name(&p.first_name, &p.last_name),
+                        points,
+                        complete,
+                    }
+                }
                 _ => Slot::Empty,
             }
         })
@@ -377,5 +391,20 @@ mod tests {
         );
         let (_, rows) = dialog_rows(&look, &career, true);
         assert_eq!(rows, ["Edit Baller", "Edit Moves", "Cancel"]);
+    }
+
+    #[test]
+    fn baller_career_standing_reads_matching_career_progress() {
+        let mut story = Story::default();
+        let record = street_sim::story::BALLER_RECORDS;
+        assert_eq!(baller_career_standing(&story, record), (0, false));
+        let mut career = street_sim::story::Career::default();
+        career.crew.push(record);
+        career.reputation = 42;
+        story.careers[2] = Some(career);
+        let expected = story.career_standing(2).unwrap();
+        assert!(expected.0 > 0);
+        assert_eq!(baller_career_standing(&story, record), expected);
+        assert_eq!(baller_career_standing(&story, record + 1), (0, false));
     }
 }

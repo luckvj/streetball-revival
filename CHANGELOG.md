@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Show Be A Legend career progress on Created Baller slots (`careers.rs`).**
+  Updated `careers::baller_slots` to look up each created baller's matching
+  Be A Legend career standing (`points/500` or `Complete`) instead of always
+  displaying `0/500`.
 - **Show Created Baller icons on the post-game Top Ballers board (`portraits.rs`, `boards.rs`, `choose.rs`).**
   Added `portraits::sheet_for` mapping team-37 created ballers to their icon
   sheets (`0xb0..=0xb6`, `FUN_00223d88`) and negative portraits to
