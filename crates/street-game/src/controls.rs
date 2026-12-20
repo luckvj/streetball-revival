@@ -75,6 +75,10 @@ pub struct Seat {
     pub pad: Input,
     /// The same, as online play sends it.
     pub raw: Input,
+    /// Unremapped physical buttons (Layout A bit positions) for non-gameplay
+    /// UI triggers like Instant Replay Square/Cross (`tape.rs`), which must
+    /// follow the physical button even on Controller Layout B.
+    pub physical_buttons: Option<u16>,
     /// Native controller button edge timing state (FUN_001587d8).
     pub edges: street_sim::input::ButtonEdges,
 }
@@ -120,6 +124,7 @@ impl Control {
                 player,
                 pad: Input::default(),
                 raw: Input::default(),
+                physical_buttons: None,
                 edges: street_sim::input::ButtonEdges::default(),
             });
         }
@@ -421,6 +426,7 @@ pub fn read(
         }
         seat.raw = pad;
         seat.pad = pad;
+        seat.physical_buttons = Some(s.held);
         seat.edges.step(pad.buttons);
     }
 }

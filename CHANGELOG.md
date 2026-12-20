@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Keep physical Square / Cross bindings for Instant Replay trigger and skip on Controller Layout B (`controls.rs`, `tape.rs`).**
+  Stored unremapped physical button bits (`Seat::physical_buttons`) in
+  `controls::read` and read them in `tape::step` so pressing Square (matching
+  the on-screen replay prompt) triggers Instant Replay and Cross skips it even
+  when using Controller Layout B.
 - **Record the Be A Legend career star's name in Street Legends High Scores instead of opponent slot 0 (`game.rs`).**
   Resolved the Be A Legend completion Hall of Fame entry from
   `save.story.crew.first()` (`disc.players`) instead of `names.0.first()` (which

@@ -851,6 +851,7 @@ fn control_for(client: &Client, net: &street_net::MatchSetup) -> Control {
             player,
             pad: Input::default(),
             raw: Input::default(),
+            physical_buttons: None,
             edges: street_sim::input::ButtonEdges::default(),
         });
     }

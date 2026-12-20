@@ -253,8 +253,9 @@ pub fn step(
         if let Some(control) = control.as_deref().filter(|c| !c.demo) {
             held.resize(control.seats.len(), 0);
             for (k, seat) in control.seats.iter().enumerate() {
-                let pressed = seat.raw.buttons & !held[k];
-                held[k] = seat.raw.buttons;
+                let buttons = seat.physical_buttons.unwrap_or(seat.raw.buttons);
+                let pressed = buttons & !held[k];
+                held[k] = buttons;
                 presses.push(Press {
                     team: seat.team,
                     buttons: pressed,

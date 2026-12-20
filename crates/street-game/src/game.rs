@@ -3714,6 +3714,7 @@ mod tests {
             player: 0,
             pad: Input::default(),
             raw: Input::default(),
+            physical_buttons: None,
             edges: street_sim::input::ButtonEdges::default(),
         }
     }

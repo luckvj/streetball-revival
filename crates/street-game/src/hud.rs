@@ -2789,6 +2789,7 @@ mod tests {
             player,
             pad: Default::default(),
             raw: Default::default(),
+            physical_buttons: None,
             edges: Default::default(),
         }
     }
