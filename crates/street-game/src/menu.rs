@@ -2351,6 +2351,9 @@ fn navigate(
             menus.online.step(cursor, step);
         }
         if page == Page::PcSettings {
+            if cursor == options::pc::DISPLAY {
+                commands.remove_resource::<options::DisplayOverride>();
+            }
             options::pc_step_dir(cursor, step, &mut opts.0, &mut pads);
         }
     }
@@ -3276,7 +3279,12 @@ fn navigate(
             keep_options(&mut save, &opts, &sound, &pads, &setup);
             menus.stack.pop();
         }
-        (Page::PcSettings, k) => options::pc_step(k, &mut opts.0, &mut pads),
+        (Page::PcSettings, k) => {
+            if k == options::pc::DISPLAY {
+                commands.remove_resource::<options::DisplayOverride>();
+            }
+            options::pc_step(k, &mut opts.0, &mut pads);
+        }
         // `FUN_00299110`: the card widget's work (`+0x16c` with 0x13f, and
         // `+0x174`), its dialogs over the screen.
         (Page::GameData, 0) => menus.card_work(crate::card::Op::Save),

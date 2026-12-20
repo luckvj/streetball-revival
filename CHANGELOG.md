@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Allow changing `Display` in Options -> PC Settings when launched with a CLI/launcher display flag (`menu.rs`).**
+  Removed `options::DisplayOverride` when stepping or confirming `Display` in
+  Options -> PC Settings so switching between Window, Borderless, and Full
+  Screen takes effect immediately even when launched with `--windowed`,
+  `--borderless`, or `--fullscreen`.
 - **Match created teams by baller roster membership when deleting a Created Baller in Options -> Game Data (`menu.rs`).**
   Removed created teams containing the deleted baller's record id rather than
   matching only by team nickname, preventing an unrelated created team with the
