@@ -1742,7 +1742,11 @@ pub fn staged_pose(
         let flat = (dx * dx + dz * dz).sqrt();
         let side = camera.target[0];
         let reach = (flat * flat + side * side).sqrt();
-        let yaw = dx.atan2(dz) - (side * flat / 10.0 / flat).asin();
+        let yaw = if flat > 0.0 {
+            dx.atan2(dz) - (side / 10.0).clamp(-1.0, 1.0).asin()
+        } else {
+            0.0
+        };
         at = Vec3::new(
             eye.x + yaw.sin() * reach,
             point.y + camera.target[1],
@@ -2622,7 +2626,7 @@ impl CameraManager {
     fn start_blend(&mut self, to: CameraHelperKind, count: u32, freeze: bool) {
         let from = self.active_helper;
         let pose = self.helper_pose(from).unwrap_or_else(|| self.row_pose());
-        let frozen = (freeze || from == CameraHelperKind::Blend).then_some(pose);
+        let frozen = (freeze || from == CameraHelperKind::Blend || from == to).then_some(pose);
         self.blend_helper = Some(CameraBlendHelper {
             from,
             frozen,
@@ -2962,15 +2966,14 @@ impl CameraManager {
         if before.staged && !now.staged && !now.intro {
             // A gamebreaker's script (the end's word +4 of 1) owes the
             // celebration two seconds on (`DAT_004d908c` into +0x50, the
-            // School's Level 2 capture: 120 the update the script ends).
-            if self.staged_gamebreaker {
-                self.celebration = CELEBRATION_TICKS[0];
-            }
-            self.select_row();
-            // A staged gamebreaker's task ends once the script manager is
-            // idle again (FUN_00144ef8, state 1 of its staged branch).
+            // School's Level 2 capture: 120 the update the script ends), and
+            // blends out of the script camera into the settled row once
+            // the script manager is idle again (FUN_00144ef8).
             if std::mem::take(&mut self.staged_gamebreaker) {
+                self.celebration = CELEBRATION_TICKS[0];
                 self.gamebreaker_off(tick);
+            } else {
+                self.select_row();
             }
         }
 
@@ -6120,9 +6123,24 @@ mod camera_pose_tests {
         mgr.update(&script);
         assert_eq!(mgr.active_helper, CameraHelperKind::Staged);
         assert!(!mgr.gamebreaker);
-        stepped(&mut mgr, &mut w, vec![]);
+        let (eye, _, _) = stepped(&mut mgr, &mut w, vec![]);
         assert_eq!(mgr.celebration, CELEBRATION_TICKS[0] - 1);
         assert_eq!(mgr.active_helper, CameraHelperKind::Blend);
+        let blend = mgr.blend_helper.as_ref().expect("blend active");
+        assert_eq!(blend.from, CameraHelperKind::Staged);
+        assert_eq!(blend.to, CameraHelperKind::Row);
+        assert_eq!(blend.frozen, None);
+        // The blend stays 29/30 toward the staged eye instead of snapping to Row.
+        assert!((eye - Vec3::new(1.0, 2.0, 3.0)).length() < 5.0);
+        // On subsequent blend ticks (after Row settles), Row steps once per tick (not twice).
+        mgr.row_helper.shake = RowShake {
+            left: 10,
+            updates: 10,
+            cycles: 1,
+            amplitude: 1.0,
+        };
+        stepped(&mut mgr, &mut w, vec![]);
+        assert_eq!(mgr.row_helper.shake.left, 9);
         assert!(!mgr.gamebreaker);
     }
 

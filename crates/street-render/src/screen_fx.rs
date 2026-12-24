@@ -190,7 +190,10 @@ impl Plugin for ScreenFxPlugin {
         render_app
             .init_resource::<ShownFrames>()
             .add_systems(RenderStartup, init_copy_pipeline)
-            .add_systems(Render, queue_copy_pipelines.in_set(RenderSystems::Prepare))
+            .add_systems(
+                Render,
+                (queue_copy_pipelines, prune_shown_frames).in_set(RenderSystems::Prepare),
+            )
             .add_systems(
                 Core3d,
                 copy_pass
@@ -374,11 +377,44 @@ fn copy_pass(
     );
 }
 
+/// Evicts cached shown-frame textures for cameras that no longer carry
+/// [`ScreenCopy`], preventing VRAM leaks across screen transitions and rematches.
+fn prune_shown_frames(
+    mut frames: ResMut<ShownFrames>,
+    active: Query<&MainEntity, With<ScreenCopy>>,
+) {
+    retain_active_keys(&mut frames.0, active.iter().copied());
+}
+
+fn retain_active_keys<V>(
+    map: &mut HashMap<MainEntity, V>,
+    active: impl IntoIterator<Item = MainEntity>,
+) {
+    let keep: std::collections::HashSet<MainEntity> = active.into_iter().collect();
+    map.retain(|entity, _| keep.contains(entity));
+}
+
 fn texel(texture: &Texture) -> TexelCopyTextureInfo<'_> {
     TexelCopyTextureInfo {
         texture,
         mip_level: 0,
         origin: Default::default(),
         aspect: Default::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retain_active_keys_evicts_despawned_cameras() {
+        let mut world = World::new();
+        let kept = MainEntity::from(world.spawn_empty().id());
+        let stale = MainEntity::from(world.spawn_empty().id());
+        let mut map = HashMap::from([(kept, 1u32), (stale, 2u32)]);
+        retain_active_keys(&mut map, [kept]);
+        assert!(map.contains_key(&kept));
+        assert!(!map.contains_key(&stale));
     }
 }

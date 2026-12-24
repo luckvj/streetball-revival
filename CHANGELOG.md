@@ -5,6 +5,16 @@ its version's part.
 
 ## Unreleased
 
+- **Restore Gamebreaker motion blur, fix staged Level 2 camera blend, correct Replay prompt text, and prune cached screen-copy textures (`screen_fx.rs`, `view.rs`, `hud.rs`, `street-render/src/screen_fx.rs`).**
+  Applied the match `ScreenCopy` (including `BLUR` and >60 Hz frame-hold) to
+  the final 2D camera whenever a `SidelineCamera` is active (updating
+  `shown_updates` once per frame), blended staged Level 2 Gamebreaker endings
+  from `Staged` into `Row` without double-stepping `row_helper` (and guarded
+  `staged_pose` overhead `asin`/divide-by-zero), switched the Replay prompt
+  label from `overlays.txt[41]` (`"Advanced"`) to `"Replay"` (`0x5935`) /
+  `"Repeat"` (`0x5930`), and evicted despawned cameras from `ShownFrames` to
+  prevent VRAM growth across rematches.
+
 ## v0.1.13-beta
 
 - **Count remote online players when deciding whether to show The Opposition HUD panel (`hud.rs`).**

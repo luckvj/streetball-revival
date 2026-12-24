@@ -320,8 +320,18 @@ pub mod data {
         pub const EA_TRAX: u16 = 0x5932;
         pub const WIN_BY_TWO: u16 = 0x5934;
         pub const REPLAY: u16 = 0x5935;
-        /// The replay prompt's word (`0x3e`, its layout text).
-        pub const PROMPT: u16 = 0x5929;
+        /// The replay prompt's word while a replay is running (`0x3e`,
+        /// `FUN_002bafe0`: `overlays.txt[48]`, "Repeat").
+        pub const REPEAT: u16 = 0x5930;
+    }
+
+    /// The replay prompt's text id beside the Square icon (`FUN_002bafe0`).
+    pub fn replay_prompt_word(replaying: bool) -> u16 {
+        if replaying {
+            words::REPEAT
+        } else {
+            words::REPLAY
+        }
     }
 
     /// The pop-up kinds' words (`0x48c250`, by kind) and points
@@ -2136,9 +2146,11 @@ pub(crate) fn draw(
                 scale: 0.9,
                 ..TextStyle::plain(data::font::REPLAY_WORD, data::colour::REPLAY_WORD)
             };
+            let replaying = hud.banner.mode == crate::banner::Mode::ReplayIn
+                || tape.as_deref().is_some_and(|t| t.replaying());
             ink.text(
                 &mut out,
-                &word(data::words::PROMPT),
+                &word(data::replay_prompt_word(replaying)),
                 style,
                 Vec2::new(x + 5.0, y + 5.0) + shift,
                 4,
@@ -3576,5 +3588,13 @@ mod tests {
         // Demo mode: no humans -> no Opposition panel.
         control.demo = true;
         assert_eq!(opposition_side(&control), None);
+    }
+
+    #[test]
+    fn replay_prompt_word_uses_replay_or_repeat() {
+        assert_eq!(data::replay_prompt_word(false), 0x5935);
+        assert_eq!(data::replay_prompt_word(true), 0x5930);
+        assert_ne!(data::replay_prompt_word(false), 0x5929);
+        assert_ne!(data::replay_prompt_word(true), 0x5929);
     }
 }

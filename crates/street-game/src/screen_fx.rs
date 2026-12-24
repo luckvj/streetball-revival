@@ -402,9 +402,26 @@ pub fn show(
     )>,
 ) {
     // The shown buffer's copy goes on the camera drawn last to the window
-    // (the cameras under it share its picture): a match's sideline camera
-    // wears this update's copy, any other screen's last camera the usual
-    // one. Only one, or the dither would go over the picture twice.
+    // (the cameras under it share its picture): whenever a match's sideline
+    // camera is active on the window, that final camera wears this update's
+    // copy (so Gamebreaker blur and frame-hold work above the 2D HUD camera
+    // too); otherwise any other screen's last camera wears the usual one.
+    // Only one, or the dither would go over the picture twice.
+    let has_sideline = cameras.iter().any(|(_, c, target, _, _, sideline)| {
+        sideline && c.is_active && !matches!(target, Some(bevy::camera::RenderTarget::Image(_)))
+    });
+    let match_copy = has_sideline.then(|| {
+        // The original blends its blur once a 60 Hz frame: a frame
+        // drawn with no new update shows the last picture again.
+        let mut copy = fx.copy();
+        if copy == BLUR && fx.updates == *shown_updates {
+            copy.hold = 1.0;
+        }
+        copy
+    });
+    if has_sideline {
+        *shown_updates = fx.updates;
+    }
     let last = cameras
         .iter()
         .filter(|(_, c, target, ..)| {
@@ -414,18 +431,7 @@ pub fn show(
         .map(|(e, ..)| e);
     for (entity, _, _, copy, layers, sideline) in &cameras {
         let mut camera = commands.entity(entity);
-        let want = (Some(entity) == last).then(|| {
-            if !sideline {
-                return USUAL;
-            }
-            // The original blends its blur once a 60 Hz frame: a frame
-            // drawn with no new update shows the last picture again.
-            let mut copy = fx.copy();
-            if copy == BLUR && fx.updates == *shown_updates {
-                copy.hold = 1.0;
-            }
-            copy
-        });
+        let want = (Some(entity) == last).then(|| match_copy.unwrap_or(USUAL));
         match want {
             Some(want) if copy != Some(&want) => {
                 camera.insert(want);
@@ -438,7 +444,6 @@ pub fn show(
         if !sideline {
             continue;
         }
-        *shown_updates = fx.updates;
         if fx.layers.any() {
             if layers != Some(&fx.layers) {
                 camera.insert(fx.layers);
@@ -485,6 +490,48 @@ mod tests {
         app.world_mut().despawn(top);
         app.update();
         assert_eq!(copy(&app, under), Some(USUAL));
+    }
+
+    #[test]
+    fn match_blur_and_frame_hold_reach_the_2d_camera_above_the_sideline_camera() {
+        let mut app = App::new();
+        let mut fx = ScreenFx::default();
+        fx.gamebreaker(1);
+        for _ in 0..16 {
+            fx.draw();
+        }
+        assert_eq!(fx.copy(), BLUR);
+        app.insert_resource(fx).add_systems(Update, show);
+        let sideline = app
+            .world_mut()
+            .spawn((
+                Camera {
+                    order: 0,
+                    ..default()
+                },
+                crate::view::SidelineCamera,
+            ))
+            .id();
+        let hud = app
+            .world_mut()
+            .spawn(Camera {
+                order: 1,
+                ..default()
+            })
+            .id();
+        app.update();
+        let copy = |app: &App, e: Entity| app.world().get::<ScreenCopy>(e).copied();
+        let mut held = BLUR;
+        held.hold = 1.0;
+        assert_eq!(copy(&app, sideline), None);
+        assert_eq!(copy(&app, hud), Some(BLUR));
+        // Duplicate render frame with no new sim update holds the previous frame.
+        app.update();
+        assert_eq!(copy(&app, hud), Some(held));
+        // A new sim update clears hold again regardless of query iteration order.
+        app.world_mut().resource_mut::<ScreenFx>().draw();
+        app.update();
+        assert_eq!(copy(&app, hud), Some(BLUR));
     }
 
     #[test]
