@@ -4809,6 +4809,8 @@ pub struct ActiveCamera {
     /// staged helper).
     pub roll: f32,
     pub manager: CameraManager,
+    /// The simulation tick whose queued camera draws were loaded.
+    loaded: Option<u64>,
 }
 
 impl Default for ActiveCamera {
@@ -4819,6 +4821,7 @@ impl Default for ActiveCamera {
             lens: CameraLens::Scalar(CAMERA_MODE_ROWS[0].row_word7),
             roll: 0.0,
             manager: CameraManager::new(0),
+            loaded: None,
         }
     }
 }
@@ -4891,7 +4894,7 @@ pub fn step_camera(
     events: Option<Res<crate::game::TickEvents>>,
     running: Option<Res<crate::story::Running>>,
     cheats: Option<Res<setup::MatchCheats>>,
-    (mut active_camera, mut loaded): (ResMut<ActiveCamera>, Local<Option<u64>>),
+    mut active_camera: ResMut<ActiveCamera>,
 ) {
     // A staged script's replay (mode 7) stays on the script's own cameras:
     // the command's, at the script manager's replay frame (`FUN_00336868`);
@@ -4996,14 +4999,14 @@ pub fn step_camera(
     // replaces.
     {
         let live = tape.as_deref().and_then(|t| t.live()).unwrap_or(tick.world);
-        let manager = &mut active_camera.manager;
         // The courtside eyes the update's handlers drew for, once each.
-        let queued = if *loaded != Some(live.tick) {
-            *loaded = Some(live.tick);
+        let queued = if active_camera.loaded != Some(live.tick) {
+            active_camera.loaded = Some(live.tick);
             live.camera_draws.iter().copied().collect()
         } else {
             Default::default()
         };
+        let manager = &mut active_camera.manager;
         manager.placement_random = NativeWideRandom(live.generator().state(), queued);
         manager.coin_random = crate::progression_trace::NativeRandom::new(live.libc);
     }

@@ -337,4 +337,39 @@ mod tests {
         assert!((proj.x - p.x).abs() < 1e-6);
         assert!(proj.z < p.z);
     }
+
+    #[test]
+    fn attach_requires_shadow_style_and_shadow_source() {
+        let mut app = App::new();
+        app.add_plugins(AssetPlugin::default())
+            .init_asset::<Mesh>()
+            .init_asset::<ShadowMaterial>()
+            .add_systems(Update, attach.run_if(resource_exists::<ShadowStyle>));
+        let source = || ShadowSource {
+            positions: vec![Vec3::ZERO; 3],
+            joints: vec![[0; 4]; 3],
+            weights: vec![[1.0, 0.0, 0.0, 0.0]; 3],
+            inverse_bind: Vec::new(),
+            rigid: true,
+            mesh: None,
+        };
+        // Without ShadowStyle, no shadow child is attached.
+        let unstyled = app.world_mut().spawn(source()).id();
+        app.update();
+        assert!(app.world().get::<Children>(unstyled).is_none());
+        // With ShadowStyle, only entities retaining ShadowSource get a shadow child.
+        app.insert_resource(ShadowStyle {
+            direction: Vec3::NEG_Y,
+            colour: [0.1, 0.1, 0.1, 0.5],
+            floor: 0.0,
+        });
+        let kept = app.world_mut().spawn(source()).id();
+        let stripped = app.world_mut().spawn(source()).id();
+        app.world_mut()
+            .entity_mut(stripped)
+            .remove::<ShadowSource>();
+        app.update();
+        assert_eq!(app.world().get::<Children>(kept).map(|c| c.len()), Some(1));
+        assert!(app.world().get::<Children>(stripped).is_none());
+    }
 }

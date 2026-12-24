@@ -397,10 +397,11 @@ pub fn spawn(
     let inverse_bindposes = bindposes.add(inverse_bind.clone());
     let shadow = crate::shadow::ShadowSource::new(
         assets.models.iter().flat_map(|model| {
-            model
-                .meshes
-                .iter()
-                .filter(|m| m.group.as_deref().is_none_or(|g| assets.shows(g)))
+            model.meshes.iter().filter(|m| {
+                m.group
+                    .as_deref()
+                    .is_none_or(|g| assets.shows(g) && matches!(hand_pose(g), None | Some(3 | 9)))
+            })
         }),
         inverse_bind,
     );
@@ -552,5 +553,31 @@ mod native_body_tests {
             native_joint_translation(1, point, body) * 0.5,
             Vec3::new(1.0, 1.5, 3.0)
         );
+    }
+
+    #[test]
+    fn shadow_source_includes_only_default_relaxed_hand_pose() {
+        let mesh = |group: &str, x: f32| street_assets::eagl::Mesh {
+            group: Some(group.to_string()),
+            positions: vec![[x, 0.0, 0.0], [x + 1.0, 0.0, 0.0], [x, 1.0, 0.0]],
+            joints: vec![[0; 4]; 3],
+            weights: vec![[1.0, 0.0, 0.0, 0.0]; 3],
+            indices: vec![0, 1, 2],
+            ..Default::default()
+        };
+        let model = street_assets::eagl::Model {
+            meshes: vec![mesh("ARrelax", 1.0), mesh("ARfist", 50.0)],
+            ..Default::default()
+        };
+        let src = crate::shadow::ShadowSource::new(
+            model.meshes.iter().filter(|m| {
+                m.group
+                    .as_deref()
+                    .is_none_or(|g| matches!(super::hand_pose(g), None | Some(3 | 9)))
+            }),
+            Vec::new(),
+        );
+        assert_eq!(src.positions.len(), 3);
+        assert!(src.positions.iter().all(|p| p.x < 10.0));
     }
 }

@@ -123,6 +123,7 @@ pub fn blend(
     sim: Res<Sim>,
     tape: Option<Res<crate::tape::Tape>>,
     paused: Option<Res<crate::game::Paused>>,
+    intro: Option<Res<crate::intro::MatchIntro>>,
     clock: Res<SmoothClock>,
     time: Res<Time<Real>>,
     mut tracked: Query<(
@@ -133,13 +134,14 @@ pub fn blend(
     )>,
 ) {
     let replaying = tape.as_deref().is_some_and(|t| t.replaying());
+    let intro_active = !crate::intro::finished(intro);
     let paused_on = paused.as_deref().is_some_and(|p| p.on);
-    let enabled = on.is_none_or(|o| o.0.smooth) && !replaying && !paused_on;
+    let enabled = on.is_none_or(|o| o.0.smooth) && !replaying && !intro_active && !paused_on;
     let held = matches!(sim.world.ball.state, street_sim::BallState::Held(_));
     let step = 1.0 / f64::from(street_sim::TICK_HZ);
     let t = ((time.elapsed_secs_f64() - clock.at) / step).clamp(0.0, 1.0) as f32;
     for (mut transform, mut smooth, ball, visibility) in &mut tracked {
-        if replaying || visibility.is_some_and(|v| *v == Visibility::Hidden) {
+        if replaying || intro_active || visibility.is_some_and(|v| *v == Visibility::Hidden) {
             smooth.tick = None;
             continue;
         }
@@ -285,5 +287,64 @@ mod tests {
         world.run_system_once(blend).unwrap();
         assert_eq!(world.get::<Transform>(e).unwrap().translation.x, 1.0);
         assert_eq!(world.get::<Smooth>(e).unwrap().tick, None);
+    }
+
+    #[test]
+    fn blend_clears_during_intro_so_tip_off_does_not_interpolate_from_intro() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let sim_world = street_sim::World::new(
+            street_sim::Hoop::native(),
+            vec![street_sim::Player::new(0, [0.0, 0.0], 0.0)],
+            street_sim::Rules::default(),
+            1,
+        );
+        world.insert_resource(Sim {
+            world: sim_world,
+            inputs: Vec::new(),
+            call: String::new(),
+            pass_style: Vec::new(),
+        });
+        let mut real_time = Time::<Real>::default();
+        real_time.advance_by(std::time::Duration::from_secs_f64(0.004));
+        world.insert_resource(real_time);
+        world.insert_resource(SmoothClock { tick: 0, at: 0.0 });
+        let part = crate::intro::Part {
+            script: 0,
+            plan: street_sim::gamebreaker::SequencePlan {
+                script: 0,
+                kind: 0,
+                frame_count: 10,
+                actors: Vec::new(),
+                curves: Vec::new(),
+                ball_cues: Vec::new(),
+                controls: street_sim::gamebreaker::Controls {
+                    stop: None,
+                    hold: None,
+                    rerun: None,
+                },
+                finishes: Vec::new(),
+            },
+            actors: [None; 7],
+            mirrored: false,
+            hoop: 0,
+            cast_only: true,
+            draws: Vec::new(),
+        };
+        world.insert_resource(crate::intro::MatchIntro::showing(part));
+        let e = world
+            .spawn((Transform::from_xyz(2.0, 0.0, 0.0), Smooth::default()))
+            .id();
+        world.run_system_once(blend).unwrap();
+        assert_eq!(world.get::<Transform>(e).unwrap().translation.x, 2.0);
+        assert_eq!(world.get::<Smooth>(e).unwrap().tick, None);
+        // After the intro finishes and sim steps to tick 1, tip-off pose shows directly.
+        world.remove_resource::<crate::intro::MatchIntro>();
+        world.resource_mut::<Sim>().world.tick = 1;
+        world.resource_mut::<SmoothClock>().tick = 1;
+        world.resource_mut::<SmoothClock>().at = 0.0;
+        world.get_mut::<Transform>(e).unwrap().translation.x = 3.0;
+        world.run_system_once(blend).unwrap();
+        assert_eq!(world.get::<Transform>(e).unwrap().translation.x, 3.0);
     }
 }

@@ -75,6 +75,11 @@ pub struct Tape {
     frames: VecDeque<Frame>,
     /// The live world while a replay shows a recorded one.
     live: Option<SimWorld>,
+    /// Last tick seen by `tape::step`, stored on the resource so it resets
+    /// cleanly on every match entry.
+    last_tick: Option<u64>,
+    /// Held physical buttons per seat from the previous tick.
+    held: Vec<u16>,
 }
 
 impl std::ops::Deref for Tape {
@@ -175,7 +180,6 @@ pub fn step(
         Option<Res<crate::story::Running>>,
         Option<Res<crate::online::Online>>,
     ),
-    (mut last_tick, mut held): (Local<Option<u64>>, Local<Vec<u16>>),
     players: Query<(&SimPlayer, &Transform, Option<&Animator>, Option<&Rig>)>,
     joints: Query<&Transform, Without<SimPlayer>>,
     balls: Query<&Transform, (With<BallView>, Without<SimPlayer>)>,
@@ -234,13 +238,13 @@ pub fn step(
             if let Some((a, _, _)) = tape.shown() {
                 sim.world = a.world.clone();
             }
-        } else if *last_tick != Some(sim.world.tick) {
+        } else if tape.last_tick != Some(sim.world.tick) {
             let frame = draws(&sim.world);
             tape.draw(frame);
-            *last_tick = Some(sim.world.tick);
+            tape.last_tick = Some(sim.world.tick);
         }
     } else {
-        let stepped = last_tick.is_none_or(|t| t != sim.world.tick) && !tape.holds_world();
+        let stepped = tape.last_tick.is_none_or(|t| t != sim.world.tick) && !tape.holds_world();
         let lesson = running
             .as_ref()
             .is_some_and(|r| matches!(r.0, Some(crate::story::Run::School(_))));
@@ -251,11 +255,11 @@ pub fn step(
         // The people's fresh presses (FUN_0012f2c8).
         let mut presses = Vec::new();
         if let Some(control) = control.as_deref().filter(|c| !c.demo) {
-            held.resize(control.seats.len(), 0);
+            tape.held.resize(control.seats.len(), 0);
             for (k, seat) in control.seats.iter().enumerate() {
                 let buttons = seat.physical_buttons.unwrap_or(seat.raw.buttons);
-                let pressed = buttons & !held[k];
-                held[k] = buttons;
+                let pressed = buttons & !tape.held[k];
+                tape.held[k] = buttons;
                 presses.push(Press {
                     team: seat.team,
                     buttons: pressed,
@@ -317,7 +321,7 @@ pub fn step(
                 sim.world = live;
             }
         }
-        *last_tick = Some(sim.world.tick);
+        tape.last_tick = Some(sim.world.tick);
     }
     // Systems that keep out of replays.
     let playing = tape
@@ -462,5 +466,44 @@ mod tests {
         assert!(shown.rotation.angle_between(half) < 1e-5);
         assert!(shown.rotation.angle_between(a.rotation) > 0.04);
         assert!(world.resource::<Replay>().playing.is_some());
+    }
+
+    #[test]
+    fn resetting_tape_clears_last_tick_and_held_buttons() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        let player = street_sim::Player::new(0, [0.0, 0.0], 0.0);
+        let mut sim_world = frame(0).world;
+        sim_world.players = vec![player];
+        let mut control = crate::controls::Control::new(
+            &[(crate::controls::Device::Keyboard, 0)],
+            false,
+            &sim_world,
+        );
+        control.seats[0].physical_buttons = Some(street_sim::button::TRICK);
+        app.insert_resource(Sim {
+            world: sim_world,
+            inputs: Vec::new(),
+            call: String::new(),
+            pass_style: Vec::new(),
+        })
+        .insert_resource(control)
+        .init_resource::<Tape>()
+        .init_resource::<GamebreakerTask>()
+        .init_resource::<Director>()
+        .init_resource::<Replay>()
+        .init_resource::<TickEvents>();
+        app.world_mut().run_system_once(step).unwrap();
+        assert_eq!(app.world().resource::<Tape>().last_tick, Some(0));
+        assert_eq!(
+            app.world().resource::<Tape>().held,
+            vec![street_sim::button::TRICK]
+        );
+        // Resetting Tape (on new match entry) clears both fields cleanly.
+        *app.world_mut().resource_mut::<Tape>() = Tape::default();
+        assert_eq!(app.world().resource::<Tape>().last_tick, None);
+        assert!(app.world().resource::<Tape>().held.is_empty());
+        app.world_mut().run_system_once(step).unwrap();
+        assert_eq!(app.world().resource::<Tape>().last_tick, Some(0));
     }
 }

@@ -416,14 +416,23 @@ fn root_travel(clip: &Clip, looping: bool, a: f32, b: f32) -> Vec3 {
 #[derive(Component)]
 pub struct RefereeView;
 
-/// His update after the simulation's.
-pub fn step(sim: Res<Sim>, clips: Res<GameClips>, mut referee: ResMut<Referee>) {
-    let w = &sim.world;
+fn step_world(
+    w: &street_sim::World,
+    referee: &mut Referee,
+    clip: impl Fn(Part) -> Option<std::sync::Arc<Clip>>,
+) {
     if referee.tick == Some(w.tick) {
         return;
     }
+    referee.step(w.opening_toss, clip);
     referee.tick = Some(w.tick);
-    referee.step(w.opening_toss, |part| clips.clips.get(part.clip()));
+}
+
+/// His update after the simulation's.
+pub fn step(sim: Res<Sim>, clips: Res<GameClips>, mut referee: ResMut<Referee>) {
+    step_world(&sim.world, &mut referee, |part| {
+        clips.clips.get(part.clip())
+    });
 }
 
 /// Draws him: shown or hidden, at his root, playing his clip at its frame
@@ -768,5 +777,26 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn step_records_tick_after_placed_reset() {
+        let mut sim_world = street_sim::World::new(
+            street_sim::Hoop::native(),
+            vec![street_sim::Player::new(0, [0.0, 0.0], 0.0)],
+            street_sim::Rules::default(),
+            1,
+        );
+        sim_world.tick = 1;
+        sim_world.opening_toss = street_sim::OpeningToss::Waiting(street_sim::toss::WAIT_UPDATES);
+        let mut referee = Referee::default();
+        step_world(&sim_world, &mut referee, |_| None);
+        assert_eq!(referee.tick, Some(1));
+        assert!(referee.on_court);
+        let frame_after = referee.frame;
+        let blend_after = referee.blend;
+        step_world(&sim_world, &mut referee, |_| None);
+        assert_eq!(referee.frame, frame_after);
+        assert_eq!(referee.blend, blend_after);
     }
 }

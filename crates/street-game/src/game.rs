@@ -306,6 +306,7 @@ impl Plugin for GamePlugin {
             .init_resource::<crate::loading_view::LoadingScreen>()
             .init_resource::<crate::loading_view::Waits>()
             .init_resource::<crate::hud::HudState>()
+            .init_resource::<CrowdApplied>()
             .init_resource::<AfterGame>()
             .init_resource::<Rematch>()
             .init_resource::<crate::rematch_rules::RematchRules>()
@@ -341,6 +342,8 @@ impl Plugin for GamePlugin {
                     |mut hud: ResMut<crate::hud::HudState>| *hud = default(),
                     |mut fx: ResMut<crate::screen_fx::ScreenFx>| *fx = default(),
                     |mut tick: ResMut<TickEvents>| *tick = default(),
+                    |mut applied: ResMut<CrowdApplied>| *applied = default(),
+                    |mut clock: ResMut<crate::smooth::SmoothClock>| *clock = default(),
                     // The game's start: not finished, all pause-editable options
                     // gathered (including volumes, vibration, camera, layouts,
                     // and Trax) so `spawn_return` saves any in-match change.
@@ -1112,6 +1115,9 @@ fn spawn_overlays(mut commands: Commands) {
 }
 
 /// The crowd's tick: the calls the match's update made at its events
+#[derive(Resource, Default)]
+pub(crate) struct CrowdApplied(pub u64, pub usize);
+
 /// (`street_sim::crowd`, applied once each), then the floor contacts'
 /// calls (`sfx.rs`), which pick from the match's shared generator
 /// (`FUN_0030ca10` draws them from `FUN_003a16b8`) after the update,
@@ -1121,13 +1127,13 @@ pub(crate) fn crowd_step(
     mut rigs: Query<&mut street_render::crowd::CrowdRig>,
     mut sim: ResMut<Sim>,
     mut tape: Option<ResMut<crate::tape::Tape>>,
-    mut applied: Local<(u64, usize)>,
+    mut applied: ResMut<CrowdApplied>,
 ) {
     let w = crate::draws::live(&mut sim, tape.as_deref_mut());
     // The calls stand in the world until its next update clears them: a
     // tick's new ones once each (the intro's cheer comes between updates).
     if applied.0 != w.tick {
-        *applied = (w.tick, 0);
+        *applied = CrowdApplied(w.tick, 0);
     }
     let calls = std::mem::take(&mut w.crowd.calls);
     let picked: Vec<(bool, &[u8])> = calls[applied.1.min(calls.len())..]
@@ -1141,11 +1147,13 @@ pub(crate) fn crowd_step(
 }
 
 pub(crate) fn leave(
+    mut commands: Commands,
     mut time: ResMut<Time<Virtual>>,
     sim: Option<Res<Sim>>,
     session: Option<ResMut<crate::session::Session>>,
 ) {
     time.unpause();
+    commands.remove_resource::<street_render::shadow::ShadowStyle>();
     // The generator runs on from where the match left it, into the next
     // (a rematch's too: `session.rs`).
     if let (Some(sim), Some(mut session)) = (sim, session) {

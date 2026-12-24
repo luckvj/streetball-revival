@@ -5,6 +5,16 @@ its version's part.
 
 ## Unreleased
 
+- **Fix portrait shadows, Win32 USB rumble and focus-loss input, macOS dual-pad promotion, and match-scoped state leaks (`game.rs`, `boards.rs`, `ballers.rs`, `street-render/src/player.rs`, `sony_hid.rs`, `mac_gc.rs`, `referee.rs`, `tape.rs`, `view.rs`, `smooth.rs`).**
+  Removed `ShadowStyle` on match exit and stripped `ShadowSource` from
+  3D portrait models so shadows do not leak onto Baller Breakdown / Create A
+  Baller renders, restricted `ShadowSource` to default relaxed hand meshes,
+  fixed synchronous Win32 `WriteFile` rumble calls plus focus-loss release and
+  disconnect entity cleanup in `sony_hid`, capped `TakeoverTracker` active pads
+  and required consecutive activity in `mac_gc`, fixed `referee::step`'s tick
+  guard around `Referee::placed()`, moved match-scoped `Local`s in `tape`,
+  `view`, and `game` onto reset resources, and cleared `SmoothClock`/`Smooth`
+  across match entry and intros.
 - **Restore Gamebreaker motion blur, fix staged Level 2 camera blend, correct Replay prompt text, and prune cached screen-copy textures (`screen_fx.rs`, `view.rs`, `hud.rs`, `street-render/src/screen_fx.rs`).**
   Applied the match `ScreenCopy` (including `BLUR` and >60 Hz frame-hold) to
   the final 2D camera whenever a `SidelineCamera` is active (updating

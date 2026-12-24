@@ -156,17 +156,22 @@ impl TakeoverTracker {
             self.active.clear();
             return HashSet::new();
         }
+        let max_active = snapshots.len().saturating_sub(gilrs_live_sony_count);
 
         for snap in snapshots {
             if self.active.contains(&snap.id) {
                 continue;
             }
             if snap.state.has_activity() {
-                let count = self.pending_frames.entry(snap.id).or_insert(0);
-                *count = count.saturating_add(1);
-                if *count >= ACTIVATION_FRAMES {
-                    self.active.insert(snap.id);
+                if self.active.len() < max_active {
+                    let count = self.pending_frames.entry(snap.id).or_insert(0);
+                    *count = count.saturating_add(1);
+                    if *count >= ACTIVATION_FRAMES {
+                        self.active.insert(snap.id);
+                    }
                 }
+            } else {
+                self.pending_frames.remove(&snap.id);
             }
         }
         self.active.clone()
@@ -602,6 +607,20 @@ mod tests {
         assert!(tracker.update(&[snap(1, false)], 0).contains(&1));
         // If gilrs starts delivering live input (e.g. USB-C plugged in), stand down.
         assert!(tracker.update(&[snap(1, true)], 1).is_empty());
+    }
+
+    #[test]
+    fn takeover_caps_active_count_and_requires_consecutive_activity() {
+        let mut tracker = TakeoverTracker::default();
+        // Alternating active/idle/active never promotes.
+        assert!(tracker.update(&[snap(1, true)], 0).is_empty());
+        assert!(tracker.update(&[snap(1, false)], 0).is_empty());
+        assert!(tracker.update(&[snap(1, true)], 0).is_empty());
+        // With 1 live gilrs Sony pad and 2 snapshots, at most 1 may be promoted.
+        let mut mixed = TakeoverTracker::default();
+        let both = [snap(1, true), snap(2, true)];
+        assert!(mixed.update(&both, 1).is_empty());
+        assert_eq!(mixed.update(&both, 1).len(), 1);
     }
 
     #[test]

@@ -178,6 +178,49 @@ impl Plugin for SonyHidPlugin {
     }
 }
 
+fn emit_state_diff(
+    entity: Entity,
+    last: &mut State,
+    state: State,
+    raw: &mut MessageWriter<RawGamepadEvent>,
+    buttons: &mut MessageWriter<RawGamepadButtonChangedEvent>,
+    axes: &mut MessageWriter<RawGamepadAxisChangedEvent>,
+) {
+    let mut changed = Vec::new();
+    for (k, &b) in BUTTONS.iter().enumerate() {
+        if state.buttons[k] != last.buttons[k] {
+            changed.push((b, if state.buttons[k] { 1.0 } else { 0.0 }));
+        }
+    }
+    for (k, b) in [GamepadButton::LeftTrigger2, GamepadButton::RightTrigger2]
+        .into_iter()
+        .enumerate()
+    {
+        if state.triggers[k] != last.triggers[k] {
+            changed.push((b, state.triggers[k]));
+        }
+    }
+    for (b, v) in changed {
+        let e = RawGamepadButtonChangedEvent::new(entity, b, v);
+        raw.write(e.into());
+        buttons.write(e);
+    }
+    let sticks = [
+        GamepadAxis::LeftStickX,
+        GamepadAxis::LeftStickY,
+        GamepadAxis::RightStickX,
+        GamepadAxis::RightStickY,
+    ];
+    for (k, axis) in sticks.into_iter().enumerate() {
+        if state.sticks[k] != last.sticks[k] {
+            let e = RawGamepadAxisChangedEvent::new(entity, axis, state.sticks[k]);
+            raw.write(e.into());
+            axes.write(e);
+        }
+    }
+    *last = state;
+}
+
 /// The reports since the last frame into gamepad events, for the pads
 /// gilrs has not connected itself.
 #[allow(clippy::too_many_arguments)]
@@ -213,6 +256,21 @@ fn pump(
     if gilrs_has_sony {
         for (_, pad) in sony.pads.drain() {
             connect(&mut raw, pad.entity, GamepadConnection::Disconnected);
+            commands.entity(pad.entity).despawn();
+        }
+    }
+    if !focused {
+        for pad in sony.pads.values_mut() {
+            if pad.last != State::default() {
+                emit_state_diff(
+                    pad.entity,
+                    &mut pad.last,
+                    State::default(),
+                    &mut raw,
+                    &mut buttons,
+                    &mut axes,
+                );
+            }
         }
     }
     for message in messages {
@@ -225,6 +283,7 @@ fn pump(
                 sony.open.remove(&path);
                 if let Some(pad) = sony.pads.remove(&path) {
                     connect(&mut raw, pad.entity, GamepadConnection::Disconnected);
+                    commands.entity(pad.entity).despawn();
                 }
                 continue;
             }
@@ -262,40 +321,14 @@ fn pump(
         if !focused {
             continue;
         }
-        let (entity, last) = (pad.entity, pad.last);
-        let mut changed = Vec::new();
-        for (k, &b) in BUTTONS.iter().enumerate() {
-            if state.buttons[k] != last.buttons[k] {
-                changed.push((b, if state.buttons[k] { 1.0 } else { 0.0 }));
-            }
-        }
-        for (k, b) in [GamepadButton::LeftTrigger2, GamepadButton::RightTrigger2]
-            .into_iter()
-            .enumerate()
-        {
-            if state.triggers[k] != last.triggers[k] {
-                changed.push((b, state.triggers[k]));
-            }
-        }
-        for (b, v) in changed {
-            let e = RawGamepadButtonChangedEvent::new(entity, b, v);
-            raw.write(e.into());
-            buttons.write(e);
-        }
-        let sticks = [
-            GamepadAxis::LeftStickX,
-            GamepadAxis::LeftStickY,
-            GamepadAxis::RightStickX,
-            GamepadAxis::RightStickY,
-        ];
-        for (k, axis) in sticks.into_iter().enumerate() {
-            if state.sticks[k] != last.sticks[k] {
-                let e = RawGamepadAxisChangedEvent::new(entity, axis, state.sticks[k]);
-                raw.write(e.into());
-                axes.write(e);
-            }
-        }
-        pad.last = state;
+        emit_state_diff(
+            pad.entity,
+            &mut pad.last,
+            state,
+            &mut raw,
+            &mut buttons,
+            &mut axes,
+        );
     }
 }
 
@@ -575,8 +608,11 @@ mod hid {
                 let want = motors.lock().map_or(written, |m| *m);
                 if want != written && !bluetooth && out_length > 0 {
                     let out = super::motors_report(product, out_length, want);
-                    let _ = WriteFile(device.0, Some(&out[..out_length]), None, None);
-                    written = want;
+                    let mut bytes = 0u32;
+                    if WriteFile(device.0, Some(&out[..out_length]), Some(&mut bytes), None).is_ok()
+                    {
+                        written = want;
+                    }
                 }
             }
         }
@@ -690,5 +726,64 @@ mod tests {
         assert_eq!((ds.len(), ds[0], ds[3], ds[4]), (48, 0x02, 100, 200));
         let ds4 = motors_report(0x09cc, 32, [200, 100]);
         assert_eq!((ds4[0], ds4[1], ds4[4], ds4[5]), (0x05, 0x01, 100, 200));
+    }
+
+    #[test]
+    fn focus_loss_releases_held_inputs_and_gone_despawns_entity() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut app = App::new();
+        app.add_message::<RawGamepadEvent>()
+            .add_message::<GamepadConnectionEvent>()
+            .add_message::<RawGamepadButtonChangedEvent>()
+            .add_message::<RawGamepadAxisChangedEvent>()
+            .insert_resource(SonyPads {
+                rx: Mutex::new(rx),
+                open: HashMap::new(),
+                pads: HashMap::new(),
+            })
+            .add_systems(Update, pump);
+        let win = app
+            .world_mut()
+            .spawn(Window {
+                focused: true,
+                ..default()
+            })
+            .id();
+        let mut held = State::default();
+        held.buttons[1] = true; // South
+        held.sticks[0] = 1.0; // LeftStickX
+        tx.send(Message::Opened("pad0".into(), 0x0ce6, Motors::default()))
+            .unwrap();
+        tx.send(Message::Report("pad0".into(), held)).unwrap();
+        app.update();
+        let pad_entity = app.world().resource::<SonyPads>().pads["pad0"].entity;
+        assert_eq!(app.world().resource::<SonyPads>().pads["pad0"].last, held);
+
+        // Losing focus emits release events and clears cached state.
+        app.world_mut().get_mut::<Window>(win).unwrap().focused = false;
+        app.update();
+        assert_eq!(
+            app.world().resource::<SonyPads>().pads["pad0"].last,
+            State::default()
+        );
+        let btn_events: Vec<_> = app
+            .world()
+            .resource::<Messages<RawGamepadButtonChangedEvent>>()
+            .iter_current_update_messages()
+            .map(|e| (e.button, e.value))
+            .collect();
+        let axis_events: Vec<_> = app
+            .world()
+            .resource::<Messages<RawGamepadAxisChangedEvent>>()
+            .iter_current_update_messages()
+            .map(|e| (e.axis, e.value))
+            .collect();
+        assert_eq!(btn_events, vec![(GamepadButton::South, 0.0)]);
+        assert_eq!(axis_events, vec![(GamepadAxis::LeftStickX, 0.0)]);
+
+        // Disconnecting despawns the entity.
+        tx.send(Message::Gone("pad0".into())).unwrap();
+        app.update();
+        assert!(app.world().get_entity(pad_entity).is_err());
     }
 }

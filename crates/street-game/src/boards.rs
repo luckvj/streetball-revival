@@ -1758,11 +1758,14 @@ pub fn star(
         &mut images,
         &mut bindposes,
     );
-    commands.entity(player).insert((
-        street_render::animation::Animator::new(clips.get(crate::clip::CREATE_STAND)),
-        StarPart,
-        DespawnOnExit(Screen::Playing),
-    ));
+    commands
+        .entity(player)
+        .remove::<street_render::shadow::ShadowSource>()
+        .insert((
+            street_render::animation::Animator::new(clips.get(crate::clip::CREATE_STAND)),
+            StarPart,
+            DespawnOnExit(Screen::Playing),
+        ));
     let height = assets.hip_height();
     commands.spawn((
         Camera3d::default(),

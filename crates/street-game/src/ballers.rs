@@ -1655,11 +1655,14 @@ pub fn preview(
         &mut images,
         &mut bindposes,
     );
-    commands.entity(player).insert((
-        street_render::animation::Animator::new(clips.get(viewer_pose(framing))),
-        PreviewPart,
-        DespawnOnExit(crate::Screen::Menu),
-    ));
+    commands
+        .entity(player)
+        .remove::<street_render::shadow::ShadowSource>()
+        .insert((
+            street_render::animation::Animator::new(clips.get(viewer_pose(framing))),
+            PreviewPart,
+            DespawnOnExit(crate::Screen::Menu),
+        ));
     let hips = assets.hip_height();
     // Bone 21's rest place above the hips (the head camera's height,
     // `FUN_002dc0e0` mode 0); the model's origin is at the hips.
