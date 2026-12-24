@@ -319,6 +319,9 @@ impl Plugin for GamePlugin {
                     .run_if(in_state(Screen::Loading)),
             )
             .add_systems(OnEnter(Screen::Returning), spawn_return)
+            .add_systems(OnExit(Screen::Returning), |mut after: ResMut<AfterGame>| {
+                *after = default();
+            })
             .add_systems(
                 Update,
                 (
@@ -344,23 +347,15 @@ impl Plugin for GamePlugin {
                     |mut tick: ResMut<TickEvents>| *tick = default(),
                     |mut applied: ResMut<CrowdApplied>| *applied = default(),
                     |mut clock: ResMut<crate::smooth::SmoothClock>| *clock = default(),
-                    // The game's start: not finished, all pause-editable options
-                    // gathered (including volumes, vibration, camera, layouts,
-                    // and Trax) so `spawn_return` saves any in-match change.
+                    // The game's start: keep `AfterGame` across Pick Up rematches
+                    // (which skip `Screen::Returning`) so earlier finished games
+                    // and Pause edits are still saved when a later rematch is quit.
                     |mut after: ResMut<AfterGame>,
                      opts: Res<crate::options::Options>,
                      sound: Res<crate::audio::AudioSettings>,
                      pads: Res<crate::pads::PadSettings>,
                      setup: Res<setup::MatchSetup>| {
-                        *after = AfterGame {
-                            options: Some(crate::options::gather(
-                                &opts.0,
-                                &sound,
-                                &pads,
-                                setup.rules.difficulty,
-                            )),
-                            ..default()
-                        };
+                        init_after_game(&mut after, &opts.0, &sound, &pads, setup.rules.difficulty);
                     },
                 )
                     .chain(),
@@ -880,16 +875,13 @@ fn load_after_a_frame(world: &mut World, mut frames: Local<u32>, mut since: Loca
                     .first_player()
                     .unwrap_or(0);
                 let seen = school::pages_seen(&world.resource::<crate::story::Save>().story);
-                let page = school::stage_world(
+                school::stage_world(
                     &mut world.resource_mut::<Sim>().world,
                     lesson,
                     selected,
                     seen,
                     &[],
                 );
-                if let Some(mut narration) = world.get_resource_mut::<crate::audio::Narration>() {
-                    narration.launch(lesson, page);
-                }
             }
             let next = if crate::online::mark_loaded(world) {
                 Screen::Lobby
@@ -1194,7 +1186,11 @@ pub fn step_sim(
     // The lesson menu and a tutorial page hold the School's gameplay
     // (`FUN_002b9988`, `FUN_002bb338`: `FUN_0033d380(0x19d2)` suspends its
     // task groups until a lesson launches or the page closes).
-    if menu.as_ref().is_some_and(|m| m.open) || page.as_ref().is_some_and(|p| p.open.is_some()) {
+    let in_school = matches!(running.0, Some(story::Run::School(_)));
+    if in_school
+        && (menu.as_ref().is_some_and(|m| m.open)
+            || page.as_ref().is_some_and(|p| p.open.is_some()))
+    {
         return;
     }
     // The replay manager holds the gameplay while a replay plays
@@ -1773,14 +1769,34 @@ fn pause(
     }
 }
 
+fn init_after_game(
+    after: &mut AfterGame,
+    opts: &street_sim::records::Settings,
+    sound: &crate::audio::AudioSettings,
+    pads: &crate::pads::PadSettings,
+    difficulty: street_sim::Difficulty,
+) {
+    after
+        .options
+        .get_or_insert_with(|| crate::options::gather(opts, sound, pads, difficulty));
+}
+
 /// Street School's game opens on its lesson menu (`FUN_002b1ae8`: the
 /// School's HUD focuses the menu's list on its first row), with no intro.
 fn open_school_menu(
     running: Res<crate::story::Running>,
     save: Res<crate::story::Save>,
     mut menu: ResMut<crate::school_menu::LessonMenu>,
+    mut prompt: ResMut<crate::school_prompt::Prompt>,
+    mut page: ResMut<crate::school_prompt::Page>,
+    mut narration: Option<ResMut<crate::audio::Narration>>,
 ) {
     *menu = default();
+    *prompt = default();
+    *page = default();
+    if let Some(narration) = narration.as_deref_mut() {
+        *narration = default();
+    }
     if let Some(story::Run::School(lesson)) = running.0 {
         menu.open_on(lesson, save.story.school);
     }
@@ -1857,11 +1873,12 @@ fn school_menu_keys(
 fn school_page_keys(
     input: MenuInput,
     paused: Res<Paused>,
+    running: Res<crate::story::Running>,
     mut page: ResMut<crate::school_prompt::Page>,
     mut sim: ResMut<Sim>,
     narration: Option<ResMut<crate::audio::Narration>>,
 ) {
-    if page.open.is_none() || paused.open() {
+    if !matches!(running.0, Some(story::Run::School(_))) || page.open.is_none() || paused.open() {
         return;
     }
     if input.cross() {
@@ -1893,6 +1910,7 @@ fn draw_school_menu(
     menu: Res<crate::school_menu::LessonMenu>,
     page: Res<crate::school_prompt::Page>,
     paused: Res<Paused>,
+    running: Res<crate::story::Running>,
     save: Res<crate::story::Save>,
     (setup, disc, hud_art): (
         Res<setup::MatchSetup>,
@@ -1916,6 +1934,11 @@ fn draw_school_menu(
     )>,
 ) {
     let mut out = Vec::new();
+    let in_school = matches!(running.0, Some(story::Run::School(_)));
+    if !in_school {
+        crate::school_menu::show(&mut commands, &mut slots, &out);
+        return;
+    }
     if let (Some(_), false, Some(look), Some(gm)) =
         (page.open, paused.open(), look.as_deref(), gm.as_deref())
     {
@@ -3829,5 +3852,80 @@ mod tests {
             ),
             5
         );
+    }
+
+    #[test]
+    fn open_school_menu_clears_stale_school_overlays_and_narration() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.insert_resource(crate::story::Running(None));
+        world.insert_resource(crate::story::Save {
+            path: Default::default(),
+            story: Default::default(),
+            last_error: None,
+        });
+        let menu = crate::school_menu::LessonMenu {
+            open: true,
+            ..Default::default()
+        };
+        world.insert_resource(menu);
+        let mut prompt = crate::school_prompt::Prompt::default();
+        prompt.launch(0);
+        world.insert_resource(prompt);
+        let page = crate::school_prompt::Page {
+            open: Some(street_sim::school::page::TURBO),
+            ..default()
+        };
+        world.insert_resource(page);
+        let mut narration = crate::audio::Narration::default();
+        narration.launch(0, Some(street_sim::school::page::TURBO));
+        world.insert_resource(narration);
+        world.run_system_once(open_school_menu).unwrap();
+        assert!(!world.resource::<crate::school_menu::LessonMenu>().open);
+        assert!(
+            world
+                .resource::<crate::school_prompt::Page>()
+                .open
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn init_after_game_preserves_finished_and_baseline_across_rematch() {
+        let mut after = AfterGame::default();
+        let mut opts = street_sim::records::Settings::default();
+        let mut sound = crate::audio::AudioSettings {
+            music: 5,
+            ..default()
+        };
+        let pads = crate::pads::PadSettings::default();
+        init_after_game(
+            &mut after,
+            &opts,
+            &sound,
+            &pads,
+            street_sim::Difficulty::Medium,
+        );
+        after.finished = true;
+        sound.music = 8;
+        opts.replays = 0;
+        // Re-entering Playing on a rematch keeps finished = true and original baseline.
+        init_after_game(
+            &mut after,
+            &opts,
+            &sound,
+            &pads,
+            street_sim::Difficulty::Medium,
+        );
+        assert!(after.finished);
+        let now = crate::options::gather(&opts, &sound, &pads, street_sim::Difficulty::Medium);
+        let changed = after.options.is_some_and(|o| o != now);
+        assert!(changed);
+        assert!(crate::card::saves_after_game(
+            crate::loading::Mode::PickUp,
+            after.finished,
+            changed,
+            false
+        ));
     }
 }

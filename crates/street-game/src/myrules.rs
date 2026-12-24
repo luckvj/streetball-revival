@@ -157,7 +157,7 @@ impl Edit {
             ..Edit::default()
         };
         match rules.goal {
-            Goal::Points(n) => edit.points = n,
+            Goal::Points(n) => edit.points = n.clamp(POINTS.1, POINTS.2),
             Goal::TrickPoints(n) => edit.trick_points = n,
             Goal::Gamebreaker(l) => edit.level2 = l >= 2,
         }
@@ -879,5 +879,16 @@ mod tests {
         assert_eq!(e.flash[1], -1);
         e.tick();
         assert_eq!(e.flash[1], -1);
+    }
+
+    #[test]
+    fn from_rules_clamps_points_to_legal_range() {
+        let mut r = Rules {
+            goal: Goal::Points(99),
+            ..Default::default()
+        };
+        assert_eq!(Edit::from_rules(&r).points, POINTS.2);
+        r.goal = Goal::Points(0);
+        assert_eq!(Edit::from_rules(&r).points, POINTS.1);
     }
 }

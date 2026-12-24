@@ -1798,7 +1798,16 @@ fn navigate(
     // Keep each controller's rolling code independent of the other people.
     if page == Page::Users {
         let mut consumed = false;
+        let mode = user_setup_cheat_mode(
+            menus.school_user_setup,
+            menus.league_user_setup,
+            setup.watch,
+        );
         for &device in &devices {
+            if !user_seat_ready(&setup.seats, &menus.user_stages, device) {
+                cheat_entries.0.remove(&device);
+                continue;
+            }
             let entry = cheat_entries.0.entry(device).or_default();
             let held = match device {
                 Device::Keyboard => input.keys.pressed(KeyCode::KeyQ),
@@ -1807,7 +1816,6 @@ fn navigate(
                     .get(e)
                     .is_ok_and(|(_, p)| p.pressed(GamepadButton::LeftTrigger)),
             };
-            let mode = if setup.watch { 1 } else { 2 };
             if held != entry.is_held() {
                 entry.handle_action(mode, if held { 0x31 } else { 0x35 });
             }
@@ -3084,6 +3092,7 @@ fn navigate(
             menus.league_user_setup = false;
             menus.school_user_setup = false;
             menus.online.hosting = false;
+            setup.rules = pickup_rules(&setup.rules);
             // Whoever picked Pick Up Game starts on the home side.
             setup.demo = false;
             if setup.seats.is_empty() {
@@ -3133,6 +3142,7 @@ fn navigate(
         (Page::PcSettings, options::pc::ONLINE) => menus.push(Page::Online, 0),
         (Page::PcSettings, options::pc::WATCH) => {
             menus.online.hosting = false;
+            setup.rules = pickup_rules(&setup.rules);
             setup.seats.clear();
             setup.demo = true;
             push_choose_team(&mut menus, &disc, &save.story, setup.teams[0], 0);
@@ -8514,6 +8524,31 @@ fn saved_names(story: &story::Story, setup: &MatchSetup, k: usize) -> Vec<String
         .collect()
 }
 
+/// Standard Pick Up defaults (`FUN_001ded20`), keeping difficulty and cheats.
+fn pickup_rules(base: &Rules) -> Rules {
+    Rules::from_setup(0, 2, 21, [0, 0], base)
+}
+
+/// Game mode passed to `cheats::EntryState::handle_action` on User Setup.
+fn user_setup_cheat_mode(school_user_setup: bool, league_user_setup: bool, watch: bool) -> u32 {
+    if school_user_setup || watch {
+        1
+    } else if league_user_setup {
+        4
+    } else {
+        2
+    }
+}
+
+/// Only seated controllers whose User Setup column is `Ready` may enter cheats.
+fn user_seat_ready(seats: &[(Device, usize)], stages: &[UserStage], device: Device) -> bool {
+    seats
+        .iter()
+        .position(|&(d, _)| d == device)
+        .and_then(|k| stages.get(k))
+        .is_some_and(|&s| s == UserStage::Ready)
+}
+
 /// The keyboard opens for seat `k`, its cursor on DONE over the default
 /// name (`FUN_0023c7b8`).
 fn begin_typing(menus: &mut Menus, typing: &mut Typing, k: usize) {
@@ -9816,5 +9851,60 @@ mod tests {
         assert_eq!(clamp_pick(3, 1, 1), (0, 0));
         // Scrolling down past the visible window advances `first`.
         assert_eq!(clamp_pick(6, 0, 8), (6, 2));
+    }
+
+    #[test]
+    fn pickup_rules_and_user_setup_cheat_gates() {
+        let mut stale = Rules::from_setup(
+            2,
+            1,
+            12,
+            [0, 5],
+            &Rules {
+                difficulty: Difficulty::Hard,
+                unlimited_turbo: true,
+                ..Default::default()
+            },
+        );
+        stale.goal = street_sim::Goal::Points(99);
+        let reset = pickup_rules(&stale);
+        assert_eq!(reset.goal, street_sim::Goal::Points(21));
+        assert_eq!(reset.shot_clock, Some(24.0));
+        assert_eq!(reset.spot, [0, 0]);
+        assert!(!reset.dunks_only);
+        assert_eq!(reset.difficulty, Difficulty::Hard);
+        assert!(reset.unlimited_turbo);
+
+        // Street School disables cheat entry; League passes mode 4; Pick Up mode 2.
+        assert_eq!(user_setup_cheat_mode(true, false, false), 1);
+        assert_eq!(user_setup_cheat_mode(false, false, true), 1);
+        assert_eq!(user_setup_cheat_mode(false, true, false), 4);
+        assert_eq!(user_setup_cheat_mode(false, false, false), 2);
+        let mut entry = crate::cheats::EntryState::default();
+        assert!(!entry.handle_action(1, 0x31).consumed);
+        assert!(
+            entry
+                .handle_action(1, crate::cheats::Button::Square.action())
+                .feedback
+                .is_none()
+        );
+
+        // Cheat chords are only accepted once the controller's seat is Ready.
+        let seats = [(Device::Keyboard, 0)];
+        assert!(!user_seat_ready(
+            &seats,
+            &[UserStage::START],
+            Device::Keyboard
+        ));
+        assert!(!user_seat_ready(
+            &seats,
+            &[UserStage::Pick { at: 0, first: 0 }],
+            Device::Keyboard
+        ));
+        assert!(user_seat_ready(
+            &seats,
+            &[UserStage::Ready],
+            Device::Keyboard
+        ));
     }
 }

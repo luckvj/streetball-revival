@@ -286,6 +286,12 @@ pub fn completion_rewards_for_setup(
 pub const NETS: usize = 16;
 pub const LAKERS: usize = 11;
 
+/// Rules for Street School: 99 points (unreachable; each lesson ends on its
+/// own callback) while preserving the player's difficulty and active cheats.
+pub fn school_rules(base: &street_sim::Rules) -> street_sim::Rules {
+    street_sim::Rules::from_setup(0, 2, 99, [0, 0], base)
+}
+
 /// The School's one game (`FUN_001dba68` mode 1, `FUN_001db968`): court 0
 /// (`FUN_001dbc88(.., 0)`), the Nets against the Lakers, the person on the
 /// Lakers (side 1, as the School's captures hold it); native lesson
@@ -294,11 +300,7 @@ pub fn prepare(
     disc: &crate::setup::Disc,
     setup: &mut crate::setup::MatchSetup,
 ) -> Result<(), String> {
-    setup.rules = street_sim::Rules::default();
-    // 99 to win is unreachable: each lesson ends itself on the pass or the
-    // failure callback (the game side drives both), and the game runs
-    // until it is quit or every lesson is done.
-    setup.rules.goal = street_sim::Goal::Points(99);
+    setup.rules = school_rules(&setup.rules);
     setup.court = disc
         .courts
         .first()
@@ -318,4 +320,22 @@ pub fn prepare(
         seat.1 = 1;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn school_rules_preserves_difficulty_and_cheats() {
+        let base = street_sim::Rules {
+            difficulty: street_sim::Difficulty::Hard,
+            unlimited_turbo: true,
+            ..Default::default()
+        };
+        let rules = school_rules(&base);
+        assert_eq!(rules.goal, street_sim::Goal::Points(99));
+        assert_eq!(rules.difficulty, street_sim::Difficulty::Hard);
+        assert!(rules.unlimited_turbo);
+    }
 }

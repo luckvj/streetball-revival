@@ -5,6 +5,15 @@ its version's part.
 
 ## Unreleased
 
+- **Reset Street School overlays and mode rules, keep rematch card saves, and gate User Setup cheats (`game.rs`, `school.rs`, `menu.rs`, `myrules.rs`).**
+  Cleared `school_prompt::Page`, `Prompt`, and `audio::Narration` on match
+  entry and gated School overlay systems on `Run::School`, removed premature
+  Lesson 0 narration before picking a lesson, preserved difficulty/cheats in
+  `school::prepare` while resetting Pick Up / Watch rules to standard 21-point
+  defaults (and clamped `myrules::Edit::from_rules` points), kept `AfterGame`
+  across Pick Up rematches until leaving `Screen::Returning`, and gated User
+  Setup cheat chords to `UserStage::Ready` while disabling cheats in Street
+  School.
 - **Fix portrait shadows, Win32 USB rumble and focus-loss input, macOS dual-pad promotion, and match-scoped state leaks (`game.rs`, `boards.rs`, `ballers.rs`, `street-render/src/player.rs`, `sony_hid.rs`, `mac_gc.rs`, `referee.rs`, `tape.rs`, `view.rs`, `smooth.rs`).**
   Removed `ShadowStyle` on match exit and stripped `ShadowSource` from
   3D portrait models so shadows do not leak onto Baller Breakdown / Create A
