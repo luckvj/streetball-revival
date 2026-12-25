@@ -131,43 +131,46 @@ impl World {
             self.refill_shot_clock();
         }
         let other = 1 - self.possession.min(1);
-        if self.clock.loose {
-            if holder.is_none()
-                && (12.0 <= self.ball.position[1] || !matches!(state, ball::REBOUND | ball::LOOSE))
-            {
-                return;
-            }
-            self.shot_clock_violation();
-            self.clock.loose = false;
-            self.start_restart(other);
-            return;
-        }
-        if self.clock.pass {
-            match holder {
-                None if !matches!(state, ball::LOOSE | ball::REBOUND) => return,
-                Some(h) if self.clock_shooting(h) || self.clock_passing(h) => return,
-                _ => {}
-            }
-            self.clock.pass = false;
-            self.start_restart(other);
-            return;
-        }
-        if self.clock.shot {
-            let over = match holder {
-                None => state != ball::SHOT,
-                Some(h) => !self.clock_shooting(h),
-            };
-            if !over {
-                return;
-            }
-            self.shot_clock_violation();
-            self.clock.shot = false;
-            if holder.is_some_and(|h| self.clock_passing(h)) {
-                self.clock.pass = true;
-            } else {
+        if self.phase == crate::Phase::Live && self.game_phase.live() {
+            if self.clock.loose {
+                if holder.is_none()
+                    && (12.0 <= self.ball.position[1]
+                        || !matches!(state, ball::REBOUND | ball::LOOSE))
+                {
+                    return;
+                }
+                self.shot_clock_violation();
+                self.clock.loose = false;
                 self.start_restart(other);
+                return;
             }
-            return;
+            if self.clock.pass {
+                match holder {
+                    None if !matches!(state, ball::LOOSE | ball::REBOUND) => return,
+                    Some(h) if self.clock_shooting(h) || self.clock_passing(h) => return,
+                    _ => {}
+                }
+                self.clock.pass = false;
+                self.start_restart(other);
+                return;
+            }
+            if self.clock.shot {
+                let over = match holder {
+                    None => state != ball::SHOT,
+                    Some(h) => !self.clock_shooting(h),
+                };
+                if !over {
+                    return;
+                }
+                self.shot_clock_violation();
+                self.clock.shot = false;
+                if holder.is_some_and(|h| self.clock_passing(h)) {
+                    self.clock.pass = true;
+                } else {
+                    self.start_restart(other);
+                }
+                return;
+            }
         }
         let side = self.possession as i32;
         if side != self.clock.side {
@@ -256,5 +259,38 @@ mod tests {
         w.shot_clock_violation();
         assert!(w.camera_draws.is_empty());
         assert_eq!(w.generator(), &expected);
+    }
+
+    #[test]
+    fn buzzer_beater_basket_does_not_trigger_violation_or_clobber_game_over() {
+        let mut w = crate::World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [20.0, 0.0], 0.0),
+                crate::Player::new(1, [-20.0, 0.0], 0.0),
+            ],
+            crate::Rules {
+                shot_clock: Some(24.0),
+                ..crate::Rules::default()
+            },
+            7,
+        );
+        w.phase = crate::Phase::Live;
+        w.game_phase.phase = crate::game_phase::phase::FRONT_COURT;
+        w.possession = 0;
+        w.score = [20, 0];
+        w.teams[0].meter = 20_000;
+        w.clock.shot = true;
+        w.ball.state = crate::BallState::Loose;
+        w.score_basket(0, crate::Basket::Jumper { long: false });
+        w.step_shot_clock();
+        assert_eq!(w.phase, crate::Phase::Over { winner: 0 });
+        assert!(
+            !w.events
+                .iter()
+                .any(|e| matches!(e, crate::Event::ShotClockViolation { .. }))
+        );
+        assert!(!w.clock.shot && !w.clock.loose && !w.clock.pass);
+        assert!(w.teams[0].meter >= 20_000);
     }
 }

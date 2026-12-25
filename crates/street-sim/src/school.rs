@@ -709,16 +709,16 @@ impl Run {
         }
         // Slot 39 (`FUN_00148378`): a bounce leg ends.
         if let Some(pass) = before.pass
-            && !matches!(pass.via, Via::Direct)
+            && let Some(kind) = match pass.via {
+                Via::Head { .. } => Some(0),
+                Via::Glass { .. } => Some(1),
+                Via::Direct | Via::Floor => None,
+            }
             && world.ball.pass.is_some_and(|after| {
                 after.from == pass.from && after.to == pass.to && after.via == Via::Direct
             })
         {
-            run.bounce = Some(match pass.via {
-                Via::Head { .. } => 0,
-                Via::Glass { .. } => 1,
-                Via::Direct | Via::Floor => unreachable!(),
-            });
+            run.bounce = Some(kind);
         }
         // Slot 62 (`FUN_00337250`): Level 2's staged sequence ends.
         if run.staged && before.sequence && world.sequence.is_none() {
@@ -884,7 +884,7 @@ impl Run {
                         *word = fade || name.contains("fadeaway");
                     }
                 }
-                Action::Dunking { .. } => {
+                Action::Dunking { .. } | Action::Layup { .. } => {
                     if let Some(word) = run.fades.get_mut(k) {
                         *word = false;
                     }
@@ -1515,5 +1515,93 @@ mod tests {
         assert!((140..=146).contains(&plain), "{plain}");
         let paged = start_after(true).expect("the restart ends");
         assert!((50..=60).contains(&paged), "{paged}");
+    }
+
+    #[test]
+    fn floor_to_direct_pass_transition_does_not_panic() {
+        let mut p0 = Player::new(0, [0.0, 0.0], 0.0);
+        p0.team = 0;
+        let mut p1 = Player::new(0, [5.0, 0.0], 0.0);
+        p1.team = 0;
+        let mut w = World::new(Hoop::native(), vec![p0, p1], Rules::default(), 1);
+        w.people = vec![true, false];
+        let before = Before {
+            live: true,
+            pass: Some(Pass {
+                from: 0,
+                to: 1,
+                tried: 0,
+                via: Via::Floor,
+                catch: crate::ball::NO_CATCH,
+                since: 0,
+            }),
+            sequence: false,
+            restart: false,
+        };
+        w.ball.pass = Some(Pass {
+            from: 0,
+            to: 1,
+            tried: 0,
+            via: Via::Direct,
+            catch: crate::ball::NO_CATCH,
+            since: 1,
+        });
+        let mut run = Run::default();
+        assert_eq!(run.advance(18, before, &w), None);
+        assert_eq!(run.active.as_ref().unwrap().bounce, None);
+    }
+
+    #[test]
+    fn lesson_13_clears_fadeaway_flag_on_layup() {
+        let mut w = World::new(
+            Hoop::native(),
+            vec![Player::new(0, [0.0, 0.0], 0.0)],
+            Rules::default(),
+            1,
+        );
+        w.people = vec![true];
+        w.game_phase.phase = game_phase::phase::FRONT_COURT;
+        w.players[0].action = Action::Shooting {
+            hoop: 1,
+            elapsed: 0.0,
+            gamebreaker: 0,
+            fade: true,
+            tick: 0,
+            script: 0,
+            release: 30,
+            check: 0,
+            end: 40,
+            gate: 0,
+            latest: 0,
+            stall: 0,
+            landed: 0,
+        };
+        let mut run = Run::default();
+        let before = Before::new(&w);
+        run.advance(13, before, &w);
+        run.active.as_mut().unwrap().armed = true;
+        assert!(run.active.as_ref().unwrap().fades[0]);
+
+        w.players[0].action = Action::Layup {
+            hoop: 1,
+            elapsed: 0.0,
+            from: [0.0, 0.0],
+            to: [0.0, 0.0],
+            tick: 0,
+            release: 10,
+            end: 20,
+            row: 0,
+        };
+        run.advance(13, Before::new(&w), &w);
+        assert!(!run.active.as_ref().unwrap().fades[0]);
+
+        w.events.push(Event::Score {
+            team: 0,
+            player: 0,
+            points: 1,
+            basket: Basket::Layup,
+        });
+        assert_eq!(run.advance(13, Before::new(&w), &w), None);
+        assert_eq!(run.pending(), None);
     }
 }

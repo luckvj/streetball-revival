@@ -1201,6 +1201,7 @@ impl World {
             {
                 self.ball.drop_loose();
                 self.ball.velocity = [0.0, -8.0, 0.0];
+                self.stats.shot(player, self.players[player].team, false);
                 self.score_basket(
                     player,
                     Basket::Gamebreaker {
@@ -1412,6 +1413,7 @@ impl World {
             tried: 0,
             slam: None,
         };
+        self.stats.shot(player, self.players[player].team, long);
         self.ball.position = hand;
         if dunking {
             let middle = [rim[0], crate::shooting::NATIVE_AIM_HEIGHT, rim[2]];

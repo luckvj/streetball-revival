@@ -105,7 +105,7 @@ impl World {
         // The zone is the ball's place as he lets it go (ball+0x30 into
         // `0x3d6590`, `0x173fc0`): across by the hoop's side, and z.
         let [x, _, z] = from;
-        a.zone = (23.0..=32.5).contains(&(side * x).abs()) && z.abs() <= 8.0;
+        a.zone = (23.0..=32.5).contains(&(side * x)) && z.abs() <= 8.0;
         self.ball.throw(
             from,
             point,
@@ -119,6 +119,7 @@ impl World {
                 since: self.tick,
             },
         );
+        self.after_throw(i, i, crate::PassStyle::Glass);
         self.players[i].barred = toss_bar();
         // Callback 32: the finish by his slot-0 dunk.
         let id = self.players[i]
@@ -380,5 +381,52 @@ impl World {
             hand[1] + flight * v[1] + g * 0.5 * flight * flight,
             hand[2] + flight * v[2],
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advanced_tick_emits_glass_self_pass_and_rejects_backcourt_zone() {
+        let mut p = crate::Player::new(0, [26.0, 0.0], 0.0);
+        p.ratings.reach = 6.0;
+        let mut w = World::new(crate::tests::hoops(), vec![p], crate::Rules::default(), 7);
+        w.ball.state = BallState::Held(0);
+        w.ball.position = [-26.0, 6.0, 0.0];
+        w.start_advanced(0);
+        for _ in 0..timing::ADVANCED_TOSS_TICK {
+            w.events.clear();
+            w.advanced_tick(0);
+        }
+        assert!(w.events.iter().any(|e| matches!(
+            e,
+            crate::Event::Pass {
+                from: 0,
+                to: 0,
+                style: crate::PassStyle::Glass
+            }
+        )));
+        // A ball released in the backcourt (negative side * x) must not enter the zone.
+        assert!(!w.advanced.unwrap().zone);
+
+        // Frontcourt release (positive side * x in 23.0..=32.5) does enter the zone.
+        let mut p2 = crate::Player::new(0, [26.0, 0.0], 0.0);
+        p2.ratings.reach = 6.0;
+        let mut w2 = World::new(crate::tests::hoops(), vec![p2], crate::Rules::default(), 7);
+        let hoop = target_hoop(0);
+        let side = if w2.rim_spot(hoop)[0] >= 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        w2.ball.state = BallState::Held(0);
+        w2.ball.position = [side * 26.0, 6.0, 0.0];
+        w2.start_advanced(0);
+        for _ in 0..timing::ADVANCED_TOSS_TICK {
+            w2.advanced_tick(0);
+        }
+        assert!(w2.advanced.unwrap().zone);
     }
 }

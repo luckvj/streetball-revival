@@ -4352,7 +4352,9 @@ impl World {
         let (p, q) = (&self.players[i], &self.players[h]);
         // A person's swipe steals on 99 in the Steal and Dive lessons (game
         // vt+0xb4 8, 16, `0x16d0fc..0x16d15c`).
-        let steals = if matches!(self.lesson, Some(8 | 16)) && self.people[i] {
+        let steals = if matches!(self.lesson, Some(8 | 16))
+            && self.people.get(i).copied().unwrap_or(false)
+        {
             99
         } else {
             (p.ratings.steals * 99.0).round().clamp(0.0, 99.0) as i32
@@ -4609,8 +4611,14 @@ impl World {
         }
         if matches!(self.phase, Phase::Over { .. }) {
             // The trick points just won it.
+            self.clock.loose = false;
+            self.clock.pass = false;
+            self.clock.shot = false;
         } else if self.basket_wins(team, basket) {
             self.phase = Phase::Over { winner: team };
+            self.clock.loose = false;
+            self.clock.pass = false;
+            self.clock.shot = false;
             self.events.push(Event::GameOver { winner: team });
             self.basket_bars_and_faces(player, kind);
         } else {
@@ -4811,6 +4819,9 @@ impl World {
     /// six, the rewrite's dead ball counts down to its own inbound.
     pub(crate) fn start_restart(&mut self, team: usize) {
         self.timed_dead_ball = false;
+        self.clock.loose = false;
+        self.clock.pass = false;
+        self.clock.shot = false;
         self.game_phase.start_restart(team);
         self.possession = team;
         self.phase = Phase::DeadBall {

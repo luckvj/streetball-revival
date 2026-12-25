@@ -439,7 +439,7 @@ impl Records {
             c_qsort(&mut self.win_rows, &|a: &WinRow, b: &WinRow| {
                 share(b.wins, b.losses).wrapping_sub(share(a.wins, a.losses))
             });
-            return Some(at);
+            return self.win_rows.iter().position(|r| same_name(&r.name, name));
         }
         if games < WIN_GAMES {
             return None;
@@ -1253,5 +1253,14 @@ mod tests {
         assert_eq!(legacy_decoded.display_mode(), DISPLAY_BORDERLESS);
         assert!(legacy_decoded.full_screen);
         assert_eq!(Records::decode(&[1, 0]), None);
+    }
+
+    #[test]
+    fn offer_win_returns_post_sort_index_when_overtaking() {
+        let mut r = Records::default();
+        assert_eq!(r.offer_win("KAY", 9, 1), Some(0));
+        assert_eq!(r.offer_win("JAY", 6, 4), Some(1));
+        assert_eq!(r.offer_win("JAY", 10, 0), Some(0));
+        assert_eq!(r.win_rows[0].name, "JAY");
     }
 }

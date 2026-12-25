@@ -5,6 +5,18 @@ its version's part.
 
 ## Unreleased
 
+- **Fix advanced dunk pass events, buzzer-beater shot-clock violations, Street School edge cases, `offer_win` return index, staged shot stats, Vol. 2 trophy career check, and `swipe_lands` bounds (`advanced.rs`, `shot_clock.rs`, `lib.rs`, `school.rs`, `records.rs`, `street.rs`, `story.rs`).**
+  Emitted `after_throw` (`Event::Pass` / `post_pass_thrown`) on advanced dunk
+  self-tosses and dropped `.abs()` from the frontcourt zone check so Street
+  School Lesson 21 completes cleanly; cleared shot-clock wait flags on
+  `Phase::Over`/`start_restart` and gated wait violation handling on live play
+  so buzzer-beater baskets do not trigger bogus violations or clobber game
+  over; replaced the `Via::Floor` `unreachable!()` panic in `school::Run::advance`
+  and cleared `run.fades` on `Action::Layup`; returned the post-sort rank from
+  `Records::offer_win`; recorded `stats::shot` on staged Level 2 shots and
+  carried dunks; required legend completion and max reputation in the same
+  career for the fourth trophy; and bounds-checked `self.people` in
+  `swipe_lands`.
 - **Fix `street-render` gloss cache leak, shadow bounds/projection math, texture reuse, `hires::swap` alpha checks, `props` material key, `end_tail`, and minor guards (`gloss.rs`, `shadow.rs`, `convert.rs`, `court.rs`, `crowd.rs`, `player.rs`, `props.rs`, `animation.rs`, `app.rs`).**
   Pruned unreferenced `GlossMaterial` cache entries in `gloss::apply` without
   waiting for `SpecularMaps` changes; bounds-checked `ShadowSource` indices and

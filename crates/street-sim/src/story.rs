@@ -1782,12 +1782,11 @@ impl Story {
         let league = self.league_rewarded;
         let legend =
             self.legend_complete() || self.careers.iter().flatten().any(Career::legend_complete);
-        let legendary = self.reputation_level() == REP_MAX_LEVEL
-            || self
-                .careers
-                .iter()
-                .flatten()
-                .any(|c| c.reputation / REP_LEVEL_SIZE >= i16::from(REP_MAX_LEVEL));
+        let legend_both = |c: &Career| {
+            c.legend_complete() && c.reputation / REP_LEVEL_SIZE >= i16::from(REP_MAX_LEVEL)
+        };
+        let legendary = (self.legend_complete() && self.reputation_level() == REP_MAX_LEVEL)
+            || self.careers.iter().flatten().any(legend_both);
         [
             school,
             league,
@@ -4297,5 +4296,25 @@ mod tests {
         assert_eq!(s.trophies(), [true, true, true, true]);
         assert!(!s.trophy_rewards().is_empty());
         assert!(s.owned.contains(&34));
+    }
+
+    #[test]
+    fn vol2_trophy_requires_events_and_max_rep_in_the_same_career() {
+        let mut s = Story::default();
+        assert!(s.start_career(0, 200));
+        for (ev, spec) in EVENTS.iter().enumerate() {
+            match spec.kind {
+                EventKind::Pickup => s.progress[ev] = spec.target.max(0) as u8,
+                EventKind::Tournament => s.tournament_cleared |= 1 << ev,
+                EventKind::StreetChallenge => s.street_cleared |= 1 << street_ordinal(ev),
+            }
+        }
+        s.reputation = 0;
+        s.school_trophy = true;
+        s.league_rewarded = true;
+
+        assert!(s.start_career(1, 201));
+        s.reputation = i16::from(REP_MAX_LEVEL) * REP_LEVEL_SIZE;
+        assert_eq!(s.trophies(), [true, true, true, false]);
     }
 }
