@@ -288,9 +288,9 @@ impl Rim {
                 self.sway_step = 120.0;
                 self.sway = false;
             }
-            // +0x7c, set at the hoop's construction (`0x148f00`) and never
-            // cleared: the sway runs.
-            self.swaying = true;
+            if self.sway {
+                self.swaying = true;
+            }
         }
         if !self.bending && self.bend {
             self.dangle_amplitude = 40.0;
@@ -825,5 +825,19 @@ mod tests {
         // −6 sin 60 = −5.2 degrees about the rim's back: its front 1.5 out
         // drops 0.14.
         assert!(low < -0.12 && low > -0.16, "{low}");
+    }
+
+    #[test]
+    fn weak_sway_kick_does_not_latch_swaying_true() {
+        let mut rim = Rim::default();
+        rim.sway(0.5);
+        rim.update();
+        assert!(!rim.sway);
+        assert!(!rim.swaying);
+        rim.sway(3.0);
+        rim.update();
+        assert!(rim.swaying);
+        assert_eq!(rim.amplitude, 3.0);
+        assert_eq!(rim.sway_step, 40.0);
     }
 }

@@ -4491,21 +4491,28 @@ impl World {
         if self.ball.state != BallState::Pass {
             self.players[i].dribble = 0;
         }
+        if state == game_phase::ball::PASS || self.advanced.is_some_and(|a| a.player != i) {
+            self.advanced = None;
+        }
+        let clock_wait = self.clock.loose || self.clock.pass || self.clock.shot;
         self.ball.hold(i);
         let team = self.players[i].team;
         self.ball.touch[team.min(1)] = Some(i as u8);
-        if team != self.possession {
+        if !clock_wait && team != self.possession {
             for p in &mut self.players {
                 p.dribble = 0;
             }
             self.possession = team;
             self.fresh_take = true;
         }
-        // Slot 24 (`FUN_001415c0`): the game's phase follows the catch.
+        // Slot 24 (`FUN_001415c0`): the game's phase follows the catch
+        // (outside shot-clock waits, `FUN_001405f0`).
         let x = self.players[i].position[0];
         let sides = self.sides();
         let scripted = self.sequence.is_some();
-        self.game_phase.gained(team, x, sides, scripted);
+        if !clock_wait {
+            self.game_phase.gained(team, x, sides, scripted);
+        }
         self.post_take(scoring::Take {
             taker: i,
             state,
@@ -4823,6 +4830,7 @@ impl World {
         self.clock.loose = false;
         self.clock.pass = false;
         self.clock.shot = false;
+        self.advanced = None;
         self.game_phase.start_restart(team);
         self.possession = team;
         self.phase = Phase::DeadBall {
@@ -4958,6 +4966,7 @@ impl World {
             return;
         };
         self.rim_hands(i, false);
+        self.release_box_out(i);
         let p = &mut self.players[i];
         p.position = inbound_spot(rim);
         p.set_heading(if rim[0] < 0.0 {
@@ -4966,12 +4975,27 @@ impl World {
             -std::f32::consts::FRAC_PI_2
         });
         p.speed = 0.0;
+        p.height = 0.0;
         p.action = Action::None;
-        self.phase = Phase::Live;
-        self.game_phase.end_restart();
+        p.stand = None;
+        p.barred = 0;
+        self.snap_hold.clear();
+        self.give_and_go = None;
+        self.windup = None;
+        self.passout = None;
+        self.advanced = None;
+        self.catch = None;
+        self.catching = None;
+        self.pass_tail = None;
+        self.held_anchor = None;
+        self.spot_run = receiver::SpotRun::default();
         self.opening_toss = OpeningToss::None;
         self.possession = team;
+        self.ball.drop_loose();
+        self.ball.shooter = None;
         self.take_ball(i);
+        self.phase = Phase::Live;
+        self.game_phase.end_restart();
         self.events.push(Event::Inbound { player: i });
     }
 
@@ -4991,20 +5015,39 @@ impl World {
         }
         let order = ordinary::restart_order(possessing_team);
         for (actor_idx, _team, _slot, spot) in order {
+            if actor_idx < self.players.len() {
+                self.rim_hands(actor_idx, false);
+                self.release_box_out(actor_idx);
+            }
             if let Some(player) = self.players.get_mut(actor_idx) {
                 player.position = [spot.position[0], spot.position[2]];
                 // The 10-bit heading in the simulation's convention.
                 player.set_heading(restart::heading_radians(spot.heading));
                 player.speed = 0.0;
+                player.height = 0.0;
                 player.action = Action::None;
+                player.stand = None;
+                player.barred = 0;
             }
         }
         let inbounder = possessing_team * 3;
-        self.phase = Phase::Live;
-        self.game_phase.end_restart();
+        self.snap_hold.clear();
+        self.give_and_go = None;
+        self.windup = None;
+        self.passout = None;
+        self.advanced = None;
+        self.catch = None;
+        self.catching = None;
+        self.pass_tail = None;
+        self.held_anchor = None;
+        self.spot_run = receiver::SpotRun::default();
         self.opening_toss = OpeningToss::None;
         self.possession = possessing_team;
+        self.ball.drop_loose();
+        self.ball.shooter = None;
         self.take_ball(inbounder);
+        self.phase = Phase::Live;
+        self.game_phase.end_restart();
         self.events.push(Event::Inbound { player: inbounder });
     }
 
@@ -5126,6 +5169,11 @@ impl World {
             p.action = Action::None;
             p.stand = None;
             p.barred = 0;
+            p.posting = false;
+            p.flight.recover = false;
+            p.dribble = 0;
+            p.cooldown = 0;
+            p.box_cooldown = 0;
         }
         let radius = self.ball.radius;
         let ceiling = self.ball.ceiling;
@@ -5135,7 +5183,14 @@ impl World {
         self.phase = Phase::Live;
         self.game_phase.start_tip();
         self.possession = 0;
-        self.shot_clock = self.rules.shot_clock.unwrap_or(0.0);
+        self.refill_shot_clock();
+        self.clock.stopped = false;
+        self.clock.side = -1;
+        self.snap_hold.clear();
+        self.assist = None;
+        self.pump_fake_watch.fill(false);
+        self.pump_fake_left = 0;
+        self.pump_fake_shot = 0;
         self.give_and_go = None;
         self.windup = None;
         self.passout = None;
@@ -6052,6 +6107,7 @@ impl World {
             won,
             settled,
             scripted: self.sequence.is_some(),
+            clock_wait: self.clock.loose || self.clock.pass || self.clock.shot,
         }
     }
 

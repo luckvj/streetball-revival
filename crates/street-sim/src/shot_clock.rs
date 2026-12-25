@@ -293,4 +293,104 @@ mod tests {
         assert!(!w.clock.shot && !w.clock.loose && !w.clock.pass);
         assert!(w.teams[0].meter >= 20_000);
     }
+
+    #[test]
+    fn shot_clock_waits_suppress_possession_flip_in_take_ball() {
+        for wait in [0, 1, 2] {
+            let mut w = crate::World::new(
+                crate::tests::hoops(),
+                vec![
+                    crate::Player::new(0, [20.0, 0.0], 0.0),
+                    crate::Player::new(1, [-20.0, 0.0], 0.0),
+                ],
+                crate::Rules {
+                    shot_clock: Some(24.0),
+                    ..crate::Rules::default()
+                },
+                7,
+            );
+            w.phase = crate::Phase::Live;
+            w.game_phase.phase = crate::game_phase::phase::FRONT_COURT;
+            w.game_phase.possession = 0;
+            w.possession = 0;
+            w.clock.side = 0;
+            w.teams[0].meter = 20_000;
+            w.teams[1].meter = 20_000;
+            w.ball.shooter = Some(0);
+            w.ball.touch[0] = Some(0);
+            match wait {
+                0 => w.clock.loose = true,
+                1 => w.clock.shot = true,
+                _ => w.clock.pass = true,
+            }
+            w.take_ball(1);
+            w.step_shot_clock();
+            assert_eq!(
+                w.phase,
+                crate::Phase::DeadBall {
+                    left: crate::tuning::DEAD_BALL_TIME,
+                    team: 1
+                }
+            );
+            assert_eq!(w.teams[1].meter, 20_000);
+            if wait != 2 {
+                assert_eq!(w.teams[0].meter, 7_500);
+                assert!(
+                    w.events
+                        .iter()
+                        .any(|e| matches!(e, crate::Event::ShotClockViolation { team: 0 }))
+                );
+            } else {
+                assert_eq!(w.teams[0].meter, 20_000);
+            }
+        }
+    }
+
+    #[test]
+    fn inbound_restart_formation_and_opening_toss_clear_transient_state() {
+        let mut w = crate::World::new(
+            crate::tests::hoops(),
+            (0..6)
+                .map(|k| crate::Player::new(k / 3, [k as f32, 0.0], 0.0))
+                .collect(),
+            crate::Rules::default(),
+            7,
+        );
+        w.stage_dead_ball(0);
+        w.ball.state = crate::BallState::Loose;
+        w.ball.rebound = true;
+        w.teams[0].meter = 0;
+        w.inbound(0);
+        assert!(
+            !w.events
+                .iter()
+                .any(|e| matches!(e, crate::Event::Rebound { .. }))
+        );
+        assert_eq!(w.teams[0].meter, 0);
+
+        w.events.clear();
+        w.ball.state = crate::BallState::Loose;
+        w.ball.rebound = true;
+        w.players[0].height = 4.0;
+        w.players[0].barred = 5;
+        w.restart_formation(0);
+        assert_eq!(w.players[0].height, 0.0);
+        assert_eq!(w.players[0].barred, 0);
+        assert!(
+            !w.events
+                .iter()
+                .any(|e| matches!(e, crate::Event::Rebound { .. }))
+        );
+
+        w.snap_formation(0);
+        w.clock.shot = true;
+        w.clock.stopped = true;
+        w.assist = Some((0, 60));
+        w.pump_fake_watch[0] = true;
+        w.start_opening_toss();
+        assert!(w.snap_hold.iter().all(|s| s.is_none()));
+        assert!(!w.clock.shot && !w.clock.stopped);
+        assert!(w.assist.is_none());
+        assert!(!w.pump_fake_watch[0]);
+    }
 }

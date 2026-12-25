@@ -138,6 +138,9 @@ pub struct View {
     pub settled: bool,
     /// The script manager runs a script (game+0x424 +0x50 in 3..7).
     pub scripted: bool,
+    /// Shot-clock wait active (game+0x198, +0x19c, +0x1a4): suppresses
+    /// possession changes per `FUN_001405f0`.
+    pub clock_wait: bool,
 }
 
 /// What an update changed that the rest of the game acts on.
@@ -300,8 +303,10 @@ impl GamePhase {
             self.countdown = WON_UPDATES;
             changes.won = true;
         }
-        // vt+0x13c: the holder's side.
-        if let Some((team, x)) = v.holder {
+        // vt+0x13c: the holder's side (suppressed during shot-clock waits).
+        if !v.clock_wait
+            && let Some((team, x)) = v.holder
+        {
             self.possess(team, x, v.sides, v.scripted);
         }
         self.step(v, &mut changes);
@@ -390,6 +395,7 @@ mod tests {
             won: false,
             settled: true,
             scripted: false,
+            clock_wait: false,
         }
     }
 

@@ -376,6 +376,8 @@ impl World {
     pub(crate) fn post_rebound(&mut self, taker: usize) {
         let team = self.players[taker].team;
         self.combo.ring.clear();
+        self.combo.row = -1;
+        self.combo.total = 0;
         self.ring_push(team, 16, -1, -1);
         self.combo.pushed = true;
         self.fill_with_total(team, 500);
@@ -858,5 +860,34 @@ pub fn gamebreaker_value(level: u8, kind: i32, base: i32) -> i32 {
         (2, false) => 50_000,
         (_, true) => 50_000,
         _ => 25_000,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn post_rebound_clears_stale_combo_row_and_total() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [20.0, 0.0], 0.0),
+                crate::Player::new(1, [22.0, 0.0], 0.0),
+            ],
+            crate::Rules {
+                tricks: true,
+                ..crate::Rules::default()
+            },
+            7,
+        );
+        w.combo.side = 1;
+        w.combo.row = 0;
+        w.combo.total = 3_000;
+        w.post_rebound(1);
+        assert_eq!(w.combo.row, -1);
+        assert_eq!(w.combo.total, 0);
+        assert_eq!(w.teams[1].meter, 500);
+        assert_eq!(w.teams[1].trick_points, 500);
     }
 }

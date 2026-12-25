@@ -1143,7 +1143,7 @@ const HAND_CASES: [HandCase; 9] = [
 
 /// `FUN_0014da20`'s case for `clip` at `frame` (raw `0x14da2c..0x14dc54`).
 fn hand_case(clip: i32, frame: i32) -> usize {
-    let within = |first: i32, count: i32| (frame - first) as u32 <= (count - 1) as u32;
+    let within = |first: i32, count: i32| frame.wrapping_sub(first) as u32 <= (count - 1) as u32;
     match clip {
         0x84 | 0x85 if within(8, 2) => 1,
         0xc8 | 0xc9 if within(11, 2) || frame == 15 || frame == 16 => 7,
@@ -1425,6 +1425,7 @@ mod tests {
         assert_eq!(hand_case(0x122, 65), 0);
         assert_eq!(hand_case(0x207, 9), 0);
         assert_eq!(hand_case(0x20b, 9), 5);
+        assert_eq!(hand_case(0x84, i32::MIN), 0);
     }
 
     #[test]

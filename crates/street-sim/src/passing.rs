@@ -1691,6 +1691,7 @@ impl World {
                 }
                 if self.ball.flown_ticks() >= self.ball.flight_ticks() + crate::touch::PASS_TAIL {
                     self.catching = None;
+                    self.advanced = None;
                     self.ball.drop_loose();
                 }
             }

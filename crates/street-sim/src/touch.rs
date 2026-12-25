@@ -1141,8 +1141,15 @@ impl World {
             if self.catching.is_some() {
                 self.catching = None;
             }
+            if native == state::PASS {
+                self.advanced = None;
+            }
             match shooter {
-                Some(s) if native == state::SHOT && self.players[i].team != self.possession => {
+                Some(s)
+                    if self.game_phase.live()
+                        && native == state::SHOT
+                        && self.players[i].team != self.possession =>
+                {
                     self.credit_block(i, s, false);
                 }
                 _ => self.events.push(Event::Deflection { player: i }),
@@ -1267,4 +1274,61 @@ pub(crate) fn bone_catch(w: &World, pass: &Pass) -> bool {
         && (usize::from(pass.catch) < CATCH_ROWS.len()
             || w.players.get(pass.to).is_some_and(|p| p.leaping())
             || w.passout_catching(pass.to))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn body_knock_does_not_credit_block_in_non_live_phases() {
+        for phase in [
+            crate::game_phase::phase::RESTART,
+            crate::game_phase::phase::WON,
+        ] {
+            let mut w = World::new(
+                crate::tests::hoops(),
+                vec![
+                    crate::Player::new(0, [20.0, 0.0], 0.0),
+                    crate::Player::new(1, [22.0, 0.0], 0.0),
+                ],
+                crate::Rules::default(),
+                7,
+            );
+            w.game_phase.phase = phase;
+            w.possession = 0;
+            w.teams[0].meter = 10_000;
+            w.ball.state = BallState::Shot;
+            w.ball.position = [22.0, 8.0, 0.0];
+            w.ball.velocity = [10.0, 0.0, 0.0];
+            w.ball.shot = Some(crate::Shot {
+                shooter: 0,
+                hoop: 0,
+                made: false,
+                points: 2,
+                gamebreaker: 0,
+                layup: false,
+                tried: 0,
+                slam: None,
+            });
+            let hit = pose::Hit {
+                bones: (1, 2),
+                radius: 0.4,
+                point: [22.0, 8.0, 0.0],
+                normal: [-1.0, 0.0, 0.0],
+                nearest: [22.0, 8.0, 0.0],
+            };
+            w.body_knock(1, hit);
+            assert!(
+                !w.events.iter().any(|e| matches!(e, Event::Block { .. })),
+                "phase {phase} should not credit a block"
+            );
+            assert!(
+                w.events
+                    .iter()
+                    .any(|e| matches!(e, Event::Deflection { .. }))
+            );
+            assert_eq!(w.teams[0].meter, 10_000);
+        }
+    }
 }

@@ -5,6 +5,19 @@ its version's part.
 
 ## Unreleased
 
+- **Suppress possession flips during shot-clock waits, clear stale `advanced`/combo/reset state, guard non-live `body_knock` blocks, fix weak rim sway latching, and prevent `hand_case` underflow (`game_phase.rs`, `lib.rs`, `advanced.rs`, `passing.rs`, `touch.rs`, `scoring.rs`, `rim.rs`, `pose.rs`).**
+  Suppressed possession and phase flips in `World::take_ball` and
+  `GamePhase::update` while `clock.{loose,pass,shot}` waits are active (matching
+  `FUN_001405f0`); required `pass.from == pass.to` in `advanced_leg` and cleared
+  `self.advanced` on restarts, `PASS_TAIL` expiry, pass deflections, and takes;
+  reset player/world transient state and dropped the ball before taking it in
+  `World::inbound` and `World::restart_formation`; cleared `snap_hold`, shot-clock
+  wait/stop/side flags, `assist`, `pump_fake_*`, and player cooldown/posting
+  flags in `World::start_opening_toss`; required `self.game_phase.live()` before
+  `body_knock` credits a block; cleared `combo.{row,total}` alongside
+  `combo.ring.clear()` in `post_rebound`; set `Rim::swaying` only when `self.sway`
+  remains active; and used `wrapping_sub` in `pose::hand_case`.
+
 - **Fix audio channel truncation loop, stream/ABK/AEMS bounds and parameter clamping, path transition fallback, squeak replay rewind wipe, School relaunch resets, zero-speed intro hang, and unscripted Level 2 flash latch (`patch.rs`, `schl.rs`, `aems.rs`, `path.rs`, `squeak.rs`, `game.rs`, `street-sim/src/lib.rs`, `intro.rs`, `screen_fx.rs`).**
   Rejected `0` and `> 8` channel counts before narrowing `u32` in
   `patch::Patch::parse`; guarded `ch == 0`, checked offsets, and bounded

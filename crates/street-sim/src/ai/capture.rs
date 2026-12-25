@@ -1066,6 +1066,7 @@ fn the_phase_machine_replays_the_captured_phases() {
                 won: won_after.is_some_and(|f| f < u.frame()),
                 settled: !matches!(state, ball::PASS | ball::SHOT | ball::RIM),
                 scripted,
+                clock_wait: false,
             });
             brought |= c.brought_up;
             if ready

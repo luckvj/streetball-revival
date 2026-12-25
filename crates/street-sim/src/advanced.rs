@@ -165,7 +165,7 @@ impl World {
     pub(crate) fn advanced_leg(&mut self, pass: Pass) -> bool {
         let Some((hand, due)) = self
             .advanced
-            .filter(|a| a.player == pass.from)
+            .filter(|a| a.player == pass.from && pass.from == pass.to)
             .and_then(|a| a.back)
         else {
             return false;
@@ -428,5 +428,36 @@ mod tests {
             w2.advanced_tick(0);
         }
         assert!(w2.advanced.unwrap().zone);
+    }
+
+    #[test]
+    fn stale_advanced_does_not_hijack_teammate_glass_pass_or_survive_restart() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [20.0, 0.0], 0.0),
+                crate::Player::new(0, [10.0, 0.0], 0.0),
+            ],
+            crate::Rules::default(),
+            7,
+        );
+        w.advanced = Some(Advanced {
+            player: 0,
+            tick: 0,
+            zone: true,
+            finishing: true,
+            anchor: None,
+            back: Some(([1.0, 7.0, 0.0], w.tick + 5)),
+        });
+        assert!(!w.advanced_leg(Pass {
+            from: 0,
+            to: 1,
+            tried: 0,
+            via: Via::Glass { hoop: 0 },
+            catch: u8::MAX,
+            since: w.tick,
+        }));
+        w.start_restart(1);
+        assert!(w.advanced.is_none());
     }
 }
