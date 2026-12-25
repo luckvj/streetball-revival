@@ -291,6 +291,24 @@ impl TransitionClip {
     pub fn image(&self) -> Handle<Image> {
         self.playing.image.clone()
     }
+
+    #[cfg(test)]
+    pub(crate) fn ended_unshown(images: &mut Assets<Image>) -> Self {
+        let (_tx, rx) = sync_channel(1);
+        Self {
+            playing: Playing {
+                frames: Mutex::new(rx),
+                image: blank(images, 1, 1, BLACK),
+                rate: 30.0,
+                started: 0.0,
+                ahead: None,
+                frames_total: 1,
+                ended: true,
+            },
+            shown: false,
+            sound: None,
+        }
+    }
 }
 
 /// Shows the frame the movie's clock has reached; marks it ended when the

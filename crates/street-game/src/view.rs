@@ -2230,7 +2230,12 @@ impl PositionedCameraHelper {
             camera_add(camera_mul(d[0], d[0]), camera_mul(d[1], d[1])),
             camera_mul(d[2], d[2]),
         );
-        self.target_ratio = self.distance_scale / square.sqrt();
+        let dist = square.sqrt();
+        self.target_ratio = if dist > 1e-4 {
+            self.distance_scale / dist
+        } else {
+            self.scalar.max(1e-4)
+        };
         if settling {
             self.scalar = self.target_ratio;
             let (pitch, yaw) = native_angles((self.focus - self.eye).to_array());
@@ -3047,7 +3052,9 @@ impl CameraManager {
                                 self.select_positioned(tick.court);
                             }
                         } else if !self.gamebreaker
-                            && !(self.active_helper == CameraHelperKind::Row && !self.celebrate)
+                            && !(self.active_helper == CameraHelperKind::Row
+                                && !self.celebrate
+                                && self.row_focus == CameraFocus::Default)
                         {
                             self.row_focus = CameraFocus::Default;
                             self.select_row();
@@ -4762,7 +4769,7 @@ pub fn sync_indicator(
         xz
     };
     for (ti, mut transform, mut visibility) in &mut team_inds {
-        *visibility = match team_slots[ti.slot] {
+        let want = match team_slots[ti.slot] {
             Some(s) => {
                 let xz = xz_of(s);
                 let y = if ti.star { IND_STAR_Y } else { IND_DISC_Y };
@@ -4771,9 +4778,10 @@ pub fn sync_indicator(
             }
             None => Visibility::Hidden,
         };
+        visibility.set_if_neq(want);
     }
     for (Indicator(k), mut transform, mut visibility) in &mut rings {
-        *visibility = match seat(*k).filter(|_| !staged) {
+        let want = match seat(*k).filter(|_| !staged) {
             Some(s) => {
                 let xz = xz_of(s);
                 transform.translation = Vec3::new(xz[0], IND_RING_Y, xz[1]);
@@ -4781,20 +4789,26 @@ pub fn sync_indicator(
             }
             None => Visibility::Hidden,
         };
+        visibility.set_if_neq(want);
     }
     for (ShotDot(k), mat_handle, mut transform, mut visibility) in &mut dots {
-        *visibility = match seat(*k).filter(|&s| !staged && sim.world.handler() == Some(s)) {
+        let want = match seat(*k).filter(|&s| !staged && sim.world.handler() == Some(s)) {
             Some(s) => {
                 let xz = xz_of(s);
                 transform.translation = Vec3::new(xz[0], IND_DOT_Y, xz[1]);
-                let tier = sim.world.shot_indicator_tier(s);
-                if let Some(mut mat) = materials.get_mut(&mat_handle.0) {
-                    mat.base_color = shot_dot_colour(tier);
+                let next = shot_dot_colour(sim.world.shot_indicator_tier(s));
+                if materials
+                    .get(&mat_handle.0)
+                    .is_some_and(|m| m.base_color != next)
+                    && let Some(mut mat) = materials.get_mut(&mat_handle.0)
+                {
+                    mat.base_color = next;
                 }
                 Visibility::Visible
             }
             None => Visibility::Hidden,
         };
+        visibility.set_if_neq(want);
     }
 }
 
@@ -4811,6 +4825,20 @@ pub struct ActiveCamera {
     pub manager: CameraManager,
     /// The simulation tick whose queued camera draws were loaded.
     loaded: Option<u64>,
+}
+
+#[cfg(test)]
+impl ActiveCamera {
+    pub(crate) fn test_with_fov(eye: Vec3, target_focus: Vec3, fov: f32) -> Self {
+        Self {
+            eye,
+            target_focus,
+            lens: CameraLens::Fov(fov),
+            roll: 0.0,
+            manager: CameraManager::new(0),
+            loaded: None,
+        }
+    }
 }
 
 impl Default for ActiveCamera {
@@ -5000,7 +5028,8 @@ pub fn step_camera(
     {
         let live = tape.as_deref().and_then(|t| t.live()).unwrap_or(tick.world);
         // The courtside eyes the update's handlers drew for, once each.
-        let queued = if active_camera.loaded != Some(live.tick) {
+        let allow_load = !tick.replay_playing || tape.as_deref().and_then(|t| t.live()).is_some();
+        let queued = if allow_load && active_camera.loaded != Some(live.tick) {
             active_camera.loaded = Some(live.tick);
             live.camera_draws.iter().copied().collect()
         } else {
@@ -5018,6 +5047,22 @@ pub fn step_camera(
     w.libc = coin;
 }
 
+pub(crate) fn camera_pose(
+    active_camera: &ActiveCamera,
+    picture: street_sim::records::Picture,
+) -> (Transform, f32) {
+    let fov = match active_camera.lens {
+        CameraLens::Scalar(scalar) => lens_vertical_fov(scalar, picture),
+        CameraLens::Fov(fov) => fov,
+    };
+    let mut transform = Transform::from_translation(active_camera.eye)
+        .looking_at(active_camera.target_focus, Vec3::Y);
+    // `FUN_003046c0` turns the view by -roll about its axis: the
+    // camera turns by +roll, its up toward its right.
+    transform.rotate_local_z(-active_camera.roll);
+    (transform, fov)
+}
+
 /// The renderer's half of the camera: the published pose, with the lens
 /// scalar converted through the native projection and the Widescreen row's
 /// picture (or the run's `--widescreen`).
@@ -5028,19 +5073,12 @@ pub fn follow_camera(
     mut cameras: Query<(&mut Transform, &mut Projection), With<SidelineCamera>>,
 ) {
     let picture = crate::options::picture(options.as_deref(), over.as_deref());
-    let fov = match active_camera.lens {
-        CameraLens::Scalar(scalar) => lens_vertical_fov(scalar, picture),
-        CameraLens::Fov(fov) => fov,
-    };
+    let (next, fov) = camera_pose(&active_camera, picture);
     for (mut transform, mut projection) in &mut cameras {
         if let Projection::Perspective(p) = &mut *projection {
             p.fov = fov;
         }
-        *transform = Transform::from_translation(active_camera.eye)
-            .looking_at(active_camera.target_focus, Vec3::Y);
-        // `FUN_003046c0` turns the view by -roll about its axis: the
-        // camera turns by +roll, its up toward its right.
-        transform.rotate_local_z(-active_camera.roll);
+        *transform = next;
     }
 }
 
@@ -8044,5 +8082,126 @@ mod camera_pose_tests {
         );
         // Without disc poses, `indicator_xz` falls back to `p.position`.
         assert_eq!(super::indicator_xz(&w, 2), [0.0, 2.0]);
+    }
+
+    #[test]
+    fn positioned_camera_follow_guards_eye_equals_focus() {
+        let mut h = PositionedCameraHelper::default();
+        h.eye = Vec3::new(10.0, 5.0, 2.0);
+        h.focus = h.eye;
+        h.distance_scale = 20.0;
+        h.scalar = 0.5;
+        for settling in [true, false] {
+            let pose = h.follow(settling, false);
+            assert!(h.target_ratio.is_finite());
+            assert!(pose.scalar.is_finite());
+            assert!(
+                lens_vertical_fov(pose.scalar, street_sim::records::Picture::Standard).is_finite()
+            );
+        }
+    }
+
+    #[test]
+    fn inbound_resets_row_focus_after_non_celebrating_gamebreaker() {
+        let hoops = [
+            street_sim::Hoop {
+                rim: [36.95, 11.75, 0.0],
+                rim_radius: 0.75,
+            },
+            street_sim::Hoop {
+                rim: [-36.96, 11.75, 0.0],
+                rim_radius: 0.75,
+            },
+        ];
+        let players = (0..6)
+            .map(|k| street_sim::Player::new(k / 3, [0.0, k as f32], 0.0))
+            .collect();
+        let mut w = street_sim::World::new(hoops, players, street_sim::Rules::default(), 7);
+        let mut mgr = on_the_row(&w);
+        let score = [street_sim::Event::Score {
+            team: 0,
+            player: 0,
+            points: 2,
+            basket: street_sim::Basket::Gamebreaker {
+                level: 2,
+                long: false,
+                dunk: false,
+            },
+        }];
+        w.tick += 1;
+        mgr.update(&CameraTick {
+            events: &score,
+            lesson: true,
+            ..tick(&w)
+        });
+        assert!(matches!(mgr.row_focus, CameraFocus::Point(_)));
+        assert!(!mgr.celebrate);
+
+        let inbound = [street_sim::Event::Inbound { player: 3 }];
+        w.tick += 1;
+        mgr.update(&CameraTick {
+            events: &inbound,
+            lesson: true,
+            ..tick(&w)
+        });
+        assert_eq!(mgr.row_focus, CameraFocus::Default);
+    }
+
+    #[test]
+    fn sync_indicator_avoids_modifying_unchanged_shot_dot_material() {
+        let mut app = App::new();
+        app.init_resource::<Assets<StandardMaterial>>();
+        app.add_message::<AssetEvent<StandardMaterial>>();
+        let hoops = [
+            street_sim::Hoop {
+                rim: [36.95, 11.75, 0.0],
+                rim_radius: 0.75,
+            },
+            street_sim::Hoop {
+                rim: [-36.96, 11.75, 0.0],
+                rim_radius: 0.75,
+            },
+        ];
+        let players = (0..6)
+            .map(|k| street_sim::Player::new(k / 3, [0.0, k as f32], 0.0))
+            .collect();
+        let mut w = street_sim::World::new(hoops, players, street_sim::Rules::default(), 7);
+        w.ball.hold(0);
+        let control =
+            crate::controls::Control::new(&[(crate::controls::Device::Keyboard, 0)], false, &w);
+        app.insert_resource(control);
+        app.insert_resource(crate::game::Sim {
+            world: w,
+            inputs: Vec::new(),
+            call: String::new(),
+            pass_style: Vec::new(),
+        });
+        let mat = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        app.world_mut().spawn((
+            ShotDot(0),
+            MeshMaterial3d(mat.clone()),
+            Transform::default(),
+            Visibility::Hidden,
+        ));
+        app.add_systems(Update, sync_indicator);
+        app.update();
+        app.world_mut()
+            .resource_mut::<Messages<AssetEvent<StandardMaterial>>>()
+            .clear();
+        app.update();
+        let mut reader = app
+            .world()
+            .resource::<Messages<AssetEvent<StandardMaterial>>>()
+            .get_cursor();
+        let modified = reader
+            .read(
+                app.world()
+                    .resource::<Messages<AssetEvent<StandardMaterial>>>(),
+            )
+            .any(|e| matches!(e, AssetEvent::Modified { id } if *id == mat.id()));
+        assert!(!modified);
     }
 }

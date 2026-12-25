@@ -77,9 +77,16 @@ impl Portraits {
             return made.clone();
         }
         let made = self.entries.get(index).and_then(|&(at, size)| {
-            let sheet = ssh::parse(self.data.get(at..at + size)?).ok()?;
+            let end = at.checked_add(size)?;
+            let sheet = ssh::parse(self.data.get(at..end)?).ok()?;
             let base = sheet.textures.first()?;
+            if base.width == 0 || base.height == 0 {
+                return None;
+            }
             let t = street_render::hires::swap(base);
+            if t.width == 0 || t.height == 0 {
+                return None;
+            }
             let [x, y, w, h] = sheet
                 .frames
                 .first()
@@ -90,16 +97,17 @@ impl Portraits {
                         && y >= 0
                         && w > 0
                         && h > 0
-                        && (x + w) as u32 <= base.width
-                        && (y + h) as u32 <= base.height
+                        && i64::from(x) + i64::from(w) <= i64::from(base.width)
+                        && i64::from(y) + i64::from(h) <= i64::from(base.height)
                 })
                 .unwrap_or([0, 0, base.width as i32, base.height as i32]);
-            let scale = t.width as f32 / base.width as f32;
-            let cut = |v: i32| (v as f32 * scale).round() as u32;
-            let x = cut(x).min(t.width.saturating_sub(1));
-            let y = cut(y).min(t.height.saturating_sub(1));
-            let w = cut(w).max(1).min(t.width.saturating_sub(x));
-            let h = cut(h).max(1).min(t.height.saturating_sub(y));
+            let scale_x = t.width as f32 / base.width as f32;
+            let scale_y = t.height as f32 / base.height as f32;
+            let cut = |v: i32, s: f32| (v as f32 * s).round() as u32;
+            let x = cut(x, scale_x).min(t.width.saturating_sub(1));
+            let y = cut(y, scale_y).min(t.height.saturating_sub(1));
+            let w = cut(w, scale_x).max(1).min(t.width.saturating_sub(x));
+            let h = cut(h, scale_y).max(1).min(t.height.saturating_sub(y));
             if w == 0 || h == 0 {
                 return None;
             }
@@ -143,5 +151,16 @@ mod tests {
         assert_eq!(sheet_for(37, -1), ICONS);
         assert_eq!(sheet_for(5, 12), 12);
         assert_eq!(sheet_for(5, -1), NONE);
+    }
+
+    #[test]
+    fn get_guards_overflowing_entry_range() {
+        let mut images = Assets::<Image>::default();
+        let mut portraits = Portraits {
+            data: Vec::new(),
+            entries: vec![(usize::MAX, 1)],
+            made: HashMap::new(),
+        };
+        assert!(portraits.get(&mut images, 0).is_none());
     }
 }

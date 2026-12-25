@@ -492,7 +492,9 @@ impl Plugin for GamePlugin {
                     )
                         .chain(),
                     view::update_hud,
-                    crate::hud::draw,
+                    crate::hud::draw
+                        .after(InGameOverlayInput)
+                        .after(view::follow_camera),
                     (
                         school_menu_keys.before(pause),
                         school_page_keys.before(pause),

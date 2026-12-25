@@ -1037,6 +1037,26 @@ pub fn advance(
                             change,
                         };
                     }
+                    None if clip.ended() => {
+                        hush(&mut commands);
+                        if reel.index + 1 < reel.names.len() {
+                            reel.index += 1;
+                            let name = reel.names[reel.index];
+                            reel.clip = reel
+                                .next
+                                .take()
+                                .or_else(|| open(name, &mut disc, &mut images));
+                            reel.next = reel
+                                .names
+                                .get(reel.index + 1)
+                                .and_then(|name| open(name, &mut disc, &mut images));
+                            reel.due = now + f64::from(CHAIN_MS) / 1000.0;
+                            reel.ended = None;
+                            t.phase = Phase::Holding { change, reel };
+                        } else {
+                            arrive(t, change, now, None, &mut state_next, film);
+                        }
+                    }
                     None => t.phase = Phase::Holding { change, reel },
                 }
             } else {
@@ -1746,5 +1766,38 @@ mod tests {
                 "{from:#x} to {to:#x}: model {model} ms, runtime {measured} ms"
             );
         }
+    }
+
+    #[test]
+    fn holding_leaves_when_movie_ends_before_first_frame() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>();
+        app.insert_resource(State::new(Screen::Menu));
+        app.init_resource::<NextState<Screen>>();
+        app.init_resource::<Time<Real>>();
+        let clip = {
+            let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+            crate::movie::TransitionClip::ended_unshown(&mut images)
+        };
+        let t = Transition {
+            phase: Phase::Holding {
+                change: Change::new(0x03, 0x05, Kind::Forward, false, Some(Screen::Menu)),
+                reel: Reel {
+                    names: vec!["bad.nfx"],
+                    index: 0,
+                    clip: Some(clip),
+                    next: None,
+                    due: 0.0,
+                    ended: None,
+                    boot: false,
+                },
+            },
+            ..Default::default()
+        };
+        app.insert_resource(t);
+        app.add_systems(Update, advance);
+        app.update();
+        let after = app.world().resource::<Transition>();
+        assert!(!matches!(after.phase, Phase::Holding { .. }));
     }
 }

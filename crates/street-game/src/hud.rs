@@ -1424,6 +1424,7 @@ fn on_event(
             let m = &mut hud.meters[screen_side(team)];
             m.full = true;
             m.lit = true;
+            m.drain = None;
         }
         // Slot 67: the meter drops (`FUN_002b8168(side, 0)`).
         Event::MeterDropped { team } => reset_meter(&mut hud.meters[screen_side(team)]),
@@ -1437,6 +1438,7 @@ fn on_event(
             m.blink = 0xff;
             m.pulse = 70;
             m.lit_size = data::GAMEBREAKER_LIT.size;
+            m.drain = None;
             if show_popups(&w.rules) {
                 hud.popup(team, word(data::words::POCKET), 0, true);
             }
@@ -1484,6 +1486,7 @@ fn reset_meter(m: &mut MeterView) {
     m.lit = false;
     m.blink = 0xff;
     m.pulse = 70;
+    m.lit_size = data::GAMEBREAKER_LIT.size;
     m.drain = None;
 }
 
@@ -1893,7 +1896,7 @@ pub(crate) fn draw(
         Option<Res<crate::game::Paused>>,
         Option<Res<crate::school_menu::LessonMenu>>,
         Option<Res<crate::school_prompt::Prompt>>,
-        Query<(&Camera, &GlobalTransform), With<crate::view::SidelineCamera>>,
+        Query<(&Transform, &Projection), With<crate::view::SidelineCamera>>,
     ),
     running: Option<Res<crate::story::Running>>,
     mut commands: Commands,
@@ -1945,9 +1948,9 @@ pub(crate) fn draw(
             && !replaying
             && w.sequence.is_none()
             && !matches!(w.phase, Phase::Over { .. })
-            && let Ok((camera, eye)) = cameras.single()
+            && let Ok((transform, projection)) = cameras.single()
         {
-            offscreen_indicators(&mut out, art, w, &control, camera, eye);
+            offscreen_indicators(&mut out, art, w, &control, transform, projection);
         }
         let pictures_start = out.len();
         let people = &art.hud_people[..];
@@ -2253,16 +2256,27 @@ pub fn offscreen_placement(x: f32, y: f32, behind: bool) -> Option<(Vec2, usize)
     Some((Vec2::new(x, y), dir.min(7)))
 }
 
+fn project_to_ndc(transform: &Transform, projection: &Projection, pos: Vec3) -> Option<Vec3> {
+    let eye = GlobalTransform::from(*transform);
+    let view_from_world = eye.affine().inverse();
+    let clip = projection.get_clip_from_view() * view_from_world.transform_point3(pos).extend(1.0);
+    if !clip.is_finite() || clip.w.abs() <= 1e-6 {
+        return None;
+    }
+    Some(clip.truncate() / clip.w)
+}
+
 /// Draw 1P..6P's off-screen indicators (`0x2b64b0..0x2b6800`, `OFFIND.SSH`).
 fn offscreen_indicators(
     out: &mut Vec<Piece>,
     art: &Art,
     w: &street_sim::World,
     control: &Control,
-    camera: &Camera,
-    eye: &GlobalTransform,
+    transform: &Transform,
+    projection: &Projection,
 ) {
     use data::offind;
+    let eye = GlobalTransform::from(*transform);
     let forward = eye.forward().as_vec3();
     for (pad, _, slot) in control.people() {
         let Some(p) = w.players.get(slot) else {
@@ -2279,7 +2293,7 @@ fn offscreen_indicators(
             let vy = -rel.dot(eye.up().as_vec3());
             (320.0 - vx, 240.0 - vy)
         } else {
-            let Some(ndc) = camera.world_to_ndc(eye, pos) else {
+            let Some(ndc) = project_to_ndc(transform, projection, pos) else {
                 continue;
             };
             ((ndc.x * 0.5 + 0.5) * 640.0, (0.5 - ndc.y * 0.5) * 480.0)
@@ -3681,5 +3695,73 @@ mod tests {
             );
             assert!(hud.popups.iter().flatten().all(|p| p.word.is_empty()));
         }
+    }
+
+    #[test]
+    fn pocket_and_ready_clear_stale_drain_and_reset_restores_lit_size() {
+        let w = street_sim::World::new(
+            [
+                street_sim::Hoop {
+                    rim: [37.0, 11.75, 0.0],
+                    rim_radius: 0.75,
+                },
+                street_sim::Hoop {
+                    rim: [-37.0, 11.75, 0.0],
+                    rim_radius: 0.75,
+                },
+            ],
+            vec![
+                street_sim::Player::new(0, [0.0, 0.0], 0.0),
+                street_sim::Player::new(1, [0.0, 1.0], 0.0),
+            ],
+            street_sim::Rules::default(),
+            1,
+        );
+        let word = |_: u16| String::new();
+        let mut hud = HudState::default();
+        on_event(&mut hud, &w, &Event::Pocket { team: 1 }, None, &word, false);
+        on_event(&mut hud, &w, &Event::Cancel { team: 0 }, None, &word, false);
+        assert!(hud.meters[screen_side(1)].drain.is_some());
+
+        on_event(&mut hud, &w, &Event::Pocket { team: 1 }, None, &word, false);
+        assert!(hud.meters[screen_side(1)].drain.is_none());
+        assert!(hud.meters[screen_side(1)].pocketed);
+
+        on_event(&mut hud, &w, &Event::Cancel { team: 0 }, None, &word, false);
+        assert!(hud.meters[screen_side(1)].drain.is_some());
+        on_event(
+            &mut hud,
+            &w,
+            &Event::GamebreakerReady { team: 1 },
+            None,
+            &word,
+            false,
+        );
+        assert!(hud.meters[screen_side(1)].drain.is_none());
+        assert!(hud.meters[screen_side(1)].full);
+
+        hud.meters[0].lit_size = data::GAMEBREAKER_LIT.size * 1.25;
+        hud.meters[0].pulse = 50;
+        reset_meter(&mut hud.meters[0]);
+        assert_eq!(hud.meters[0].lit_size, data::GAMEBREAKER_LIT.size);
+        assert_eq!(hud.meters[0].pulse, 70);
+    }
+
+    #[test]
+    fn project_to_ndc_uses_current_transform_and_fov() {
+        let t = Transform::from_xyz(0.0, 0.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y);
+        let wide = Projection::Perspective(PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            aspect_ratio: 1.0,
+            ..default()
+        });
+        let narrow = Projection::Perspective(PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_4,
+            aspect_ratio: 1.0,
+            ..default()
+        });
+        let a = project_to_ndc(&t, &wide, Vec3::new(2.0, 0.0, 0.0)).unwrap();
+        let b = project_to_ndc(&t, &narrow, Vec3::new(2.0, 0.0, 0.0)).unwrap();
+        assert!(b.x > a.x);
     }
 }

@@ -325,35 +325,55 @@ fn spawn_ambience(
     commands.insert_resource(puffs);
 }
 
+fn active_view(
+    active: Option<&crate::view::ActiveCamera>,
+    picture: street_sim::records::Picture,
+    fallback: Option<&GlobalTransform>,
+) -> Option<(Transform, f32)> {
+    if let Some(active) = active {
+        Some(crate::view::camera_pose(active, picture))
+    } else {
+        fallback.map(|g| (g.compute_transform(), std::f32::consts::FRAC_PI_4))
+    }
+}
+
 /// One frame of the litter (`FUN_001f4950`), the court's camera as the
 /// one whose view a piece may not come back in.
 fn blow_litter(
     mut sim: ResMut<crate::game::Sim>,
     mut tape: Option<ResMut<crate::tape::Tape>>,
     litter: Option<ResMut<Litter>>,
-    options: Option<Res<crate::options::Options>>,
+    cam_ctx: (
+        Option<Res<crate::options::Options>>,
+        Option<Res<crate::options::PictureOverride>>,
+        Option<Res<crate::view::ActiveCamera>>,
+    ),
     camera: Query<(&GlobalTransform, &Projection), With<SidelineCamera>>,
     mut pieces: Query<(&LitterPiece, &mut Transform, &mut Visibility)>,
 ) {
     let Some(mut litter) = litter else { return };
+    let (options, over, active) = cam_ctx;
+    let picture = crate::options::picture(options.as_deref(), over.as_deref());
     let effects_on = crate::options::effects_on(options);
-    let camera = camera.single().ok().map(|(t, projection)| {
-        let (fov, aspect, near, far) = match projection {
-            Projection::Perspective(p) => (p.fov, p.aspect_ratio, p.near, p.far),
-            _ => (std::f32::consts::FRAC_PI_4, 4.0 / 3.0, 0.5, 4000.0),
-        };
-        let tan_up = (fov * 0.5).tan();
-        crate::drift::Camera {
-            at: t.translation().to_array(),
-            forward: t.forward().to_array(),
-            right: t.right().to_array(),
-            up: t.up().to_array(),
-            tan_across: tan_up * aspect,
-            tan_up,
-            near,
-            far,
-        }
-    });
+    let cam = camera.single().ok();
+    let camera =
+        active_view(active.as_deref(), picture, cam.map(|(t, _)| t)).map(|(t, active_fov)| {
+            let (aspect, near, far) = match cam.map(|(_, p)| p) {
+                Some(Projection::Perspective(p)) => (p.aspect_ratio, p.near, p.far),
+                _ => (4.0 / 3.0, 0.5, 4000.0),
+            };
+            let tan_up = (active_fov * 0.5).tan();
+            crate::drift::Camera {
+                at: t.translation.to_array(),
+                forward: t.forward().to_array(),
+                right: t.right().to_array(),
+                up: t.up().to_array(),
+                tan_across: tan_up * aspect,
+                tan_up,
+                near,
+                far,
+            }
+        });
     let w = crate::draws::live(&mut sim, tape.as_deref_mut());
     litter.0.step(camera.as_ref(), w);
     let want = if effects_on {
@@ -377,7 +397,11 @@ fn vent_steam(
     mut sim: ResMut<crate::game::Sim>,
     mut tape: Option<ResMut<crate::tape::Tape>>,
     puffs: Option<ResMut<Puffs>>,
-    options: Option<Res<crate::options::Options>>,
+    cam_ctx: (
+        Option<Res<crate::options::Options>>,
+        Option<Res<crate::options::PictureOverride>>,
+        Option<Res<crate::view::ActiveCamera>>,
+    ),
     camera: Query<&GlobalTransform, With<SidelineCamera>>,
     mut sprites: Query<(
         &SteamPuff,
@@ -388,26 +412,35 @@ fn vent_steam(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let Some(mut puffs) = puffs else { return };
+    let (options, over, active) = cam_ctx;
+    let picture = crate::options::picture(options.as_deref(), over.as_deref());
     let effects_on = crate::options::effects_on(options);
     let wind = puffs.court_wind;
     let w = crate::draws::live(&mut sim, tape.as_deref_mut());
     for vent in &mut puffs.vents {
         vent.step(wind, w);
     }
-    let facing = camera.single().map(|c| c.rotation()).unwrap_or_default();
+    let facing = active_view(active.as_deref(), picture, camera.single().ok())
+        .map(|(t, _)| t.rotation)
+        .unwrap_or_default();
     for (sprite, mut t, mut shown, material) in &mut sprites {
         let Some(p) = puffs.vents.get(sprite.0).map(|v| v.puffs[sprite.1]) else {
             continue;
         };
         if !effects_on || p.life == 0 {
-            *shown = Visibility::Hidden;
+            shown.set_if_neq(Visibility::Hidden);
             continue;
         }
-        *shown = Visibility::Inherited;
+        shown.set_if_neq(Visibility::Inherited);
         t.translation = Vec3::from_array(p.position);
         t.rotation = facing;
-        if let Some(mut m) = materials.get_mut(&material.0) {
-            m.base_color.set_alpha((p.alpha / 128.0).min(1.0));
+        let next_alpha = (p.alpha / 128.0).min(1.0);
+        if materials
+            .get(&material.0)
+            .is_some_and(|m| m.base_color.alpha() != next_alpha)
+            && let Some(mut m) = materials.get_mut(&material.0)
+        {
+            m.base_color.set_alpha(next_alpha);
         }
     }
 }
@@ -421,7 +454,11 @@ fn breathe(
     mut sim: ResMut<crate::game::Sim>,
     mut tape: Option<ResMut<crate::tape::Tape>>,
     puffs: Option<ResMut<Puffs>>,
-    options: Option<Res<crate::options::Options>>,
+    cam_ctx: (
+        Option<Res<crate::options::Options>>,
+        Option<Res<crate::options::PictureOverride>>,
+        Option<Res<crate::view::ActiveCamera>>,
+    ),
     players: Query<(&SimPlayer, &Rig, Option<&InheritedVisibility>)>,
     joints: Query<&GlobalTransform>,
     camera: Query<&GlobalTransform, With<SidelineCamera>>,
@@ -437,6 +474,8 @@ fn breathe(
     if puffs.breathers.is_empty() {
         return;
     }
+    let (options, over, active) = cam_ctx;
+    let picture = crate::options::picture(options.as_deref(), over.as_deref());
     let effects_on = crate::options::effects_on(options);
     let wind = puffs.court_wind;
     // Each breather in turn, player by player; one whose head is not posed
@@ -465,20 +504,27 @@ fn breathe(
     for (b, (at, up)) in puffs.breathers.iter_mut().zip(heads) {
         b.step(at, up, wind, w);
     }
-    let facing = camera.single().map(|c| c.rotation()).unwrap_or_default();
+    let facing = active_view(active.as_deref(), picture, camera.single().ok())
+        .map(|(t, _)| t.rotation)
+        .unwrap_or_default();
     for (sprite, mut t, mut shown, material) in &mut sprites {
         let Some(p) = puffs.breathers.get(sprite.0).map(|b| b.puffs[sprite.1]) else {
             continue;
         };
         if !effects_on || !player_shown.get(sprite.0).copied().unwrap_or(false) || p.life == 0 {
-            *shown = Visibility::Hidden;
+            shown.set_if_neq(Visibility::Hidden);
             continue;
         }
-        *shown = Visibility::Inherited;
+        shown.set_if_neq(Visibility::Inherited);
         t.translation = Vec3::from_array(p.position);
         t.rotation = facing;
-        if let Some(mut m) = materials.get_mut(&material.0) {
-            m.base_color.set_alpha((p.alpha / 128.0).min(1.0));
+        let next_alpha = (p.alpha / 128.0).min(1.0);
+        if materials
+            .get(&material.0)
+            .is_some_and(|m| m.base_color.alpha() != next_alpha)
+            && let Some(mut m) = materials.get_mut(&material.0)
+        {
+            m.base_color.set_alpha(next_alpha);
         }
     }
 }
@@ -531,7 +577,11 @@ fn burn(
     mut sim: ResMut<crate::game::Sim>,
     mut tape: Option<ResMut<crate::tape::Tape>>,
     puffs: Option<ResMut<Puffs>>,
-    options: Option<Res<crate::options::Options>>,
+    cam_ctx: (
+        Option<Res<crate::options::Options>>,
+        Option<Res<crate::options::PictureOverride>>,
+        Option<Res<crate::view::ActiveCamera>>,
+    ),
     camera: Query<&GlobalTransform, With<SidelineCamera>>,
     mut sprites: Query<(
         &FirePiece,
@@ -542,26 +592,35 @@ fn burn(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let Some(mut puffs) = puffs else { return };
+    let (options, over, active) = cam_ctx;
+    let picture = crate::options::picture(options.as_deref(), over.as_deref());
     let effects_on = crate::options::effects_on(options);
     let wind = puffs.court_wind;
     puffs
         .flames
         .step(wind, crate::draws::live(&mut sim, tape.as_deref_mut()));
-    let facing = camera.single().map(|c| c.rotation()).unwrap_or_default();
+    let facing = active_view(active.as_deref(), picture, camera.single().ok())
+        .map(|(t, _)| t.rotation)
+        .unwrap_or_default();
     for (piece, mut t, mut shown, material) in &mut sprites {
         let p = puffs.flames.particles[piece.0];
         if !effects_on || p.life == 0 || p.size <= 0.0 {
-            *shown = Visibility::Hidden;
+            shown.set_if_neq(Visibility::Hidden);
             continue;
         }
-        *shown = Visibility::Inherited;
+        shown.set_if_neq(Visibility::Inherited);
         t.translation = Vec3::from_array(p.position);
         t.rotation = facing;
         t.scale = Vec3::splat(p.size);
-        if let Some(mut m) = materials.get_mut(&material.0) {
-            let [r, g, b, a] = p.colour.map(|c| c.max(0.0) / 128.0);
-            let a = a.min(1.0);
-            m.base_color = Color::linear_rgba(r * a, g * a, b * a, a);
+        let [r, g, b, a] = p.colour.map(|c| c.max(0.0) / 128.0);
+        let a = a.min(1.0);
+        let next = Color::linear_rgba(r * a, g * a, b * a, a);
+        if materials
+            .get(&material.0)
+            .is_some_and(|m| m.base_color != next)
+            && let Some(mut m) = materials.get_mut(&material.0)
+        {
+            m.base_color = next;
         }
     }
 }
@@ -577,5 +636,23 @@ mod explosive_tests {
         assert!(hoop_burst(true, false));
         assert!(hoop_burst(false, true));
         assert!(!hoop_burst(false, false));
+    }
+
+    #[test]
+    fn active_view_prefers_active_camera_over_stale_global_transform() {
+        let active = crate::view::ActiveCamera::test_with_fov(
+            Vec3::new(10.0, 20.0, 30.0),
+            Vec3::new(0.0, 5.0, 0.0),
+            0.9,
+        );
+        let fallback = GlobalTransform::from_xyz(0.0, 24.0, -52.0);
+        let (t, fov) = active_view(
+            Some(&active),
+            street_sim::records::Picture::Standard,
+            Some(&fallback),
+        )
+        .unwrap();
+        assert_eq!(t.translation, Vec3::new(10.0, 20.0, 30.0));
+        assert!((fov - 0.9).abs() < 1e-6);
     }
 }

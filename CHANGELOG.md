@@ -5,6 +5,20 @@ its version's part.
 
 ## Unreleased
 
+- **Fix transition early-end hangs, Gamebreaker meter drain/pulse resets, `eye == focus` camera singularity, HUD/ambience stale camera reads, online replay draw rewinds, portrait bounds/aspect scaling, and redundant material mutations (`transition.rs`, `movie.rs`, `hud.rs`, `game.rs`, `view.rs`, `ambience.rs`, `portraits.rs`).**
+  Handled `clip.ended()` while unshown in `transition::Phase::Holding`; cleared
+  stale `m.drain` in `Event::Pocket`/`Event::GamebreakerReady` and restored
+  `m.lit_size` in `reset_meter`; guarded zero distance in
+  `PositionedCameraHelper::follow`; reset `row_focus` on `Event::Inbound` after
+  non-celebrating gamebreaker baskets; gated `step_camera`'s `camera_draws`
+  loading off during online replays; ordered `hud::draw` after
+  `InGameOverlayInput` and `view::follow_camera` and projected off-screen
+  indicators from current `(&Transform, &Projection)`; extracted
+  `view::camera_pose` so `FixedUpdate` ambience reads `ActiveCamera` instead of
+  stale `GlobalTransform`; guarded `Assets<StandardMaterial>::get_mut` and
+  `Visibility` writes in `sync_indicator` and ambience systems; and hardened
+  `Portraits::get` with checked offsets, `i64` frame bounds, zero-dimension
+  guards, and separate X/Y scaling.
 - **Harden shared-roster rollback/restore, autosave overwrite protection, atomic saves, free legend repair, School trophy latching, reward card bounds, text-entry Escape/Alt+Enter handling, and `Story::sanitize` dedup (`roster.rs`, `card.rs`, `street-game/src/{story.rs,rewards.rs,typing.rs}`, `street-sim/src/story.rs`).**
   Rolled back `roster_edits::shared` if `reload` fails in `play_shared`/`leave_shared`
   and re-applied `story::apply_progression_fields` in `leave_shared`; restricted
