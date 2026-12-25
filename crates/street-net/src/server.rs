@@ -624,7 +624,12 @@ impl Server {
                 }
             }
             Message::Side { team } => {
-                if team < 2 && host.started_at.is_none() && !r.seats.is_empty() {
+                if team < 2
+                    && host.started_at.is_none()
+                    && host.round == 0
+                    && r.restart_ack
+                    && !r.seats.is_empty()
+                {
                     let per_side = self.cfg.seats_per_side.clamp(1, 3);
                     host.move_side(from, team, per_side);
                     self.welcome(&name, from);
@@ -697,9 +702,10 @@ impl Server {
         let mut old_name = self.owners.get(&from).cloned();
         if let Some(name) = &old_name
             && *name == join.match_name
-            && let Some(host) = self.matches.get(name)
-            && let Some(r) = host.remotes.iter().find(|r| r.addr == from)
+            && let Some(host) = self.matches.get_mut(name)
+            && let Some(r) = host.remotes.iter_mut().find(|r| r.addr == from)
         {
+            r.heard_at = self.now;
             let welcome = Message::Welcome {
                 seats: r.seats.clone(),
                 setup: host.setup.clone(),
@@ -2241,6 +2247,31 @@ mod rematch_tests {
             server.matches["rematch"].checksum_at(session.confirmed().tick()),
             Some(session.confirmed().checksum())
         );
+
+        // Repeated join refreshes heard_at and Side is blocked when round > 0.
+        let addr = server.matches["rematch"].remotes[0].addr;
+        let before_side = server.matches["rematch"].remotes[0].seats.clone();
+        server.matches.get_mut("rematch").unwrap().remotes[0].heard_at = Duration::from_secs(0);
+        server.now = Duration::from_secs(5);
+        server.join(
+            addr,
+            Join {
+                match_name: "rematch".into(),
+                create: None,
+                disc: server.disc.digest(),
+                players: vec![Joiner {
+                    name: "p".into(),
+                    team: Some(0),
+                }],
+            },
+        );
+        assert_eq!(
+            server.matches["rematch"].remotes[0].heard_at,
+            Duration::from_secs(5)
+        );
+        server.matches.get_mut("rematch").unwrap().started_at = None;
+        server.handle_current(addr, Message::Side { team: 1 });
+        assert_eq!(server.matches["rematch"].remotes[0].seats, before_side);
     }
 }
 

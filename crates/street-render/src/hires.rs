@@ -102,6 +102,9 @@ fn join_strips(
     let mut rgba = vec![0u8; byte_len];
     let mut x0 = 0u64;
     for (t, s) in hd.iter().zip(strips) {
+        if x0 >= w {
+            break;
+        }
         if s.height == 0 {
             return None;
         }
@@ -165,5 +168,13 @@ mod tests {
         let huge_src = tex(320, 240, Vec::new());
         let huge_hd = tex(1, 240 * 256, Vec::new());
         assert!(join_strips(&[&huge_src], &[huge_hd], 320, 240).is_none());
+
+        // Second strip past output width breaks early instead of failing.
+        let s1 = tex(4, 4, vec![10; 64]);
+        let s2 = tex(4, 4, vec![20; 64]);
+        let hd1 = tex(4, 4, vec![10; 64]);
+        let hd2 = tex(4, 4, vec![20; 64]);
+        let joined = join_strips(&[&s1, &s2], &[hd1, hd2], 4, 4).unwrap();
+        assert_eq!(joined.rgba, vec![10; 64]);
     }
 }

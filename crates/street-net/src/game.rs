@@ -313,8 +313,8 @@ impl Match {
     pub fn from_snapshot(bytes: &[u8]) -> Result<Self, crate::wire::DecodeError> {
         use crate::wire::DecodeError;
         let mut r = crate::wire::Reader::new(bytes);
-        let world =
-            World::from_snapshot(r.bytes(1 << 16)?).map_err(|_| DecodeError::Bad("world"))?;
+        let world = World::from_snapshot(r.bytes(crate::protocol::MAX_WORLD_SNAPSHOT)?)
+            .map_err(|_| DecodeError::Bad("world"))?;
         let mut seats = [Seat::default(); MAX_SEATS];
         for s in &mut seats {
             s.team = r.u8()?;

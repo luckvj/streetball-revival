@@ -1427,6 +1427,7 @@ fn lobby(
             ClientEvent::Setup { version } => {
                 info!("online: the lobby's match, version {version}");
                 online.synced = false;
+                online.ready = false;
             }
             _ => {}
         }

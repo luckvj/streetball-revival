@@ -156,13 +156,17 @@ pub fn check_setup(s: &MatchSetup, known: &Known) -> Result<Option<MatchRoster>,
                     })
                     .collect();
                 problems.extend(check_world(&s.world, &lineup, &records, &limits));
+                problems.extend(check_tricks(&s.world, None, &records));
             }
-            None => problems.extend(check_world(
-                &s.world,
-                &vec![None; records.len()],
-                &records,
-                &limits,
-            )),
+            None => {
+                problems.extend(check_world(
+                    &s.world,
+                    &vec![None; records.len()],
+                    &records,
+                    &limits,
+                ));
+                problems.extend(check_tricks(&s.world, None, &records));
+            }
         }
         return if problems.is_empty() {
             Ok(None)
@@ -208,7 +212,7 @@ pub fn check_setup(s: &MatchSetup, known: &Known) -> Result<Option<MatchRoster>,
     if m.lineup.len() == records.len() {
         let lineup: Vec<Option<&Player>> = m.lineup.iter().map(Some).collect();
         problems.extend(check_world(&s.world, &lineup, &records, &ctx.limits));
-        problems.extend(check_tricks(&s.world, &m, &records));
+        problems.extend(check_tricks(&s.world, Some(&m), &records));
     }
     if problems.is_empty() {
         Ok(Some(m))
@@ -444,25 +448,32 @@ fn check_staged(world: &World, lineup: &[Option<&Player>], records: &[usize]) ->
 
 /// Equipped dribble moves in the world: rows of the right kind and level,
 /// and the rows the roster declares where it declares them.
-fn check_tricks(world: &World, m: &MatchRoster, records: &[usize]) -> Vec<String> {
+fn check_tricks(world: &World, m: Option<&MatchRoster>, records: &[usize]) -> Vec<String> {
     let mut out = Vec::new();
     for (k, (p, &record)) in world.players.iter().zip(records).enumerate() {
         let Some(tricks) = &p.native_tricks else {
             continue;
         };
-        let declared = m
-            .roster
-            .anims
-            .iter()
-            .find(|(r, _)| usize::from(*r) == record)
-            .and_then(|(_, a)| a.rows[2].clone());
+        let declared = m.and_then(|m| {
+            m.roster
+                .anims
+                .iter()
+                .find(|(r, _)| usize::from(*r) == record)
+                .and_then(|(_, a)| a.rows[2].clone())
+        });
         for (slot, t) in tricks.slots.iter().enumerate() {
+            let expected_level = street_sim::player::TRICK_SLOT_LEVELS[slot];
+            if t.level != expected_level {
+                out.push(format!(
+                    "world player {k}: dribble-move slot {slot} declares level {}, expected {expected_level}",
+                    t.level
+                ));
+            }
             if let Some(row) = t.equipped_row
-                && roster_rules::move_row(usize::from(row)) != Some((2, t.level))
+                && roster_rules::move_row(usize::from(row)) != Some((2, expected_level))
             {
                 out.push(format!(
-                    "world player {k}: dribble-move slot {slot} holds row {row}, not a level {} dribble move",
-                    t.level
+                    "world player {k}: dribble-move slot {slot} holds row {row}, not a level {expected_level} dribble move"
                 ));
             }
             if let Some(rows) = &declared {
@@ -797,5 +808,79 @@ mod tests {
             .reasons();
         assert!(why.iter().any(|w| w.contains("weight")), "{why:?}");
         assert!(why.iter().any(|w| w.contains("speed")), "{why:?}");
+    }
+
+    #[test]
+    fn trick_slot_level_is_checked_for_empty_and_declared_rosters() {
+        let base_tricks = || street_sim::NativeTricks {
+            slots: std::array::from_fn(|slot| street_sim::TrickIdentity {
+                slot: slot as u8,
+                script: 0,
+                level: street_sim::player::TRICK_SLOT_LEVELS[slot],
+                equipped_row: None,
+            }),
+        };
+
+        // (a) Empty roster_data rejects level-4 row 89 in level-2 slot 5.
+        let mut s = MatchSetup::standard(Default::default(), 1);
+        let mut wrong_row = base_tricks();
+        wrong_row.slots[5].equipped_row = Some(89);
+        s.world.players[0].native_tricks = Some(wrong_row);
+        let why = check_setup(&s, &Known::default()).unwrap_err().reasons();
+        assert!(
+            why.iter().any(|w| w.contains("dribble-move slot 5")),
+            "{why:?}"
+        );
+
+        // (b) Empty roster_data rejects tampered t.level = 4 in slot 5 even with matching row 89.
+        let mut wrong_level = base_tricks();
+        wrong_level.slots[5].level = 4;
+        wrong_level.slots[5].equipped_row = Some(89);
+        s.world.players[0].native_tricks = Some(wrong_level);
+        let why = check_setup(&s, &Known::default()).unwrap_err().reasons();
+        assert!(
+            why.iter()
+                .any(|w| w.contains("dribble-move slot 5 declares level 4")),
+            "{why:?}"
+        );
+        assert!(
+            why.iter().any(|w| w.contains("not a level 2 dribble move")),
+            "{why:?}"
+        );
+
+        // (c) Non-empty roster_data with anims declaring a row disagrees with t.equipped_row.
+        let lineup: Vec<Player> = (0..6).map(|k| record(k, 60, 78)).collect();
+        let mut s = setup(&lineup);
+        let mut rows = vec![EMPTY; 11];
+        rows[5] = 55;
+        s.roster_data = MatchRoster {
+            roster: SharedRoster {
+                players_len: 241,
+                teams_len: 49,
+                anims: vec![(
+                    0,
+                    street_assets::roster_edits::AnimProfile {
+                        moves_record: 0,
+                        shot_record: 0,
+                        gait: (0, 215, false),
+                        rows: [None, None, Some(rows)],
+                    },
+                )],
+                ..Default::default()
+            },
+            lineup,
+        }
+        .pack()
+        .unwrap();
+        let mut mismatched = base_tricks();
+        mismatched.slots[5].equipped_row = Some(54);
+        s.world.players[0].native_tricks = Some(mismatched);
+        let why = check_setup(&s, &Known::default()).unwrap_err().reasons();
+        assert!(
+            why.iter().any(|w| {
+                w.contains("dribble-move slot 5 holds Some(54), the roster's Some(55)")
+            }),
+            "{why:?}"
+        );
     }
 }

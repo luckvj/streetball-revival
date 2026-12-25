@@ -215,11 +215,14 @@ impl Session {
     /// Frames the server fixed, the first for tick `first`.
     pub fn confirm(&mut self, first: u64, frames: &[Frame]) {
         let floor = self.confirmed.tick();
+        let window = u64::from(self.cfg.max_prediction)
+            .saturating_mul(8)
+            .max(1024);
         for (n, f) in frames.iter().enumerate() {
             let Some(t) = first.checked_add(n as u64) else {
                 continue;
             };
-            if t < floor || t > floor.saturating_add(100_000) {
+            if t < floor || t > floor.saturating_add(window) {
                 continue;
             }
             self.arrived.insert(t, *f);
@@ -541,7 +544,11 @@ impl Session {
 
     /// Forget local pads that neither a guess nor the server needs.
     fn prune_local(&mut self) {
-        let keep_from = self.confirmed.tick().min(self.input_ack);
+        let keep_from = self
+            .confirmed
+            .tick()
+            .min(self.input_ack)
+            .max(self.confirmed.tick().saturating_sub(1024));
         while self.local_base < keep_from && self.local.len() > 1 {
             self.local.pop_front();
             self.local_base += 1;
@@ -813,5 +820,33 @@ mod tests {
         keep.world.tick = 500;
         s.resync(keep);
         assert_eq!(s.latest, Some((505, remote)));
+    }
+
+    #[test]
+    fn confirm_window_and_local_prune_are_bounded() {
+        let mut s = Session::new(
+            start(),
+            vec![0],
+            SessionConfig {
+                max_prediction: 10,
+                ..SessionConfig::default()
+            },
+        );
+        s.confirm(5_000, &[Frame::default()]);
+        assert!(s.arrived.is_empty());
+        s.confirm(1_024, &[Frame::default()]);
+        assert!(s.arrived.contains_key(&1_024));
+
+        let mut far = start();
+        far.tick = 2_000;
+        far.world.tick = 2_000;
+        s.confirmed = far;
+        s.local_base = 0;
+        s.local = (0..1_500)
+            .map(|_| vec![Input::default(); MAX_SEATS])
+            .collect();
+        s.input_ack = 0;
+        s.prune_local();
+        assert_eq!(s.local_base, 2_000 - 1_024);
     }
 }

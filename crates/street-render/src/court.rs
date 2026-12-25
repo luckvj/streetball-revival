@@ -141,6 +141,7 @@ pub fn spawn(
             ));
             if let Some(side) = hoop_side(&id, &model.name)
                 && mesh.joints.len() == mesh.positions.len()
+                && mesh.weights.len() == mesh.positions.len()
             {
                 child.insert(HoopSkin {
                     side,
@@ -306,5 +307,57 @@ mod tests {
         world.flush();
         assert_eq!(images.len(), 1);
         assert_eq!(materials.len(), 2);
+    }
+
+    #[test]
+    fn hoop_skin_requires_matching_weights_length() {
+        use std::collections::BTreeMap;
+        use street_assets::{eagl, ssh};
+        let mesh = eagl::Mesh {
+            group: None,
+            texture: Some("hoop".into()),
+            positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            uvs: vec![[0.0; 2]; 3],
+            colors: vec![[128; 4]; 3],
+            normals: Vec::new(),
+            joints: vec![[0, 0, 0, 0]; 3],
+            weights: vec![[1.0, 0.0, 0.0, 0.0]; 2],
+            sources: Vec::new(),
+            indices: vec![0, 1, 2],
+            specular: 0,
+        };
+        let tex = ssh::Texture {
+            name: "hoop".into(),
+            width: 1,
+            height: 1,
+            rgba: vec![255; 4],
+            indices: None,
+        };
+        let court = court::Court {
+            id: "test".into(),
+            models: vec![eagl::Model {
+                name: "testb".into(),
+                meshes: vec![mesh],
+                ..Default::default()
+            }],
+            placements: BTreeMap::new(),
+            skipped_models: Vec::new(),
+            textures: BTreeMap::from([("hoop".into(), tex)]),
+            skipped_textures: Vec::new(),
+            skeletons: BTreeMap::new(),
+        };
+        let mut world = World::new();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut materials = Assets::<StandardMaterial>::default();
+        let mut images = Assets::<Image>::default();
+        spawn(
+            &mut world.commands(),
+            &court,
+            &mut meshes,
+            &mut materials,
+            &mut images,
+        );
+        world.flush();
+        assert_eq!(world.query::<&HoopSkin>().iter(&world).count(), 0);
     }
 }

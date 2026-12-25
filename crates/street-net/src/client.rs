@@ -495,9 +495,15 @@ impl Client {
         {
             let err = i64::from(lead) - i64::from(self.lead_target);
             if err.abs() > JUMP_AT {
-                self.budget -= err as f64;
+                let max = f64::from(self.cfg.session.max_prediction);
+                self.budget = (self.budget - err as f64).clamp(-max, max);
                 self.lead = None;
-                self.lead_guard = s.tick() + (-err).max(0) as u64 + self.settle_ticks();
+                self.lead_guard = s.tick()
+                    + (-err)
+                        .max(0)
+                        .min(i64::from(self.cfg.session.max_prediction))
+                        as u64
+                    + self.settle_ticks();
             } else if err < -LEAD_SLACK {
                 rate = 1.0 + NUDGE;
             } else if err > 2 + LEAD_SLACK {
@@ -613,7 +619,7 @@ impl Client {
         if lead < 1 {
             let since = *self.late_since.get_or_insert(tick);
             if tick >= self.raise_guard && tick >= since + RAISE_AFTER {
-                let up = (1 - lead).clamp(1, 4);
+                let up = 1i32.saturating_sub(i32::from(lead)).clamp(1, 4) as i16;
                 self.lead_target = (self.lead_target + up).min(self.cfg.max_lead);
                 self.raise_guard = tick + self.settle_ticks();
                 self.late_since = None;
@@ -731,10 +737,14 @@ impl Client {
                         return self.end(ClientEvent::Refused(Refusal::Disc));
                     }
                     let fresh = setup_version != self.setup_version;
+                    let moved = seats != self.seats;
+                    if fresh || moved {
+                        self.ready = false;
+                    }
                     self.setup_version = setup_version;
                     self.behind = false;
                     self.setup = Some(setup);
-                    if seats != self.seats {
+                    if moved {
                         self.seats = seats.clone();
                         self.events.push(ClientEvent::Welcome { seats });
                     }
@@ -1151,7 +1161,80 @@ mod tests {
         });
         assert_eq!(c.budget, 0.0);
         assert_eq!(c.lead, None);
-        assert!(c.lead_guard <= 5000 + c.settle_ticks());
+        assert_eq!(c.lead_guard, 5000 + c.settle_ticks());
+    }
+
+    #[test]
+    fn note_lead_due_and_lobby_welcome_handle_extremes_and_reset_ready() {
+        let net = MemoryNetwork::new(Conditions::default(), 1);
+        let server: SocketAddr = ([127, 0, 0, 1], 4000).into();
+        let addr: SocketAddr = ([127, 0, 0, 1], 5000).into();
+        let disc = std::sync::Arc::new(crate::Disc::stand_ins());
+        let setup = MatchSetup::standard(Default::default(), 1);
+        let join = Join {
+            match_name: "edge".into(),
+            create: Some(setup.clone()),
+            disc: disc.digest(),
+            players: vec![Joiner {
+                name: "p".into(),
+                team: Some(0),
+            }],
+        };
+        let mut c = Client::new(
+            Box::new(net.endpoint(addr)),
+            server,
+            join,
+            ClientConfig::default(),
+            disc,
+        );
+        c.setup = Some(setup.clone());
+        c.seats = vec![0];
+        c.setup_version = 1;
+        c.ready = true;
+        c.status = Status::Lobby;
+        c.handle_current(Message::Welcome {
+            seats: vec![0],
+            setup: setup.clone(),
+            setup_version: 2,
+        });
+        assert!(!c.ready);
+        c.ready = true;
+        c.handle_current(Message::Welcome {
+            seats: vec![1],
+            setup: setup.clone(),
+            setup_version: 2,
+        });
+        assert!(!c.ready);
+
+        c.session = Some(Session::new(setup.start(), vec![1], c.cfg.session));
+        c.status = Status::Playing;
+        c.lead_guard = 0;
+        c.raise_guard = 0;
+        let before = c.lead_target;
+        c.note_lead(i16::MIN);
+        for _ in 0..RAISE_AFTER {
+            c.session.as_mut().unwrap().advance();
+        }
+        c.note_lead(i16::MIN);
+        assert_eq!(c.lead_target, (before + 4).min(c.cfg.max_lead));
+
+        let max = f64::from(c.cfg.session.max_prediction);
+        c.lead_guard = 0;
+        c.lead = Some(30_000);
+        c.due(0.0);
+        assert_eq!(c.budget, -max);
+        c.lead_guard = 0;
+        c.lead = Some(-30_000);
+        c.budget = 0.0;
+        let ran = c.due(0.0);
+        assert_eq!(ran, MAX_TICKS_PER_CALL as u32);
+        assert_eq!(c.budget, max - MAX_TICKS_PER_CALL);
+        assert!(
+            c.lead_guard
+                <= c.session.as_ref().unwrap().tick()
+                    + u64::from(c.cfg.session.max_prediction)
+                    + c.settle_ticks()
+        );
     }
 
     #[test]

@@ -5,6 +5,19 @@ its version's part.
 
 ## Unreleased
 
+- **Harden netcode lead/budget/lobby-ready/session/roster checks and render strip/tail/hoop-skin guards (`client.rs`, `online.rs`, `server.rs`, `roster.rs`, `session.rs`, `protocol.rs`, `game.rs`, `hires.rs`, `animation.rs`, `court.rs`).**
+  Clamped `Client::note_lead`'s step calculation in `i32` and clamped
+  `Client::due`'s budget and `lead_guard` jump to `max_prediction`; cleared
+  client/online `ready` on lobby `Welcome` seat/setup updates; refreshed
+  `heard_at` on repeated `Server::join` and restricted `Message::Side` to
+  `round == 0 && restart_ack`; ran trick slot-level validation on empty
+  `roster_data` and validated trick slot levels against `TRICK_SLOT_LEVELS`;
+  bounded `Session::confirm` and `prune_local` windows;
+  shared `MAX_WORLD_SNAPSHOT` (`192 * 1024`) between `protocol::setup_in` and
+  `Match::from_snapshot`; broke out of `hires::join_strips` once `x0 >= w`;
+  cleared `Animator::{lower,tail}` on clip switch; and required matching
+  `weights.len()` before inserting `HoopSkin`.
+
 - **Stop Level 1 Gamebreaker pocket/cancel double-dip, reject zero-speed and short replay snapshots, guard small-squad AI switches and interleaved fast breaks, harden snapshot/validation checks, and clamp `CarrierPause` at the rim (`street.rs`, `replay.rs`, `ai/{defence.rs,strategy.rs,team.rs,plays.rs,offence.rs}`, `snapshot.rs`, `validation.rs`).**
   Required idle live possession without an active gamebreaker in
   `World::pocket`; rejected `<= 0` replay speeds and short `newest`/`heights`

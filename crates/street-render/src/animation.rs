@@ -187,6 +187,8 @@ impl Animator {
             in_place,
             mirrored,
         };
+        self.lower = None;
+        self.tail = false;
         let previous = std::mem::replace(&mut self.current, next);
         self.previous = Some((previous, 0.0, comp));
         self.fade_seconds = fade_seconds.max(1e-3);
@@ -893,6 +895,38 @@ mod tests {
         assert!(animator.lower.is_some());
         animator.end_tail();
         assert!(!animator.fading());
+        assert!(animator.lower.is_none());
+    }
+
+    #[test]
+    fn play_clears_active_tail_and_lower_channel() {
+        let clip_a = Arc::new(Clip {
+            name: "a".into(),
+            states: vec![0; 60],
+            rotations: anim::Rotations {
+                bones: vec![0],
+                frames: vec![vec![Quat::IDENTITY.to_array()]; 60],
+            },
+            native_interpolation: None,
+            root: None,
+            channel_of: HashMap::from([(0, 0)]),
+        });
+        let clip_b = Arc::new(Clip {
+            name: "b".into(),
+            states: vec![0; 60],
+            rotations: anim::Rotations {
+                bones: vec![0],
+                frames: vec![vec![Quat::IDENTITY.to_array()]; 60],
+            },
+            native_interpolation: None,
+            root: None,
+            channel_of: HashMap::from([(0, 0)]),
+        });
+        let mut animator = Animator::new(clip_a.clone());
+        animator.set_tail(animator.current.clone(), 0.5);
+        assert!(animator.tail && animator.lower.is_some());
+        animator.play(&clip_b, 0.1, false);
+        assert!(!animator.tail);
         assert!(animator.lower.is_none());
     }
 }

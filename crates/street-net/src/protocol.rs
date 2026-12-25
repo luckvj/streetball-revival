@@ -23,6 +23,9 @@ use street_sim::{Input, Player, Rules, World};
 use crate::game::{Frame, MAX_SEATS, Match};
 use crate::wire::{DecodeError, Reader, Result, Writer};
 
+/// Maximum byte size of a serialized `World` snapshot inside setups or match snapshots.
+pub const MAX_WORLD_SNAPSHOT: usize = 192 * 1024;
+
 /// First byte of every datagram: `'S'`.
 pub const MAGIC: u8 = 0x53;
 /// Bumped whenever a message's layout changes (12: the join's disc
@@ -911,8 +914,8 @@ fn setup_in(r: &mut Reader) -> Result<MatchSetup> {
         *t = r.u8()?;
     }
     // The world as the creator built it, without the disc's tables.
-    let world =
-        World::from_snapshot(r.bytes(192 * 1024)?).map_err(|_| DecodeError::Bad("world"))?;
+    let world = World::from_snapshot(r.bytes(MAX_WORLD_SNAPSHOT)?)
+        .map_err(|_| DecodeError::Bad("world"))?;
     if seat_teams.iter().any(|&team| team >= 2)
         || roster.len() != world.players.len()
         || roster
