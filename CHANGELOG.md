@@ -5,6 +5,19 @@ its version's part.
 
 ## Unreleased
 
+- **Harden shared-roster rollback/restore, autosave overwrite protection, atomic saves, free legend repair, School trophy latching, reward card bounds, text-entry Escape/Alt+Enter handling, and `Story::sanitize` dedup (`roster.rs`, `card.rs`, `street-game/src/{story.rs,rewards.rs,typing.rs}`, `street-sim/src/story.rs`).**
+  Rolled back `roster_edits::shared` if `reload` fails in `play_shared`/`leave_shared`
+  and re-applied `story::apply_progression_fields` in `leave_shared`; restricted
+  silent `Op::Autosave` to `Holds::Data` so `Holds::Damaged` asks before
+  overwriting; wrote `Save::store_now` via a synced `.tmp` sibling and rename;
+  included free (`cost == 0`) legend cards in `repair_card_unlocks` and guarded
+  `card.id >= 0` in `grant_cheat`; latched `school_trophy` on completing all 26
+  lessons even when an imported profile's `payout_known` is `false`; rejected
+  negative `card.id`/`card.cost` (and non-positive `DEVELOPMENT` `card.index`)
+  in `story::reward_buy`; ignored `Alt+Enter` in `typing::type_text` and stopped
+  `Escape`/pad `East` from launching a join for `Field::Server`; and
+  deduplicated inactive `Career::crew` lists and `Story::league_roster` in
+  `Story::sanitize`.
 - **Fix rim-push and `board_point`/`CutMove::round` singularities, block-jump press-tick validation, rebound box-out release, and rim-hang resets (`contact.rs`, `validation.rs`, `ai/offence.rs`, `lib.rs`, `ai/spots.rs`, `ai/loose.rs`).**
   Guarded `n == 0` in `contact::rim_push`; allowed `block::Jump`'s press-tick
   `tick == u16::MAX` sentinel in `World::validate` while `!up && flown == 0 && landing == 0`;

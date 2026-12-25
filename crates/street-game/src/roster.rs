@@ -298,8 +298,7 @@ pub fn play_shared(
     if roster_edits::shared().as_ref() == Some(&roster) {
         return Ok(());
     }
-    roster_edits::set_shared(Some(roster));
-    reload(disc)
+    swap_shared(Some(roster), || reload(disc))
 }
 
 /// Back to this game's own roster after an online match, with the save's
@@ -308,11 +307,44 @@ pub fn leave_shared(disc: &mut Disc, story: &street_sim::story::Story) -> Result
     if roster_edits::shared().is_none() {
         return Ok(());
     }
-    roster_edits::set_shared(None);
-    reload(disc)?;
+    swap_shared(None, || reload(disc))?;
+    restore_local_overlays(disc, story);
+    Ok(())
+}
+
+fn swap_shared(
+    next: Option<street_assets::roster_share::SharedRoster>,
+    reload: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let mut current = roster_edits::shared();
+    let res = swap_shared_with(next, &mut current, |val| {
+        roster_edits::set_shared(val);
+        reload()
+    });
+    if res.is_err() {
+        roster_edits::set_shared(current);
+    }
+    res
+}
+
+fn swap_shared_with<T: Clone>(
+    next: Option<T>,
+    current: &mut Option<T>,
+    reload: impl FnOnce(Option<T>) -> Result<(), String>,
+) -> Result<(), String> {
+    let prev = current.clone();
+    *current = next.clone();
+    if let Err(e) = reload(next) {
+        *current = prev;
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn restore_local_overlays(disc: &mut Disc, story: &street_sim::story::Story) {
     crate::ballers::apply_all(disc, story);
     crate::teams::apply_all(disc, story);
-    Ok(())
+    crate::story::apply_progression_fields(story, disc);
 }
 
 fn reload(disc: &mut Disc) -> Result<(), String> {
@@ -429,5 +461,19 @@ mod tests {
             dunk(&crate::clip::PlayerMoves(vec![(1, Default::default())])),
             clips.scripts.default_dunks.get(1).copied()
         );
+    }
+
+    #[test]
+    fn swap_shared_with_restores_previous_state_when_reload_fails() {
+        let mut current = Some("old".to_owned());
+        let res = swap_shared_with(Some("new".to_owned()), &mut current, |_| {
+            Err("reload failed".to_owned())
+        });
+        assert!(res.is_err());
+        assert_eq!(current.as_deref(), Some("old"));
+
+        let res = swap_shared_with(None, &mut current, |_| Ok(()));
+        assert!(res.is_ok());
+        assert_eq!(current, None);
     }
 }

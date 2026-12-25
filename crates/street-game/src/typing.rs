@@ -250,6 +250,7 @@ pub fn type_text(
     let max = if field == Field::Server { 64 } else { MAX_LEN };
     // The on-screen keyboard, from any pad.
     let mut done = false;
+    let mut confirm = false;
     // Create Baller's Cancel (Triangle, L1, Esc) steps back a panel.
     let mut cancel = false;
     let pressed = |b: GamepadButton| gamepads.iter().any(|g| g.just_pressed(b));
@@ -261,7 +262,10 @@ pub fn type_text(
         && (pressed(GamepadButton::North) || pressed(GamepadButton::LeftTrigger))
     {
         cancel = true;
-    } else if pressed(GamepadButton::Start) || pressed(GamepadButton::East) {
+    } else if pressed(GamepadButton::Start) {
+        done = true;
+        confirm = true;
+    } else if pressed(GamepadButton::East) {
         done = true;
     } else if pressed(GamepadButton::West) {
         text.pop();
@@ -273,7 +277,10 @@ pub fn type_text(
             .copied()
             .unwrap_or("");
         match key {
-            "DONE" => done = true,
+            "DONE" => {
+                done = true;
+                confirm = true;
+            }
             "DEL" => {
                 text.pop();
             }
@@ -307,6 +314,7 @@ pub fn type_text(
         }
     }
     let ctrl = held.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let alt = held.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
     for key in keys.read() {
         if key.state != ButtonState::Pressed || done || cancel {
             continue;
@@ -322,7 +330,12 @@ pub fn type_text(
         }
         match &key.logical_key {
             Key::Escape if field.on_create_baller() => cancel = true,
-            Key::Enter | Key::Escape => done = true,
+            Key::Enter if !alt => {
+                done = true;
+                confirm = true;
+            }
+            Key::Enter => {}
+            Key::Escape => done = true,
             Key::Backspace => {
                 text.pop();
             }
@@ -377,8 +390,8 @@ pub fn type_text(
             }
             menus.wizard_name_step(field, true);
         }
-        // A join code (or address) typed: join it.
-        if field == Field::Server && !menus.online.server.is_empty() {
+        // A join code (or address) typed: join it only when confirmed.
+        if field == Field::Server && confirm && !menus.online.server.is_empty() {
             menus.go_online = Some(menus.online.args(false));
         }
     }
@@ -490,5 +503,73 @@ mod tests {
             clamp_chars("JOSÉ-ANDRÉS-GARCÍA", MAX_LEN),
             "JOSÉ-ANDRÉS-GARC"
         );
+    }
+
+    #[test]
+    fn server_escape_cancels_and_alt_enter_does_not_submit() {
+        use bevy::input::keyboard::KeyboardInput;
+        let run = |field: Field, initial: &str, alt: bool, logical_key: Key, key_code: KeyCode| {
+            let mut app = App::new();
+            app.add_message::<KeyboardInput>();
+            let mut held = ButtonInput::<KeyCode>::default();
+            if alt {
+                held.press(KeyCode::AltLeft);
+            }
+            app.insert_resource(held);
+            app.init_resource::<crate::pads::PadNav>();
+            app.insert_resource(Typing {
+                field: Some(field),
+                ..Default::default()
+            });
+            let mut menus = crate::menu::Menus::default();
+            menus.online.server = initial.into();
+            app.insert_resource(menus);
+            app.insert_resource(crate::story::Save {
+                path: std::path::PathBuf::new(),
+                story: Default::default(),
+                last_error: None,
+            });
+            app.init_resource::<crate::ballers::Editing>();
+            app.init_resource::<crate::teams::TeamEditing>();
+            app.world_mut().write_message(KeyboardInput {
+                key_code,
+                logical_key,
+                state: ButtonState::Pressed,
+                text: None,
+                repeat: false,
+                window: Entity::PLACEHOLDER,
+            });
+            app.add_systems(Update, type_text);
+            app.update();
+            let menus = app.world().resource::<crate::menu::Menus>();
+            let typing = app.world().resource::<Typing>();
+            (menus.go_online.is_some(), typing.field, typing.ended)
+        };
+
+        let (joined, field, ended) = run(
+            Field::Server,
+            "127.0.0.1",
+            false,
+            Key::Escape,
+            KeyCode::Escape,
+        );
+        assert!(!joined);
+        assert!(field.is_none() && ended);
+
+        let (joined, field, ended) = run(
+            Field::Server,
+            "127.0.0.1",
+            false,
+            Key::Enter,
+            KeyCode::Enter,
+        );
+        assert!(joined);
+        assert!(field.is_none() && ended);
+
+        let (joined, field, ended) =
+            run(Field::Server, "127.0.0.1", true, Key::Enter, KeyCode::Enter);
+        assert!(!joined);
+        assert_eq!(field, Some(Field::Server));
+        assert!(!ended);
     }
 }

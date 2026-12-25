@@ -482,7 +482,7 @@ impl Flow {
             // On the autosave's way a card with the game's file is saved
             // at once; without it the question comes back (`+0xb4`
             // cleared): "Save ...?" again.
-            Op::Autosave if self.autosave && data => Shows::Saving,
+            Op::Autosave if self.autosave && self.holds == Holds::Data => Shows::Saving,
             Op::Autosave if self.autosave => Shows::SaveAgain,
             _ if data => Shows::Overwrite,
             _ => Shows::CreateFile,
@@ -974,5 +974,13 @@ mod tests {
         assert_eq!(r.height(), 460.0);
         assert!((r.width() - 460.0 * 1.33).abs() < 1e-3);
         assert_eq!(r.center(), Vec2::new(320.0, 240.0));
+    }
+
+    #[test]
+    fn autosave_prompts_instead_of_overwriting_damaged_file() {
+        let mut f = Flow::new(Op::Autosave, Holds::Damaged, true);
+        f.tick(times::CHECK + 1.0);
+        assert_eq!(f.shows, Shows::SaveAgain);
+        assert!(f.work().is_none());
     }
 }

@@ -58,9 +58,23 @@ impl Save {
         {
             let _ = std::fs::create_dir_all(dir);
         }
-        match std::fs::write(&self.path, self.story.write()) {
+        let mut tmp_name = self.path.as_os_str().to_os_string();
+        tmp_name.push(".tmp");
+        let tmp = std::path::PathBuf::from(tmp_name);
+        let result = (|| -> std::io::Result<()> {
+            use std::io::Write;
+            let mut file = std::fs::File::create(&tmp)?;
+            file.write_all(&self.story.write())?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&tmp, &self.path)
+        })();
+        match result {
             Ok(()) => self.last_error = None,
-            Err(e) => self.last_error = Some(format!("could not save: {e}")),
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                self.last_error = Some(format!("could not save: {e}"));
+            }
         }
     }
 }
@@ -1118,6 +1132,16 @@ pub fn reward_card(
         .nth(cursor.checked_sub(1)?)
 }
 
+fn reward_card_valid(card: &street_assets::db::Card) -> Result<(), String> {
+    if card.id < 0
+        || card.cost < 0
+        || (card.category == crate::rewards::DEVELOPMENT && card.index <= 0)
+    {
+        return Err("Invalid reward card".into());
+    }
+    Ok(())
+}
+
 /// The shop: buy the card at `cursor` of `category` (cursor 0 is the points
 /// header; the last is Back).
 pub fn reward_buy(
@@ -1129,6 +1153,7 @@ pub fn reward_buy(
     let Some(card) = reward_card(disc, category, cursor) else {
         return Err("Back".into());
     };
+    reward_card_valid(card)?;
     let records = crate::rewards::card_records(card);
     let grant = match card.category {
         crate::rewards::STREET_LEGENDS | crate::rewards::LEAGUE_LEGENDS if !records.is_empty() => {
@@ -1352,5 +1377,90 @@ mod traced_ball_tests {
         assert_eq!(portable_root_for(&bin, false), Some(base.clone()));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn store_now_writes_atomically_and_cleans_up_temp_file_on_error() {
+        let dir = std::env::temp_dir().join(format!("street-save-atomic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("street_save.dat");
+        let tmp = dir.join("street_save.dat.tmp");
+
+        let mut save = Save {
+            path: path.clone(),
+            story: story::Story {
+                reward_points: 123,
+                ..Default::default()
+            },
+            last_error: None,
+        };
+        save.store_now();
+        assert!(save.last_error.is_none());
+        assert!(!tmp.exists());
+        assert_eq!(
+            story::Story::read(&std::fs::read(&path).unwrap())
+                .unwrap()
+                .reward_points,
+            123
+        );
+
+        save.story.reward_points = 456;
+        save.store_now();
+        assert!(save.last_error.is_none());
+        assert!(!tmp.exists());
+        assert_eq!(
+            story::Story::read(&std::fs::read(&path).unwrap())
+                .unwrap()
+                .reward_points,
+            456
+        );
+
+        // Pointing path at a directory causes rename to fail and removes .tmp.
+        save.path = dir.clone();
+        let dir_tmp = std::path::PathBuf::from(format!("{}.tmp", dir.display()));
+        save.store_now();
+        assert!(save.last_error.is_some());
+        assert!(!dir_tmp.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reward_card_valid_rejects_negative_fields_and_non_positive_dev_amount() {
+        let base = street_assets::db::Card {
+            id: 1,
+            category: crate::rewards::COURTS,
+            index: 0,
+            cost: 100,
+            poster: 0,
+            param: -1,
+        };
+        assert!(reward_card_valid(&base).is_ok());
+        assert!(reward_card_valid(&street_assets::db::Card { id: -1, ..base }).is_err());
+        assert!(reward_card_valid(&street_assets::db::Card { cost: -1, ..base }).is_err());
+        assert!(
+            reward_card_valid(&street_assets::db::Card {
+                category: crate::rewards::DEVELOPMENT,
+                index: 0,
+                ..base
+            })
+            .is_err()
+        );
+        assert!(
+            reward_card_valid(&street_assets::db::Card {
+                category: crate::rewards::DEVELOPMENT,
+                index: -1,
+                ..base
+            })
+            .is_err()
+        );
+        assert!(
+            reward_card_valid(&street_assets::db::Card {
+                category: crate::rewards::DEVELOPMENT,
+                index: 5,
+                ..base
+            })
+            .is_ok()
+        );
     }
 }

@@ -1127,11 +1127,12 @@ impl Story {
     /// payload. Native user+0x54 bit0 prevents repeated payouts.
     pub fn school_completion_rewards(&mut self) -> Vec<Notice> {
         let all = (1 << SCHOOL_LESSONS) - 1;
-        if !self.school_profile_selected
-            || !self.school_profile.payout_known
-            || self.school & all != all
-            || self.school_profile.flags & 1 != 0
-        {
+        if !self.school_profile_selected || self.school & all != all {
+            return Vec::new();
+        }
+        // Latch the earned trophy even if an imported save's payout flag is unknown.
+        self.school_trophy = true;
+        if !self.school_profile.payout_known || self.school_profile.flags & 1 != 0 {
             return Vec::new();
         }
         self.reward_points += 1000;
@@ -1972,21 +1973,30 @@ impl Story {
         let stars: Vec<u16> = self.ballers.iter().map(|b| b.record() as u16).collect();
         self.sixth_men
             .retain(|&(t, r)| usize::from(t) < LEAGUE_TEAMS && stars.contains(&r));
+        fn dedup_preserve_order(list: &mut Vec<u16>) {
+            let mut seen = Vec::new();
+            list.retain(|r| {
+                let fresh = !seen.contains(r);
+                seen.push(*r);
+                fresh
+            });
+        }
         let player = |r: &u16| usize::from(*r) < players || stars.contains(r);
         for c in self.careers.iter_mut().flatten() {
             c.crew.retain(player);
+            dedup_preserve_order(&mut c.crew);
             c.crew.truncate(TEAM_SIZE);
         }
         self.crew.retain(player);
-        let mut seen = Vec::new();
-        self.crew.retain(|r| {
-            let fresh = !seen.contains(r);
-            seen.push(*r);
-            fresh
-        });
+        dedup_preserve_order(&mut self.crew);
         self.crew.truncate(TEAM_SIZE);
         self.unlocked_players.retain(player);
-        if self.league_roster.len() != 3 || self.league_roster.iter().any(|r| !player(r)) {
+        if self.league_roster.len() != 3
+            || self.league_roster.iter().any(|r| !player(r))
+            || self.league_roster[0] == self.league_roster[1]
+            || self.league_roster[0] == self.league_roster[2]
+            || self.league_roster[1] == self.league_roster[2]
+        {
             self.league_roster.clear();
         }
         for user in &mut self.records.users {
@@ -4316,5 +4326,38 @@ mod tests {
         assert!(s.start_career(1, 201));
         s.reputation = i16::from(REP_MAX_LEVEL) * REP_LEVEL_SIZE;
         assert_eq!(s.trophies(), [true, true, true, false]);
+    }
+
+    #[test]
+    fn school_completion_latches_trophy_even_when_payout_unknown() {
+        let mut s = Story::default();
+        s.records.add_user("TEST").unwrap();
+        s.select_school_user(Some(0));
+        s.school_profile.payout_known = false;
+        for i in 0..SCHOOL_LESSONS as usize {
+            assert!(s.finish_school_lesson(i, true));
+        }
+        assert!(s.school_completion_rewards().is_empty());
+        assert_eq!(s.reward_points, 0);
+        assert!(s.trophies()[0]);
+    }
+
+    #[test]
+    fn sanitize_deduplicates_career_crews_and_rejects_duplicate_league_roster() {
+        let mut s = Story {
+            careers: {
+                let mut c: [Option<Career>; CAREER_SLOTS] = Default::default();
+                c[1] = Some(Career {
+                    crew: vec![234, 234, 184],
+                    ..Default::default()
+                });
+                c
+            },
+            league_roster: vec![1, 1, 2],
+            ..Default::default()
+        };
+        s.sanitize(240, 49, 93);
+        assert_eq!(s.careers[1].as_ref().unwrap().crew, vec![234, 184]);
+        assert!(s.league_roster.is_empty());
     }
 }

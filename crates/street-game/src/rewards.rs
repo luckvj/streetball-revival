@@ -82,11 +82,15 @@ pub fn repair_card_unlocks(
         return;
     };
     *done = true;
-    let story = &mut save.story;
+    repair_card_unlocks_for(&disc.cards, &mut save.story);
+}
+
+fn repair_card_unlocks_for(cards: &[Card], story: &mut street_sim::story::Story) {
     let mut records = Vec::new();
-    for card in &disc.cards {
+    for card in cards {
         if matches!(card.category, STREET_LEGENDS | LEAGUE_LEGENDS)
-            && story.owned.contains(&(card.id as u16))
+            && card.id >= 0
+            && card_owned(story, card)
         {
             records.extend_from_slice(card_records(card));
         }
@@ -321,6 +325,9 @@ pub fn grant_cheat(
         _ => return,
     };
     for card in &disc.cards {
+        if card.id < 0 {
+            continue;
+        }
         let include = match category {
             Some(c) => card.category == c && card.id != 34,
             None => card.id == 34,
@@ -1010,5 +1017,20 @@ mod tests {
                 assert_eq!(card_picture(card, owned, 0x200), expected, "card {row}");
             }
         }
+    }
+
+    #[test]
+    fn repair_card_unlocks_includes_free_legend_cards() {
+        let cards = [Card {
+            id: 15,
+            category: LEAGUE_LEGENDS,
+            index: 6,
+            cost: 0,
+            poster: 0,
+            param: -1,
+        }];
+        let mut story = street_sim::story::Story::default();
+        repair_card_unlocks_for(&cards, &mut story);
+        assert!(story.unlocked_players.contains(&168));
     }
 }
