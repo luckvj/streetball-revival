@@ -227,11 +227,39 @@ const GAME_NAME: &str = if cfg!(windows) {
     "street-game"
 };
 
-/// The game program: in the release's `bin` folder beside the launcher
-/// (which keeps the launcher the one program at the folder's top), else
-/// beside it, as in a build, else the copy carried inside the launcher.
+/// The game program: in an embedded single-file build, prefer the unpacked
+/// version matching this launcher so portable upgrades never run an older
+/// sibling binary; otherwise check `bin` beside the launcher, then beside it.
 fn game_program(portable: Option<&Path>) -> Option<PathBuf> {
-    game_in(std::env::current_exe().ok()?.parent()?).or_else(|| unpacked_game(portable))
+    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    #[cfg(embedded_game)]
+    {
+        unpacked_game(portable).or_else(|| game_in(&exe_dir))
+    }
+    #[cfg(not(embedded_game))]
+    {
+        let _ = portable;
+        game_in(&exe_dir)
+    }
+}
+
+#[cfg(any(embedded_game, test))]
+fn unpacked_path_in(base: &Path, hash: &str) -> PathBuf {
+    base.join(format!("game-{hash}")).join(GAME_NAME)
+}
+
+#[cfg(any(embedded_game, test))]
+fn prune_stale_game_dirs(base: &Path, keep_name: &str) {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return;
+    };
+    for old in entries.flatten() {
+        let file_name = old.file_name();
+        let old_name = file_name.to_string_lossy();
+        if old_name.starts_with("game-") && old_name != keep_name {
+            let _ = std::fs::remove_dir_all(old.path());
+        }
+    }
 }
 
 fn game_in(dir: &Path) -> Option<PathBuf> {
@@ -260,11 +288,7 @@ fn unpacked_game(portable: Option<&Path>) -> Option<PathBuf> {
             .join("Streetball Revival"),
     };
     let name = format!("game-{}", env!("STREET_GAME_HASH"));
-    let path = if portable.is_some() {
-        base.join(GAME_NAME)
-    } else {
-        base.join(&name).join(GAME_NAME)
-    };
+    let path = unpacked_path_in(&base, env!("STREET_GAME_HASH"));
     let len: u64 = GAME_LEN.parse().ok()?;
     if std::fs::metadata(&path).map(|m| m.len()).ok() != Some(len) {
         let game = miniz_oxide::inflate::decompress_to_vec(GAME).ok()?;
@@ -280,22 +304,9 @@ fn unpacked_game(portable: Option<&Path>) -> Option<PathBuf> {
             std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755)).ok()?;
         }
         std::fs::rename(&part, &path).ok()?;
-        if portable.is_none() {
-            for old in std::fs::read_dir(&base).ok()?.flatten() {
-                let file_name = old.file_name();
-                let old_name = file_name.to_string_lossy();
-                if old_name.starts_with("game-") && old_name != name {
-                    let _ = std::fs::remove_dir_all(old.path());
-                }
-            }
-        }
+        prune_stale_game_dirs(&base, &name);
     }
     Some(path)
-}
-
-#[cfg(not(embedded_game))]
-fn unpacked_game(_portable: Option<&Path>) -> Option<PathBuf> {
-    None
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1152,5 +1163,22 @@ mod tests {
         if let Some(path) = std::env::var_os("STREET_ISO") {
             assert_eq!(check_disc(Path::new(&path)), Ok(()));
         }
+    }
+
+    #[test]
+    fn portable_unpacked_game_uses_hash_versioned_dir_and_prunes_stale_copies() {
+        let dir = std::env::temp_dir().join("street-launcher-versioned-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let old = dir.join("game-oldhash");
+        let keep = dir.join("game-newhash");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&keep).unwrap();
+        std::fs::write(old.join(GAME_NAME), b"old").unwrap();
+        std::fs::write(keep.join(GAME_NAME), b"new").unwrap();
+        assert_eq!(unpacked_path_in(&dir, "newhash"), keep.join(GAME_NAME));
+        prune_stale_game_dirs(&dir, "game-newhash");
+        assert!(!old.exists());
+        assert!(keep.join(GAME_NAME).is_file());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

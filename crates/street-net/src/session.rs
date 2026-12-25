@@ -216,8 +216,10 @@ impl Session {
     pub fn confirm(&mut self, first: u64, frames: &[Frame]) {
         let floor = self.confirmed.tick();
         for (n, f) in frames.iter().enumerate() {
-            let t = first + n as u64;
-            if t < floor || t > floor + 100_000 {
+            let Some(t) = first.checked_add(n as u64) else {
+                continue;
+            };
+            if t < floor || t > floor.saturating_add(100_000) {
                 continue;
             }
             self.arrived.insert(t, *f);
@@ -230,21 +232,33 @@ impl Session {
     /// Replace the confirmed state with the server's (`state` is the match at
     /// the start of `state.tick()`), and re-run the prediction from it.
     pub fn resync(&mut self, state: Match) {
-        let target = self.predicted.tick();
+        let prev_target = self.predicted.tick();
         self.confirmed = state;
         let floor = self.confirmed.tick();
         self.arrived.retain(|&t, _| t >= floor);
         self.reports.retain(|&(t, _)| t >= floor);
+        if self.latest.is_some_and(|(t, _)| t >= floor) {
+            self.latest = None;
+        }
+        if self.local_base > floor
+            || floor > self.local_base.saturating_add(self.local.len() as u64)
+        {
+            self.local.clear();
+            self.local_base = floor;
+            self.input_ack = floor;
+        } else {
+            self.input_ack = self.input_ack.max(floor);
+            self.prune_local();
+        }
+        let target = prev_target.clamp(
+            floor,
+            floor.saturating_add(u64::from(self.cfg.max_prediction)),
+        );
         self.predicted = self.confirmed.clone();
         self.guesses.clear();
         self.stats.resyncs += 1;
         self.begin_rerun(floor);
         self.resimulate(target);
-        if self.local_base > floor {
-            // Nothing local that old: start the record at the new state.
-            self.local.clear();
-            self.local_base = floor;
-        }
     }
 
     /// The server has every local pad before `ack`.
@@ -739,5 +753,43 @@ mod tests {
         s.advance();
         let (first, _) = s.local_inputs(0, 64);
         assert_eq!(first, 15);
+    }
+
+    #[test]
+    fn confirm_and_resync_handle_overflow_and_large_jumps() {
+        let cfg = SessionConfig {
+            max_prediction: 10,
+            input_delay: 2,
+            ..Default::default()
+        };
+        let mut s = Session::new(start(), vec![0], cfg);
+        // u64::MAX must never overflow or panic in confirm.
+        s.confirm(u64::MAX, &[Frame::default(); 4]);
+        assert!(s.arrived.is_empty());
+
+        for t in 0..5 {
+            s.add_local_input(0, pad(t, 0));
+            assert!(s.advance().is_some());
+        }
+
+        // Forward jump to tick 1_000_000 resets local ring and keeps advance bounded.
+        let mut future = start();
+        future.tick = 1_000_000;
+        future.world.tick = 1_000_000;
+        s.resync(future);
+        assert_eq!(s.tick(), 1_000_000);
+        assert_eq!(s.local_base, 1_000_000);
+        assert_eq!(s.input_ack, 1_000_000);
+        assert!(s.local.is_empty());
+        assert!(s.advance().is_some());
+        assert!(s.local.len() <= 4);
+
+        // Backward jump caps resimulation to max_prediction.
+        let mut back = start();
+        back.tick = 100;
+        back.world.tick = 100;
+        s.resync(back);
+        assert_eq!(s.tick(), 110);
+        assert_eq!(s.guesses.len(), 10);
     }
 }

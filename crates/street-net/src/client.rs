@@ -792,7 +792,7 @@ impl Client {
                 lead,
             } => {
                 if self.status == Status::Lobby {
-                    self.start(first + frames.len() as u64, None);
+                    self.start(first.saturating_add(frames.len() as u64), None);
                 }
                 if let Some(s) = &mut self.session {
                     s.confirm(first, &frames);

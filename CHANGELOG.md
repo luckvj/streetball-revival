@@ -5,6 +5,13 @@ its version's part.
 
 ## Unreleased
 
+- **Harden netcode `confirm`/`resync` and portable launcher upgrades (`street-net/src/session.rs`, `street-net/src/client.rs`, `street-launcher/src/main.rs`).**
+  Used checked/saturating tick arithmetic in `Session::confirm` and client
+  lobby start handling, reconciled `local`/`local_base`/`input_ack`/`latest`
+  before resimulation while clamping `resync` targets to `max_prediction`,
+  unpacked portable embedded builds into hash-versioned `game-<hash>` folders
+  with stale-copy pruning, and preferred the unpacked binary over stale
+  sibling executables when `embedded_game` is enabled.
 - **Harden online roster anti-cheat for power, weight, created templates, and duplicate keys (`street-net/src/roster.rs`, `street-assets/src/roster_rules.rs`, `online.rs`).**
   Included `power` in `WORLD_RATINGS` checks, verified world `weight` against
   records (syncing `plain_world`), enforced per-rating and size/weight bounds on
