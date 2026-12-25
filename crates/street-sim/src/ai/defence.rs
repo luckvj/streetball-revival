@@ -202,7 +202,7 @@ impl Defense {
                 1
             };
         }
-        if self.man < 0 {
+        if self.man < 0 || self.man as usize >= ctx.w.players.len() {
             b.stop(ctx, i);
             return;
         }
@@ -674,9 +674,15 @@ impl Defense {
     /// stand he faces the man (the middle of the man and the player to
     /// help on), and standing he lets go of the stick.
     fn position(&mut self, ctx: &Ctx, b: &mut Brain, i: usize) {
+        if self.man < 0 || self.man as usize >= ctx.w.players.len() {
+            b.stop(ctx, i);
+            return;
+        }
         let man = self.man as usize;
         let mut spot = self.spot(ctx, i, man);
-        let help = usize::try_from(self.help).ok();
+        let help = usize::try_from(self.help)
+            .ok()
+            .filter(|&h| h < ctx.w.players.len());
         if let Some(help) = help {
             let other = self.spot(ctx, i, help);
             let w1 = ctx.hoop_dist(man).min(3.0);

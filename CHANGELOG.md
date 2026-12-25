@@ -5,6 +5,14 @@ its version's part.
 
 ## Unreleased
 
+- **Harden simulation snapshot validation across AI, rims, `foot_sync`, replays, block jumps, and `staged_start` (`ai/mod.rs`, `ai/pad.rs`, `ai/defence.rs`, `ai/loose.rs`, `ai/offence.rs`, `rim.rs`, `held.rs`, `replay.rs`, `block.rs`, `validation.rs`).**
+  Validated bounded finite AI spots/trick points, `motion.level`, and all `Act`
+  variants (clamping levels in `ai/pad.rs` and bounds-checking player indices
+  in `Defense`, `BoxOut`, and `Pass`), bounded `Rim` floats and guarded zero
+  `kick`/`amplitude` divisions, normalized `f0` via `rem_euclid(n0)` in
+  `held::foot_sync`, required valid replay ramp invariants in decode and
+  `Manager::update`, bounded `block::Jump` counters/facing with saturating
+  arithmetic, and reused `validate_sequence` for `staged_start`.
 - **Persist `snap_hold`, restore Off the Heezay counter checks, fix self-toss windup underflow, clear stale pass/sequence state, and guard zero-length AI vectors (`snapshot.rs`, `validation.rs`, `passing.rs`, `lib.rs`, `ai/offence.rs`, `ai/picks.rs`).**
   Bumped snapshot format version to 143 and compactly serialized
   `World::snap_hold` with validation, removed the shadowing `Via::Head`

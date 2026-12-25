@@ -422,12 +422,12 @@ impl Jump {
             }
             let n = self.span(*w, at);
             let to = f32::from(w.frame);
-            if self.tick < at + n {
+            if self.tick < at.saturating_add(n) {
                 let k = f32::from(self.tick - at + 1);
                 return frame + (to - frame) * k / f32::from(n);
             }
             frame = to;
-            at += n;
+            at = at.saturating_add(n);
         }
         // `8c out`: on from the landing's frame by `1 / out` an update to
         // the record's last.
@@ -466,7 +466,7 @@ impl Jump {
         let s = self.script();
         let mut at = self.blend_len();
         for w in s.before.iter().chain(s.after.iter()) {
-            at += self.span(*w, at);
+            at = at.saturating_add(self.span(*w, at));
         }
         self.tick >= at
     }
@@ -539,7 +539,7 @@ impl Jump {
         let s = self.script();
         let mut at = self.blend_len();
         for w in s.before.iter().chain(s.after.iter()) {
-            at += self.span(*w, at);
+            at = at.saturating_add(self.span(*w, at));
         }
         self.tick >= at + self.out_updates()
     }

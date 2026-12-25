@@ -235,6 +235,69 @@ pub(crate) enum Act {
 }
 
 impl Act {
+    /// For [`State::validate`]: player indices, speed levels, and float bounds.
+    pub(crate) fn valid(&self, players: usize) -> bool {
+        let idx = |v: i32| v == -1 || (0 <= v && (v as usize) < players);
+        let lvl = |v: i32| (0..=3).contains(&v);
+        let f = |v: f32| v.is_finite() && v.abs() <= 1e5;
+        let f2 = |p: [f32; 2]| f(p[0]) && f(p[1]);
+        match self {
+            Act::CarrierPause(a) => f(a.reach) && f(a.margin) && f2(a.spot) && f2(a.step),
+            Act::Shoot(_)
+            | Act::Pocket(_)
+            | Act::Cancel(_)
+            | Act::WaitForToss
+            | Act::Outlet
+            | Act::WaitForHalfCourt
+            | Act::PerimPlayer(_)
+            | Act::PostPlayer(_)
+            | Act::Roll(_)
+            | Act::Pause(_)
+            | Act::PerimPause(_)
+            | Act::DriftUpCourt(_)
+            | Act::LooseBall(_)
+            | Act::LessonHold(_)
+            | Act::LessonJuke(_) => true,
+            Act::Pass(a) => idx(a.to),
+            Act::Drive(a) => f(a.reach) && f2(a.target),
+            Act::Iso(a) => idx(a.defender) && f(a.margin) && f2(a.spot),
+            Act::Defense(a) => idx(a.man) && idx(a.help) && idx(a.shooter) && lvl(a.level),
+            Act::PrepareRebound(a) => f2(a.spot) && lvl(a.level),
+            Act::FastBreak(a) => f2(a.spot),
+            Act::CutMove(a) => f2(a.spot) && f(a.radius) && f2(a.mid),
+            Act::PostCut(a) => f2(a.spot) && lvl(a.level),
+            Act::PostPause(a) => f2(a.at),
+            Act::CarrierMove(a) => f2(a.spot),
+            Act::Leaper(_) => true,
+            Act::Follower(a) => idx(a.leaper),
+            Act::Goto(a) => f2(a.spot) && lvl(a.level),
+            Act::Rebound(a) => f2(a.target) && lvl(a.level),
+            Act::GoalTend(a) => f2(a.spot),
+            Act::BoxOut(a) => idx(a.target) && lvl(a.level),
+            Act::OpenLooseBall(a) => f2(a.spot),
+            Act::ThrowInbound(a) => idx(a.receiver) && f2(a.spot) && f2(a.face) && lvl(a.level),
+            Act::InboundPos(a) => {
+                idx(a.inbounder) && f(a.radius) && f2(a.spot) && f2(a.face) && lvl(a.level)
+            }
+            Act::SetPick(a) => idx(a.holder) && idx(a.defender) && f2(a.origin) && lvl(a.level),
+            Act::RunPick(a) => {
+                idx(a.screener)
+                    && idx(a.star)
+                    && f2(a.spot)
+                    && lvl(a.level)
+                    && f(a.pause.reach)
+                    && f(a.pause.margin)
+                    && f2(a.pause.spot)
+                    && f2(a.pause.step)
+            }
+            Act::PickOffBall(a) => idx(a.man) && idx(a.defender) && lvl(a.level),
+            Act::KeepAway(a) => f2(a.spot),
+            Act::PostUp(a) => f(a.near) && f(a.far),
+            Act::Feeder(a) => idx(a.partner) && f2(a.spot),
+            Act::TrickPass(a) => idx(a.to),
+        }
+    }
+
     /// The original's type id (`FUN_001332e0`), 0 for the untyped ones.
     pub fn kind(&self) -> i32 {
         match self {
@@ -897,12 +960,25 @@ impl State {
         if !game.restart.valid(players) {
             return bad("restart");
         }
+        let finite_bound = |v: f32| v.is_finite() && v.abs() <= 1e5;
+        if !game.spots.iter().flatten().copied().all(finite_bound)
+            || !game.trick_point.iter().copied().all(finite_bound)
+        {
+            return bad("spots");
+        }
         for b in &self.brains {
-            if !player(b.pad.target) || b.role > 3 || b.lane > 2 {
+            if !player(b.pad.target)
+                || b.role > 3
+                || b.lane > 2
+                || !(0..=3).contains(&b.motion.level)
+            {
                 return bad("pad");
             }
             if !player(b.screened_by) || !(-1..=1).contains(&b.pick_side) {
                 return bad("pick");
+            }
+            if !b.queue.iter().all(|n| n.act.valid(players)) {
+                return bad("act");
             }
         }
         Ok(())
@@ -1631,3 +1707,27 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) mod capture;
+
+#[cfg(test)]
+mod validation_tests {
+    use super::*;
+
+    #[test]
+    fn state_validate_rejects_out_of_range_act_player_index() {
+        let mut s = State::default();
+        let mut b = Brain::default();
+        b.queue.push(Node {
+            started: false,
+            age: 0,
+            act: Act::Pass(offence::Pass {
+                to: 99,
+                turn_first: false,
+                toggle: false,
+                wait: 0,
+            }),
+        });
+        s.brains.push(b);
+        s.brains.push(Brain::default());
+        assert_eq!(s.validate(2), Err("invalid world field: AI act".into()));
+    }
+}

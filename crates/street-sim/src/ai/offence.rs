@@ -876,16 +876,24 @@ impl Pass {
     }
 
     pub fn enter(&mut self, ctx: &Ctx, i: usize) {
-        self.turn_first =
-            self.to >= 0 && 19.0 < ctx.hoop_dist(i) && 15.0 <= ctx.between(i, self.to as usize);
+        self.turn_first = self.to >= 0
+            && (self.to as usize) < ctx.w.players.len()
+            && 19.0 < ctx.hoop_dist(i)
+            && 15.0 <= ctx.between(i, self.to as usize);
     }
 
     pub fn done(&self, ctx: &Ctx, i: usize) -> bool {
-        self.to < 0 || self.to as usize == i || !ctx.has_ball(i)
+        self.to < 0
+            || self.to as usize >= ctx.w.players.len()
+            || self.to as usize == i
+            || !ctx.has_ball(i)
     }
 
     pub fn update(&mut self, ctx: &mut Ctx, b: &mut Brain, i: usize) {
         if ctx.catching(i) {
+            return;
+        }
+        if self.to < 0 || self.to as usize >= ctx.w.players.len() {
             return;
         }
         if self.turn_first {
@@ -1641,7 +1649,10 @@ impl Iso {
             return;
         }
         self.attack -= 1;
-        let Some(o) = usize::try_from(self.defender).ok() else {
+        let Some(o) = usize::try_from(self.defender)
+            .ok()
+            .filter(|&o| o < ctx.w.players.len())
+        else {
             self.attack = 0;
             return;
         };

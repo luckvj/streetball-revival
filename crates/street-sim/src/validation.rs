@@ -32,6 +32,173 @@ fn basket(value: Basket) -> Result {
     Ok(())
 }
 
+fn validate_sequence(
+    s: &crate::gamebreaker::Sequence,
+    players: &[crate::Player],
+    plans: Option<&crate::gamebreaker::Config>,
+    staged_shell: bool,
+) -> Result {
+    require(s.script < 70, "staged script")?;
+    require(s.level == 2, "staged level")?;
+    require(s.team < 2, "staged team")?;
+    require(s.shooter < players.len() && s.shooter < 6, "staged shooter")?;
+    require(players[s.shooter].team == s.team, "staged shooter team")?;
+    require(
+        s.actors
+            .iter()
+            .flatten()
+            .all(|&p| p < players.len() && p < 6),
+        "staged actor",
+    )?;
+    let mut bound = [false; 6];
+    for &actor in s.actors.iter().flatten() {
+        require(!bound[actor], "duplicate staged actor")?;
+        bound[actor] = true;
+    }
+    for clock in s.native_clocks.iter().flatten() {
+        require(clock.valid(), "native clock scalar domains")?;
+    }
+    let plan = plans.and_then(|c| c.plan(s.script));
+    require(
+        staged_shell || plan.is_some(),
+        "staged sequence without its plan",
+    )?;
+    if let Some(plan) = plan {
+        require(s.frame < plan.frame_count, "staged frame")?;
+        require(
+            s.held == 0
+                || plan
+                    .controls
+                    .hold
+                    .is_some_and(|h| h.frame == s.frame && s.held <= h.duration),
+            "staged freeze",
+        )?;
+        let processed_tick = s
+            .native_clocks
+            .iter()
+            .flatten()
+            .map(|clock| clock.last_tick)
+            .max()
+            .or_else(|| s.frame.checked_sub(1));
+        for (role, clock) in s.native_clocks.iter().enumerate() {
+            let processed = processed_tick.and_then(|tick| {
+                plan.actors
+                    .iter()
+                    .rfind(|actor| usize::from(actor.slot) == role && actor.frame <= tick)
+            });
+            require(
+                processed.is_none_or(|actor| actor.playback.is_none() || clock.is_some()),
+                "native clock missing processed role",
+            )?;
+            let Some(clock) = clock else {
+                continue;
+            };
+            require(clock.valid(), "native clock scalar domains")?;
+            require(
+                Some(clock.last_tick) == processed_tick,
+                "native clocks disagree on manager tick",
+            )?;
+            let actor = plan
+                .actors
+                .get(usize::from(clock.track))
+                .ok_or("native clock track outside plan")?;
+            let current = plan
+                .actors
+                .get(usize::from(clock.current_track))
+                .ok_or("native current clock track outside plan")?;
+            require(
+                usize::from(actor.slot) == role && usize::from(current.slot) == role,
+                "native clock role",
+            )?;
+            require(
+                actor.playback.is_some() && current.playback.is_some(),
+                "native clock metadata",
+            )?;
+            let playback = actor.playback.unwrap();
+            let current_playback = current.playback.unwrap();
+            require(
+                clock.blend_updates == 0 || playback.blend_ticks() != 0 && clock.active,
+                "native clock blend policy",
+            )?;
+            require(
+                clock.current_track == clock.track || current.frame < actor.frame,
+                "native clock current source precedes incoming track",
+            )?;
+            let current_phase = |bits: u32| {
+                let value = f32::from_bits(bits);
+                if current_playback.looping() {
+                    value < f32::from(current_playback.frames)
+                } else {
+                    value <= f32::from(current_playback.frames - 1)
+                }
+            };
+            require(
+                current_phase(clock.frame_bits) && current_phase(clock.sampled_bits),
+                "native clock current clip phase",
+            )?;
+            let target = if playback.looping() {
+                0.0
+            } else {
+                ((u32::from(playback.frames - 1) * u32::from(playback.flags[10])) >> 8) as f32
+            };
+            require(
+                clock.target_bits == target.to_bits()
+                    && f32::from_bits(clock.end_bits) <= f32::from(playback.frames - 1),
+                "native clock incoming clip phase",
+            )?;
+            let latest = plan
+                .actors
+                .iter()
+                .enumerate()
+                .rfind(|(_, candidate)| {
+                    usize::from(candidate.slot) == role && candidate.frame <= clock.last_tick
+                })
+                .map(|(index, _)| index);
+            require(
+                latest == Some(usize::from(clock.track)),
+                "native clock latest source track",
+            )?;
+            let duration = if playback.initial || playback.looping() {
+                actor.duration
+            } else {
+                actor.duration.saturating_sub(6)
+            };
+            require(
+                if clock.blend_updates != 0 {
+                    clock.counter == u32::from(clock.blend_updates)
+                } else if playback.looping() {
+                    clock.counter == u32::MAX && clock.active
+                } else {
+                    clock.counter <= duration.saturating_add(u32::from(!clock.active))
+                },
+                "native clock duration counter",
+            )?;
+            require(
+                clock.last_tick <= s.frame && actor.frame <= clock.last_tick,
+                "native clock manager tick",
+            )?;
+            require(
+                clock.last_tick == s.frame || clock.last_tick.saturating_add(1) == s.frame,
+                "native clock update order",
+            )?;
+            require(
+                (clock.blend_updates != 0) == (clock.current_track != clock.track),
+                "native clock blend identity",
+            )?;
+        }
+        require(
+            !s.resume_pending
+                || plan
+                    .controls
+                    .hold
+                    .is_some_and(|hold| hold.frame == s.frame && hold.duration == s.held)
+                    && s.native_clocks.iter().any(Option::is_some),
+            "native resume lifecycle",
+        )?;
+    }
+    Ok(())
+}
+
 /// A trick's or reaction's script clock ([`crate::trick::Run`]) over a
 /// script of `steps` steps.
 fn script_clock(run: &crate::trick::Run, steps: usize) -> Result {
@@ -172,7 +339,16 @@ impl World {
                     rim.dangle,
                 ]
                 .iter()
-                .all(|v| v.is_finite()),
+                .all(|v| v.is_finite())
+                    && (-1e6..=1e6).contains(&rim.sway_phase)
+                    && (-2e6..=2e6).contains(&rim.bend_phase)
+                    && (!rim.sway || (-1e6..=1e6).contains(&rim.sway_step))
+                    && (!rim.bend || (-2e6..=2e6).contains(&rim.dangle_step))
+                    && rim.kick > 0.0
+                    && rim.kick <= 1e5
+                    && (0.0..=1.0).contains(&rim.decay)
+                    && (0.0..=1e5).contains(&rim.amplitude)
+                    && (0.0..=1e5).contains(&rim.dangle_amplitude),
                 "rim",
             )?;
         }
@@ -188,15 +364,8 @@ impl World {
         if let Some((s, wait)) = staged_start {
             require((1..=2).contains(wait), "staged start wait")?;
             require(sequence.is_none(), "staged start beside a sequence")?;
-            require(
-                staged_shell || plans.and_then(|c| c.plan(s.script)).is_some(),
-                "staged start without its plan",
-            )?;
             require(s.frame == 0 && s.held == 0, "staged start frame")?;
-            require(
-                s.shooter < players.len() && s.actors.iter().flatten().all(|&p| p < players.len()),
-                "staged start actor",
-            )?;
+            validate_sequence(s, players, plans.map(|v| &**v), staged_shell)?;
         }
         if let Some(t) = gamebreaker_task {
             require(t.kind <= 1 && t.state <= 3, "gamebreaker task state")?;
@@ -365,166 +534,7 @@ impl World {
             "staged variant flags",
         )?;
         if let Some(s) = sequence {
-            require(s.script < 70, "staged script")?;
-            require(s.level == 2, "staged level")?;
-            require(s.team < 2, "staged team")?;
-            require(s.shooter < players.len() && s.shooter < 6, "staged shooter")?;
-            require(players[s.shooter].team == s.team, "staged shooter team")?;
-            require(
-                s.actors
-                    .iter()
-                    .flatten()
-                    .all(|&p| p < players.len() && p < 6),
-                "staged actor",
-            )?;
-            let mut bound = [false; 6];
-            for &actor in s.actors.iter().flatten() {
-                require(!bound[actor], "duplicate staged actor")?;
-                bound[actor] = true;
-            }
-            for clock in s.native_clocks.iter().flatten() {
-                require(clock.valid(), "native clock scalar domains")?;
-            }
-            let plan = plans.and_then(|c| c.plan(s.script));
-            require(
-                staged_shell || plan.is_some(),
-                "staged sequence without its plan",
-            )?;
-            if let Some(plan) = plan {
-                require(s.frame < plan.frame_count, "staged frame")?;
-                require(
-                    s.held == 0
-                        || plan
-                            .controls
-                            .hold
-                            .is_some_and(|h| h.frame == s.frame && s.held <= h.duration),
-                    "staged freeze",
-                )?;
-                let processed_tick = s
-                    .native_clocks
-                    .iter()
-                    .flatten()
-                    .map(|clock| clock.last_tick)
-                    .max()
-                    .or_else(|| s.frame.checked_sub(1));
-                for (role, clock) in s.native_clocks.iter().enumerate() {
-                    let processed = processed_tick.and_then(|tick| {
-                        plan.actors
-                            .iter()
-                            .rfind(|actor| usize::from(actor.slot) == role && actor.frame <= tick)
-                    });
-                    require(
-                        processed.is_none_or(|actor| actor.playback.is_none() || clock.is_some()),
-                        "native clock missing processed role",
-                    )?;
-                    let Some(clock) = clock else {
-                        continue;
-                    };
-                    require(clock.valid(), "native clock scalar domains")?;
-                    require(
-                        Some(clock.last_tick) == processed_tick,
-                        "native clocks disagree on manager tick",
-                    )?;
-                    let actor = plan
-                        .actors
-                        .get(usize::from(clock.track))
-                        .ok_or("native clock track outside plan")?;
-                    let current = plan
-                        .actors
-                        .get(usize::from(clock.current_track))
-                        .ok_or("native current clock track outside plan")?;
-                    require(
-                        usize::from(actor.slot) == role && usize::from(current.slot) == role,
-                        "native clock role",
-                    )?;
-                    require(
-                        actor.playback.is_some() && current.playback.is_some(),
-                        "native clock metadata",
-                    )?;
-                    let playback = actor.playback.unwrap();
-                    let current_playback = current.playback.unwrap();
-                    require(
-                        clock.blend_updates == 0 || playback.blend_ticks() != 0 && clock.active,
-                        "native clock blend policy",
-                    )?;
-                    require(
-                        clock.current_track == clock.track || current.frame < actor.frame,
-                        "native clock current source precedes incoming track",
-                    )?;
-                    let current_phase = |bits: u32| {
-                        let value = f32::from_bits(bits);
-                        if current_playback.looping() {
-                            value < f32::from(current_playback.frames)
-                        } else {
-                            value <= f32::from(current_playback.frames - 1)
-                        }
-                    };
-                    require(
-                        current_phase(clock.frame_bits) && current_phase(clock.sampled_bits),
-                        "native clock current clip phase",
-                    )?;
-                    let target = if playback.looping() {
-                        0.0
-                    } else {
-                        ((u32::from(playback.frames - 1) * u32::from(playback.flags[10])) >> 8)
-                            as f32
-                    };
-                    require(
-                        clock.target_bits == target.to_bits()
-                            && f32::from_bits(clock.end_bits) <= f32::from(playback.frames - 1),
-                        "native clock incoming clip phase",
-                    )?;
-                    let latest = plan
-                        .actors
-                        .iter()
-                        .enumerate()
-                        .rfind(|(_, candidate)| {
-                            usize::from(candidate.slot) == role
-                                && candidate.frame <= clock.last_tick
-                        })
-                        .map(|(index, _)| index);
-                    require(
-                        latest == Some(usize::from(clock.track)),
-                        "native clock latest source track",
-                    )?;
-                    let duration = if playback.initial || playback.looping() {
-                        actor.duration
-                    } else {
-                        actor.duration.saturating_sub(6)
-                    };
-                    require(
-                        if clock.blend_updates != 0 {
-                            clock.counter == u32::from(clock.blend_updates)
-                        } else if playback.looping() {
-                            clock.counter == u32::MAX && clock.active
-                        } else {
-                            clock.counter <= duration.saturating_add(u32::from(!clock.active))
-                        },
-                        "native clock duration counter",
-                    )?;
-                    require(
-                        clock.last_tick <= s.frame && actor.frame <= clock.last_tick,
-                        "native clock manager tick",
-                    )?;
-                    require(
-                        clock.last_tick == s.frame || clock.last_tick.saturating_add(1) == s.frame,
-                        "native clock update order",
-                    )?;
-                    require(
-                        (clock.blend_updates != 0) == (clock.current_track != clock.track),
-                        "native clock blend identity",
-                    )?;
-                }
-                require(
-                    !s.resume_pending
-                        || plan
-                            .controls
-                            .hold
-                            .is_some_and(|hold| hold.frame == s.frame && hold.duration == s.held)
-                            && s.native_clocks.iter().any(Option::is_some),
-                    "native resume lifecycle",
-                )?;
-            }
+            validate_sequence(s, players, plans.map(|v| &**v), staged_shell)?;
         }
         require(*tick <= u64::MAX - 1024, "tick capacity")?;
         require(
@@ -774,6 +784,14 @@ impl World {
                     require(
                         usize::from(j.script) < crate::block::SCRIPTS.len(),
                         "block jump script",
+                    )?;
+                    require(
+                        j.tick <= 1024
+                            && j.airtime <= 1024
+                            && j.flown <= 1024
+                            && j.landing <= 1024
+                            && (0..0x400).contains(&j.word),
+                        "block jump bounds",
                     )?;
                     floats(
                         &[j.vy, j.drift[0], j.drift[1], j.from.map_or(0.0, |(_, t)| t)],
@@ -1675,6 +1693,83 @@ mod tests {
             });
         assert!(w.validate().is_err());
         assert!(refused(&w));
+    }
+
+    #[test]
+    fn snapshot_validation_rejects_bad_ai_rim_replay_block_and_staged_start() {
+        let w = world();
+        let mut bad_ai = w.clone();
+        bad_ai.ai.game.spots[0][0] = f32::NAN;
+        assert!(bad_ai.validate().is_err());
+
+        let mut bad_lvl = w.clone();
+        bad_lvl.ai.brains = vec![crate::ai::Brain::default(); w.players.len()];
+        bad_lvl.ai.brains[0].motion.level = 4;
+        assert!(bad_lvl.validate().is_err());
+
+        let mut bad_rim = w.clone();
+        bad_rim.rims[0].kick = 0.0;
+        assert!(bad_rim.validate().is_err());
+        bad_rim.rims[0].sway = true;
+        bad_rim.rims[0].swaying = false;
+        bad_rim.rims[0].update();
+        assert!(!bad_rim.rims[0].sway);
+        assert!(bad_rim.rims[0].sway_step.is_finite());
+
+        let mut bad_rim_decay = w.clone();
+        bad_rim_decay.rims[0].decay = 1.5;
+        assert!(bad_rim_decay.validate().is_err());
+
+        let mut active_step = w.clone();
+        active_step.rims[0].sway = true;
+        active_step.rims[0].sway_step = 1e9;
+        assert!(active_step.validate().is_err());
+
+        let mut finished_step = w.clone();
+        finished_step.rims[0].sway = false;
+        finished_step.rims[0].sway_step = 250_000.0;
+        assert!(finished_step.validate().is_ok());
+
+        let mut bad_jump = w.clone();
+        bad_jump.players[0].action = Action::Jumping {
+            elapsed: 0.0,
+            high: false,
+            block: Some(crate::block::Jump {
+                script: 0,
+                branch: false,
+                from: None,
+                tick: 2000,
+                word: 0,
+                vy: 0.0,
+                drift: [0.0; 2],
+                up: false,
+                meet: 15,
+                airtime: 0,
+                flown: 0,
+                landing: 0,
+                turbo: false,
+                last: [0; 2],
+            }),
+        };
+        assert!(bad_jump.validate().is_err());
+
+        let mut bad_start = w.clone();
+        bad_start.staged_start = Some((
+            crate::gamebreaker::Sequence {
+                script: 1,
+                shooter: 0,
+                team: 1,
+                level: 2,
+                frame: 0,
+                held: 0,
+                actors: [Some(0), None, None, None, None, None, None],
+                native_clocks: [None; 7],
+                resume_pending: false,
+                finishing: 0,
+            },
+            1,
+        ));
+        assert!(bad_start.validate().is_err());
     }
 
     #[test]

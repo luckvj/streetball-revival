@@ -571,14 +571,18 @@ impl Manager {
         self.recorded_now = false;
         // The speed's ramp (raw 0x328ad0..0x328b30).
         if self.speed != self.target {
-            self.ramp_step += 1;
-            self.speed = if self.ramp_step == self.ramp {
-                self.target
+            if self.ramp == 0 || self.ramp_step >= self.ramp {
+                self.speed = self.target;
             } else {
-                ((self.ramp - self.ramp_step) as f32 * self.ramp_from
-                    + self.ramp_step as f32 * self.target)
-                    / self.ramp as f32
-            };
+                self.ramp_step += 1;
+                self.speed = if self.ramp_step == self.ramp {
+                    self.target
+                } else {
+                    ((self.ramp - self.ramp_step) as f32 * self.ramp_from
+                        + self.ramp_step as f32 * self.target)
+                        / self.ramp as f32
+                };
+            }
         }
         // A delayed request comes due (+0x68).
         if let Some((left, frames)) = self.delay {
@@ -1580,6 +1584,7 @@ impl Replays {
             (r.bool()?, r.bool()?, r.bool()?, r.bool()?);
         if ramp > 1024
             || ramp_step > ramp
+            || !(speed == target || (ramp > 0 && ramp_step < ramp))
             || offer_frames > FRAMES
             || offer_record > OFFER_RECORD
             || prompt_wait > PROMPT_HOLD.max(OFFER_RECORD)
@@ -2107,5 +2112,12 @@ mod tests {
         let mut bytes = r.encode();
         bytes.push(0);
         assert!(Replays::decode(&bytes).is_err());
+
+        let mut bad_ramp = r;
+        bad_ramp.manager.speed = 0.5;
+        bad_ramp.manager.target = 1.0;
+        bad_ramp.manager.ramp = 0;
+        bad_ramp.manager.ramp_step = 0;
+        assert!(Replays::decode(&bad_ramp.encode()).is_err());
     }
 }

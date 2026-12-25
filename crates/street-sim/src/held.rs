@@ -1299,6 +1299,7 @@ pub fn foot_sync(poses: &pose::Poses, from: (u16, i32), to: u16) -> u8 {
     let state1 = |f: i32| poses.state(to, f);
     let n0 = poses.frames(r0).unwrap_or(1).max(1) as i32;
     let n1 = poses.frames(to).unwrap_or(1).max(1) as i32;
+    let f0 = f0.rem_euclid(n0);
     let next = |f: i32, last: i32| if f != last { f + 1 } else { 0 };
     let start = f0;
     let st = state0(f0);

@@ -211,7 +211,7 @@ impl Brain {
             return false;
         }
         self.motion.history = [angle; HISTORY];
-        self.pad.strength = SPEEDS[level];
+        self.pad.strength = SPEEDS[level.min(3)];
         self.pad.angle = angle;
         true
     }
@@ -246,8 +246,8 @@ impl Brain {
     ) {
         let mut angle = angle & 0x3ff;
         let avoid = self.avoid_mode(ctx, i, avoid);
-        let mut level = level as i32;
-        let current = self.motion.level;
+        let mut level = level.min(3) as i32;
+        let current = self.motion.level.clamp(0, 3);
         if current < level {
             if ctx.tick - self.motion.level_tick > LEVEL_HOLD {
                 self.motion.level = level;
@@ -273,12 +273,12 @@ impl Brain {
                 self.motion.history.copy_within(0..HISTORY - 1, 1);
             }
             // Close to the target: straight at it, unsmoothed.
-            Some(_) if gap < ARRIVE[level as usize] => {
+            Some(_) if gap < ARRIVE[level.clamp(0, 3) as usize] => {
                 angle = self.remember(angle);
             }
             _ => angle = self.smooth(ctx, i, angle, avoid),
         }
-        self.pad.strength = SPEEDS[level as usize];
+        self.pad.strength = SPEEDS[level.clamp(0, 3) as usize];
         self.pad.angle = angle;
     }
 

@@ -279,8 +279,13 @@ impl Rim {
             self.amplitude = self.kick;
             self.sway_angle = 0.0;
             self.sway_phase = 0.0;
-            self.sway_step = 120.0 / self.kick;
-            if 120.0 <= self.sway_step {
+            if self.kick > 0.0 {
+                self.sway_step = 120.0 / self.kick;
+                if 120.0 <= self.sway_step {
+                    self.sway = false;
+                }
+            } else {
+                self.sway_step = 120.0;
                 self.sway = false;
             }
             // +0x7c, set at the hoop's construction (`0x148f00`) and never
@@ -308,7 +313,12 @@ impl Rim {
                         self.swaying = false;
                     }
                 }
-                self.sway_step = 120.0 / self.amplitude;
+                if self.amplitude > 0.0 {
+                    self.sway_step = 120.0 / self.amplitude;
+                } else {
+                    self.sway = false;
+                    self.swaying = false;
+                }
             }
             self.sway_angle = -self.amplitude * sin_degrees(self.sway_phase);
         }

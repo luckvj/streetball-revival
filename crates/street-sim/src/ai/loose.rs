@@ -651,7 +651,9 @@ impl BoxOut {
             return;
         }
         self.frames += 1;
-        let target = usize::try_from(self.target).ok();
+        let target = usize::try_from(self.target)
+            .ok()
+            .filter(|&t| t < ctx.w.players.len());
         let Some(t) = target.filter(|_| self.frames < 12) else {
             self.choose(ctx, i);
             return;
