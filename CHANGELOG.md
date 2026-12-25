@@ -5,6 +5,14 @@ its version's part.
 
 ## Unreleased
 
+- **Fix bracket prompt cursor, locked league boss reveal, map return row, split help classes, and rewards dialogs (`bracket_view.rs`, `region_view.rs`, `map_view.rs`, `rewards_view.rs`, `menu.rs`).**
+  Skipped the hidden forfeit row when stepping decided tournament brackets,
+  hid locked League Challenge boss team names/ratings/help text until every
+  ordinary team in the region is beaten, returned from Be A Legend events to
+  the flattened `MARKERS` city row index, split `screen_class` for League
+  Region (42) and Story Crew (98) Help overlays, opened Reward unlock prompts
+  on `No` (1) while keeping insufficient-points on `Continue` (0), and
+  paginated the development-points recipient dialog to 7 visible rows.
 - **Fix non-square palettised icon rotation, trick-point spot clamping, and User Setup inner border symmetry (`look.rs`, `myrules.rs`, `rematch_rules.rs`, `users.rs`).**
   Rotated `ssh::Texture::indices` alongside `rgba` in `look::turn_quarter`,
   clamped trick-point spot reductions in `myrules::Edit::settle` using the step

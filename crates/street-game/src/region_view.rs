@@ -84,6 +84,28 @@ pub fn step(at: usize, dx: i32, dy: i32, teams: usize) -> usize {
     }
 }
 
+/// Whether every ordinary team in the region has been beaten, opening the boss.
+pub fn boss_open(beaten: &[bool], teams: usize) -> bool {
+    (0..teams).all(|k| beaten.get(k) == Some(&true))
+}
+
+/// The team whose logo, name, and ratings show on the right panel: hides the
+/// boss team's identity while the boss card is still locked.
+pub fn shown_team(view: &View) -> Option<u16> {
+    let boss_beaten = view.beaten.get(view.teams.len()) == Some(&true);
+    view.focus.and_then(|k| {
+        view.teams.get(k).copied().or_else(|| {
+            (k == view.teams.len() && (boss_open(&view.beaten, view.teams.len()) || boss_beaten))
+                .then_some(view.boss)
+        })
+    })
+}
+
+/// Help line when focusing a region's locked boss card.
+pub fn locked_boss_help() -> String {
+    "Beat every league team in this region to play its legends.".to_owned()
+}
+
 /// What the screen shows.
 pub struct View<'a> {
     pub region: usize,
@@ -177,12 +199,7 @@ pub fn pieces(
         text(&mut out, labels, images, COURT, &court.name, true);
     }
     // The right panel: the Vol. 2 logo, or the focused team's.
-    let shown = view.focus.and_then(|k| {
-        view.teams
-            .get(k)
-            .copied()
-            .or((k == view.teams.len()).then_some(view.boss))
-    });
+    let shown = shown_team(view);
     if let Some(at) = element_at(layout, LOGO) {
         match shown {
             // The logo widget (0x8c9) is disabled: half brightness.
@@ -274,9 +291,10 @@ pub fn pieces(
             Vec2::new(node.x, node.y - size.y / 2.0),
             Vec2::new(node.x + size.x, node.y + size.y / 2.0),
         );
-        // The boss's card stays disabled until the boss is beaten.
+        // The boss's card stays disabled until every ordinary team is beaten (or beaten itself).
+        let open = boss_open(&view.beaten, view.teams.len());
         let mut p = Piece::new(image, rect);
-        p.colour = tint(boss_beaten && !picking_region);
+        p.colour = tint((open || boss_beaten) && !picking_region);
         out.push(p);
         if boss_beaten && let Some(at) = element_at(layout, BOSS_CHECK) {
             out.push(Piece::new(
@@ -327,5 +345,34 @@ mod tests {
         assert_eq!(step(4, 0, -1, 6), 1);
         assert_eq!(step(4, 1, 0, 5), 5, "a region of five: the boss next");
         assert_eq!(step(2, 0, 1, 5), 2, "no sixth tile");
+    }
+
+    #[test]
+    fn locked_boss_stays_hidden_until_region_teams_are_beaten() {
+        let teams = [1u16, 2, 3];
+        let locked = View {
+            region: 0,
+            teams: &teams,
+            boss: 40,
+            court: 0,
+            beaten: vec![true, false, true, false],
+            focus: Some(3),
+        };
+        assert!(!boss_open(&locked.beaten, teams.len()));
+        assert_eq!(shown_team(&locked), None);
+        assert!(locked_boss_help().contains("Beat every league team"));
+
+        let unlocked = View {
+            beaten: vec![true, true, true, false],
+            ..locked
+        };
+        assert!(boss_open(&unlocked.beaten, teams.len()));
+        assert_eq!(shown_team(&unlocked), Some(40));
+
+        let beaten = View {
+            beaten: vec![false, false, false, true],
+            ..locked
+        };
+        assert_eq!(shown_team(&beaten), Some(40));
     }
 }

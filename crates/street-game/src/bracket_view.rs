@@ -200,6 +200,18 @@ fn icon_frame(n: usize) -> [u32; 4] {
     }
 }
 
+/// Cycles the bracket prompt cursor: undecided tournaments cycle Continue (0),
+/// Forfeit Tournament (1), and Back (2); decided tournaments cycle only
+/// Continue (0) and Back (2), never landing on the hidden forfeit row or
+/// summary lines.
+pub fn step_prompt(cursor: usize, dy: i32, decided: bool) -> usize {
+    let rows: &[usize] = if decided { &[0, 2] } else { &[0, 1, 2] };
+    let n = rows.len() as i32;
+    let at = rows.iter().position(|&r| r == cursor).unwrap_or(0) as i32;
+    let to = (at + dy.signum()).rem_euclid(n) as usize;
+    rows[to]
+}
+
 /// The screen's subtitle element ("Single Elimination", ...).
 fn subtitle_of(class: u32) -> u32 {
     match class {
@@ -1018,5 +1030,19 @@ mod tests {
         assert_eq!((u.width, u.height), (1, 2));
         // The right-hand pixel is now on top.
         assert_eq!(u.rgba[0], 2);
+    }
+
+    #[test]
+    fn step_prompt_skips_hidden_forfeit_when_decided() {
+        assert_eq!(step_prompt(0, 1, false), 1);
+        assert_eq!(step_prompt(1, 1, false), 2);
+        assert_eq!(step_prompt(2, 1, false), 0);
+        assert_eq!(step_prompt(0, -1, false), 2);
+
+        assert_eq!(step_prompt(0, 1, true), 2);
+        assert_eq!(step_prompt(2, 1, true), 0);
+        assert_eq!(step_prompt(0, -1, true), 2);
+        assert_eq!(step_prompt(1, 0, true), 0);
+        assert_eq!(step_prompt(5, 1, true), 2);
     }
 }

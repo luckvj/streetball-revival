@@ -539,6 +539,14 @@ pub fn rows(city: usize) -> Vec<[Option<usize>; 2]> {
         .collect()
 }
 
+/// Flattened row index for `ev` inside `city`'s `MARKERS` order.
+pub fn city_event_row(city: usize, ev: usize) -> Option<usize> {
+    rows(city)
+        .into_iter()
+        .flat_map(|slots| slots.into_iter().flatten())
+        .position(|e| e == ev)
+}
+
 /// The city page's cursor after a press: list 0x1a's nodes (21..25) link
 /// straight down and up a court at a time, the first's up and the last's
 /// down disabled, keeping the slot the page is on where the court has one
@@ -850,6 +858,20 @@ mod tests {
             a.sort_unstable();
             b.sort_unstable();
             assert_eq!(a, b, "city {city}");
+        }
+    }
+
+    #[test]
+    fn city_event_row_matches_flattened_marker_order() {
+        for city in 0..6 {
+            let flat: Vec<usize> = rows(city)
+                .into_iter()
+                .flat_map(|s| s.into_iter().flatten())
+                .collect();
+            for (idx, ev) in flat.into_iter().enumerate() {
+                assert_eq!(city_event_row(city, ev), Some(idx), "city {city} ev {ev}");
+            }
+            assert_eq!(city_event_row(city, 999), None);
         }
     }
 }

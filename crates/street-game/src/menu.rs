@@ -1073,10 +1073,7 @@ fn spawn_menu(mut commands: Commands, mut menus: ResMut<Menus>) {
             }
             if let Some(ev) = ev {
                 let city = street_sim::story::city_of(ev);
-                let row = street_sim::story::city_events(city)
-                    .iter()
-                    .position(|&e| e == ev)
-                    .unwrap_or(0);
+                let row = crate::map_view::city_event_row(city, ev).unwrap_or(0);
                 menus.push(Page::City(city), row);
                 if matches!(page, Page::UpdateTeam(_))
                     && street_sim::story::EVENTS[ev].kind
@@ -2226,8 +2223,16 @@ fn navigate(
             | Page::LeagueTeam
             | Page::Careers
             | Page::City(_)
+            | Page::Bracket(_)
             | Page::UpdateTeam(UpdateStage::Pick | UpdateStage::Slot)
     );
+    if let Page::Bracket(ev) = page {
+        let dy = i32::from(input.down()) - i32::from(input.up());
+        if dy != 0 {
+            *menus.cursor() =
+                crate::bracket_view::step_prompt(cursor, dy, tournament_over(&save.story, ev));
+        }
+    }
     // Update Team's roster widgets (`FUN_002325e8`): five tiles two
     // across; the beaten team's as many as it has, the career's all five.
     if let Page::UpdateTeam(stage @ (UpdateStage::Pick | UpdateStage::Slot)) = page {
@@ -4248,7 +4253,8 @@ fn screen_class(
         Page::MovePick(..) => 86,
         Page::TheMoves(_) => 101,
         Page::ChoosePlayers => crate::choose::CLASS,
-        Page::League | Page::LeagueRegion(_) => crate::region_view::CLASS,
+        Page::League => crate::region_view::CLASS,
+        Page::LeagueRegion(_) => 42,
         Page::ChooseCourt => 33,
         Page::MyRules => 39,
         Page::MyTeam => 6,
@@ -4261,7 +4267,8 @@ fn screen_class(
         Page::Bracket(ev) => {
             crate::bracket_view::class_of(crate::bracket_view::shown(story, ev).kind)
         }
-        Page::StoryCrew | Page::JoinTeam => 77,
+        Page::StoryCrew => 98,
+        Page::JoinTeam => 77,
         Page::UpdateTeam(_) => 96,
         Page::Careers => crate::careers::CLASS,
         Page::Ballers => 61,
@@ -4880,8 +4887,9 @@ fn rewards_keys(
             } else if let Some(look) = look
                 && let Some(ask) = rv::ask(look, &save.story, disc, &s)
             {
+                let opens_on = ask.opens_on();
                 menus.reward_ask = Some(ask);
-                menus.push(Page::RewardAsk, 0);
+                menus.push(Page::RewardAsk, opens_on);
             }
         }
     } else if leave {
@@ -6069,11 +6077,18 @@ fn draw(
         } else if page == Page::League {
             crate::region_view::help(look, &disc, None)
         } else if let Page::LeagueRegion(r) = page {
-            crate::region_view::help(
-                look,
-                &disc,
-                street_sim::story::Story::league_opponent(r, cursor),
-            )
+            let boss_slot = street_sim::story::REGION_MATCHES
+                .get(r)
+                .map_or(0, |t| t.len());
+            if cursor == boss_slot && !save.story.league_boss_open(r) {
+                crate::region_view::locked_boss_help()
+            } else {
+                crate::region_view::help(
+                    look,
+                    &disc,
+                    street_sim::story::Story::league_opponent(r, cursor),
+                )
+            }
         } else if page == Page::Online {
             // While a code or a name is typed, the line shows it, with the
             // cursor.
@@ -9976,5 +9991,15 @@ mod tests {
         assert_eq!(setup.users, vec![None]);
         assert!(!setup.online);
         assert!(!setup.demo);
+    }
+
+    #[test]
+    fn split_screen_classes_have_help_overlay_entries() {
+        for class in [crate::region_view::CLASS, 42, 98, 77] {
+            assert!(
+                !crate::help_view::rows(class).is_empty(),
+                "screen class {class} missing help_view rows"
+            );
+        }
     }
 }

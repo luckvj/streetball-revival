@@ -406,6 +406,15 @@ impl Ask {
             Ask::Unlock { .. } => vec![common(2, "Yes"), common(3, "No")],
         }
     }
+
+    /// Initial cursor row: `Continue` (0) when unable to unlock, `No` (1) when
+    /// confirming a purchase.
+    pub fn opens_on(&self) -> usize {
+        match self {
+            Ask::Cannot(_) => 0,
+            Ask::Unlock { .. } => 1,
+        }
+    }
 }
 
 /// The question Cross on a locked card asks (`FUN_002c1370` case 8).
@@ -463,7 +472,16 @@ const RECIPIENT_TITLE_AT: Vec2 = Vec2::new(320.0, 76.0);
 const RECIPIENT_TITLE: [u8; 4] = [0xdc, 0xdc, 0xbb, 0xff];
 const RECIPIENT_ROWS_AT: Vec2 = Vec2::new(320.0, 170.0);
 const RECIPIENT_ROW_STEP: f32 = 30.0;
+const RECIPIENT_SHOWN: usize = 7;
 const RECIPIENT_LEGEND_AT: Vec2 = Vec2::new(320.0, 402.0);
+
+fn recipient_window(total: usize, lit: usize) -> std::ops::Range<usize> {
+    let top = lit
+        .saturating_add(1)
+        .saturating_sub(RECIPIENT_SHOWN)
+        .min(total.saturating_sub(RECIPIENT_SHOWN));
+    top..(top + RECIPIENT_SHOWN).min(total)
+}
 
 /// The recipient dialog's pieces, back to front.
 pub fn recipient_pieces(
@@ -500,9 +518,11 @@ receive these development points?",
         1.0,
     );
     let mut stars = Vec::new();
-    for (k, name) in r.names.iter().enumerate() {
+    let win = recipient_window(r.names.len(), r.lit);
+    for (i, name) in r.names[win.clone()].iter().enumerate() {
+        let idx = win.start + i;
         let spot = look::RowSpot {
-            at: RECIPIENT_ROWS_AT + Vec2::new(0.0, k as f32 * RECIPIENT_ROW_STEP),
+            at: RECIPIENT_ROWS_AT + Vec2::new(0.0, i as f32 * RECIPIENT_ROW_STEP),
             font: 2,
             align: look::Align::Centre,
             valign: 0,
@@ -514,8 +534,8 @@ receive these development points?",
             look,
             images,
             spot,
-            &format!("{}. {name}", k + 1),
-            k == r.lit,
+            &format!("{}. {name}", idx + 1),
+            idx == r.lit,
             false,
             r.ticks,
         );
@@ -1089,5 +1109,24 @@ mod tests {
         assert_eq!(grouped(500), "500");
         assert_eq!(grouped(2000), "2,000");
         assert_eq!(grouped(10_000), "10,000");
+    }
+
+    #[test]
+    fn ask_defaults_to_continue_or_no_and_recipient_window_keeps_lit_visible() {
+        assert_eq!(Ask::Cannot("x".into()).opens_on(), 0);
+        assert_eq!(
+            Ask::Unlock {
+                card: 1,
+                words: "x".into()
+            }
+            .opens_on(),
+            1
+        );
+        assert_eq!(recipient_window(0, 0), 0..0);
+        assert_eq!(recipient_window(5, 3), 0..5);
+        assert_eq!(recipient_window(10, 0), 0..7);
+        assert_eq!(recipient_window(10, 6), 0..7);
+        assert_eq!(recipient_window(10, 7), 1..8);
+        assert_eq!(recipient_window(10, 9), 3..10);
     }
 }
