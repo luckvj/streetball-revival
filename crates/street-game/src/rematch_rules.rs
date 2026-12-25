@@ -327,4 +327,15 @@ mod tests {
         assert_eq!(format_gamebreaker_spot("GB1", 100), "GB1");
         assert_eq!(format_gamebreaker_spot("GB1", 130), "GB1 + 30 %");
     }
+
+    #[test]
+    fn rematch_spot_clamps_by_fine_step_down_from_one_hundred_thousand() {
+        let rules = Rules::mode(Mode::TrickPointChallenge);
+        let mut d = RulesDialog::new(&rules);
+        d.edit.trick_points = 100_000;
+        d.edit.spot_trick_points = 75_000;
+        d.row = SPOT;
+        d.press(false, false, false, true, false);
+        assert_eq!(d.edit.spot_trick_points, 75_000);
+    }
 }

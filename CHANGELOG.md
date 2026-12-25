@@ -5,6 +5,12 @@ its version's part.
 
 ## Unreleased
 
+- **Fix non-square palettised icon rotation, trick-point spot clamping, and User Setup inner border symmetry (`look.rs`, `myrules.rs`, `rematch_rules.rs`, `users.rs`).**
+  Rotated `ssh::Texture::indices` alongside `rgba` in `look::turn_quarter`,
+  clamped trick-point spot reductions in `myrules::Edit::settle` using the step
+  down from `value` (including `fine_spot` rematch steps at 100,000), and moved
+  the right/bottom inner black lines in `users::frame` to sit symmetrically at
+  4..6 px inside the outer border.
 - **Preserve completed career trophies, clear stale Be A Legend users, fix Reputation level-up hookups, and save PC Settings on Back (`story.rs`, `menu.rs`, `boards.rs`, `game.rs`).**
   Checked all saved Be A Legend career slots in `Story::trophies` so
   completing Be A Legend in one career keeps its trophy and the fourth trophy

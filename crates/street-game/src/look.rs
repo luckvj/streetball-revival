@@ -686,6 +686,16 @@ pub(crate) fn turn_quarter(t: &mut street_assets::ssh::Texture) {
                 .copy_from_slice(&t.rgba[(y * w + x) * 4..(y * w + x) * 4 + 4]);
         }
     }
+    if let Some(indices) = &mut t.indices {
+        let mut out_idx = vec![0u8; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let (nx, ny) = (y, w - 1 - x);
+                out_idx[ny * h + nx] = indices[y * w + x];
+            }
+        }
+        *indices = out_idx;
+    }
     t.rgba = out;
     t.width = h as u32;
     t.height = w as u32;
@@ -3077,5 +3087,29 @@ mod tests {
         );
         assert_eq!(screen_registered_row_element_ids(104), Some(&[15, 16][..]));
         assert_eq!(screen_registered_row_element_ids(999), None);
+    }
+
+    #[test]
+    fn turn_quarter_rotates_indices_alongside_rgba() {
+        let palette = [
+            [10, 0, 0, 255],
+            [20, 0, 0, 255],
+            [30, 0, 0, 255],
+            [40, 0, 0, 255],
+            [50, 0, 0, 255],
+            [60, 0, 0, 255],
+        ];
+        let indices = vec![0, 1, 2, 3, 4, 5];
+        let rgba: Vec<u8> = indices.iter().flat_map(|&i| palette[i as usize]).collect();
+        let mut tex = street_assets::ssh::Texture {
+            name: "p".into(),
+            width: 2,
+            height: 3,
+            rgba,
+            indices: Some(indices),
+        };
+        turn_quarter(&mut tex);
+        assert_eq!((tex.width, tex.height), (3, 2));
+        assert_eq!(tex.in_palette(&palette).rgba, tex.rgba);
     }
 }

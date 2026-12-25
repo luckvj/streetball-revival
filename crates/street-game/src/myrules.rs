@@ -315,7 +315,8 @@ impl Edit {
         }
         let (value, _, _) = self.value();
         if value <= self.spot() {
-            let step = self.spot_step(false);
+            self.set_spot(value);
+            let step = self.spot_step(true);
             self.set_spot(value.saturating_sub(step));
             clamped = true;
         }
@@ -890,5 +891,20 @@ mod tests {
         assert_eq!(Edit::from_rules(&r).points, POINTS.2);
         r.goal = Goal::Points(0);
         assert_eq!(Edit::from_rules(&r).points, POINTS.1);
+    }
+
+    #[test]
+    fn settle_shrinks_spot_by_the_step_down_from_value() {
+        let mut e = Edit::from_rules(&Rules::mode(Mode::TrickPointChallenge));
+        e.trick_points = 1_000_000;
+        e.spot_trick_points = 950_000;
+        e.right(SPOT);
+        assert_eq!(e.spot_trick_points, 950_000);
+
+        e.trick_points = 1_100_000;
+        e.spot_trick_points = 1_000_000;
+        e.left(PLAY_TO);
+        assert_eq!(e.trick_points, 1_000_000);
+        assert_eq!(e.spot_trick_points, 950_000);
     }
 }

@@ -262,6 +262,17 @@ fn solid(rect: Rect, colour: [u8; 4], alpha: f32) -> Piece {
     p
 }
 
+fn inner_black_lines(at: Vec2, width: f32) -> [Rect; 4] {
+    let r =
+        |x0: f32, y0: f32, x1: f32, y1: f32| Rect::new(at.x + x0, at.y + y0, at.x + x1, at.y + y1);
+    [
+        r(20.0, 4.0, width - 4.0, 6.0),
+        r(4.0, 20.0, 6.0, HEIGHT - 4.0),
+        r(width - 6.0, 4.0, width - 4.0, HEIGHT - 4.0),
+        r(4.0, HEIGHT - 6.0, width - 4.0, HEIGHT - 4.0),
+    ]
+}
+
 /// The column's frame (`FUN_002401b8` children 0..9, coloured by
 /// `FUN_00243730`): a 4-wide border in the player's colour with its top
 /// left corner cut at 45 degrees, a 2-wide black line inside it, and the
@@ -284,18 +295,9 @@ fn frame(out: &mut Vec<Piece>, look: &Look, at: Vec2, width: f32, player: usize,
     }
     // Children 5, 7, 8 and 6: the black lines, then child 9 (2 by 24 at
     // (11, 1), turned) inside the cut.
-    out.push(solid(r(20.0, 4.0, width - 4.0, 6.0), black, alpha));
-    out.push(solid(r(4.0, 20.0, 6.0, HEIGHT - 4.0), black, alpha));
-    out.push(solid(
-        r(width - 4.0, 4.0, width - 2.0, HEIGHT - 4.0),
-        black,
-        alpha,
-    ));
-    out.push(solid(
-        r(4.0, HEIGHT - 4.0, width - 4.0, HEIGHT - 2.0),
-        black,
-        alpha,
-    ));
+    for rect in inner_black_lines(at, width) {
+        out.push(solid(rect, black, alpha));
+    }
     for k in 0..=8 {
         let t = 2.0 * k as f32;
         out.push(solid(r(4.0 + t, 19.0 - t, 6.0 + t, 21.0 - t), black, alpha));
@@ -1065,5 +1067,14 @@ mod tests {
     fn the_default_name_numbers_the_player() {
         assert_eq!(default_name(None, 0), "PLAYER1");
         assert_eq!(default_name(None, 3), "PLAYER4");
+    }
+
+    #[test]
+    fn inner_black_lines_sit_symmetrically_inside_the_four_pixel_border() {
+        let [top, left, right, bottom] = inner_black_lines(Vec2::ZERO, 100.0);
+        assert_eq!(top, Rect::new(20.0, 4.0, 96.0, 6.0));
+        assert_eq!(left, Rect::new(4.0, 20.0, 6.0, HEIGHT - 4.0));
+        assert_eq!(right, Rect::new(94.0, 4.0, 96.0, HEIGHT - 4.0));
+        assert_eq!(bottom, Rect::new(4.0, HEIGHT - 6.0, 96.0, HEIGHT - 4.0));
     }
 }
