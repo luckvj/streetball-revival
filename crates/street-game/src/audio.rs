@@ -1101,6 +1101,35 @@ fn menu_sounds(
     ));
 }
 
+fn in_game_menu_cue(
+    on_layout: bool,
+    closes_on_pause: bool,
+    rules_open: bool,
+    has_notice: bool,
+    lessons_open: bool,
+    circle: bool,
+    pause: bool,
+    back: bool,
+    confirm: bool,
+    up_or_down: bool,
+    left_or_right: bool,
+    shoulder: bool,
+) -> Option<usize> {
+    if on_layout && circle {
+        Some(cue::MENU_SELECT)
+    } else if (closes_on_pause && pause) || (back && !rules_open && !has_notice) {
+        Some(cue::MENU_BACK)
+    } else if confirm {
+        Some(cue::MENU_SELECT)
+    } else if up_or_down {
+        Some(cue::MENU_MOVE)
+    } else if left_or_right || (lessons_open && shoulder) {
+        Some(cue::MENU_CHANGE)
+    } else {
+        None
+    }
+}
+
 /// Menu navigation SFX while an in-match overlay is open: Pause, Rematch Rules,
 /// Street School lesson menu/tutorial pages, or Post-Game boards (`FUN_002bd038`, `0x1a1c40`).
 #[allow(clippy::too_many_arguments)]
@@ -1119,26 +1148,30 @@ fn in_game_menu_sounds(
         Option<Res<crate::boards::PostGame>>,
     ),
 ) {
+    let rules_open = rules.is_some_and(|r| r.0.is_some());
+    let lessons_open = lessons.is_some_and(|l| l.open);
     let overlay_open = paused.as_deref().is_some_and(Paused::open)
-        || rules.is_some_and(|r| r.0.is_some())
-        || lessons.is_some_and(|l| l.open)
+        || rules_open
+        || lessons_open
         || school_page.is_some_and(|p| p.open.is_some())
         || post_game.is_some_and(|g| g.active());
     if !overlay_open {
         return;
     }
-    let on_layout = paused.as_deref().is_some_and(Paused::on_layout);
-    let index = if on_layout && (input.circle_key() || input.pad_circle()) {
-        cue::MENU_SELECT
-    } else if input.back() {
-        cue::MENU_BACK
-    } else if input.confirm() {
-        cue::MENU_SELECT
-    } else if input.up() || input.down() {
-        cue::MENU_MOVE
-    } else if input.left() || input.right() || input.shoulder() != 0 {
-        cue::MENU_CHANGE
-    } else {
+    let Some(index) = in_game_menu_cue(
+        paused.as_deref().is_some_and(Paused::on_layout),
+        paused.as_deref().is_some_and(Paused::closes_on_pause),
+        rules_open,
+        paused.as_deref().is_some_and(Paused::has_notice),
+        lessons_open,
+        input.circle_key() || input.pad_circle(),
+        input.pause(),
+        input.back(),
+        input.confirm(),
+        input.up() || input.down(),
+        input.left() || input.right(),
+        input.shoulder() != 0,
+    ) else {
         return;
     };
     if let Some(mut scripted) = scripted {
@@ -2389,43 +2422,50 @@ fn match_sounds(
     // court is introduced (event 3, which a staged script lets through,
     // with word 2 = `2` when `rounds - round == 2` in a Be A Legend
     // tournament, `0x1a57dc..0x1a5840`).
-    if manager.scripts_ended == 0 && world.tick >= crate::hud::INTRO_TICKS {
-        manager.scripts_ended = 1;
-        if sounds.interactive {
-            manager.resume(true);
-            let stage = intro_stage_word(run.0, &save.story);
-            packets.push((speech::words_packet(3, &[court_word(court), stage]), true));
-        }
-        // Then `0x1a56b0` counts the six players' star and legend bits
-        // (`FUN_001a7bd0`, `FUN_001a7948`), whether or not Playlist
-        // silenced the court: fewer than two set +0x74.
-        manager.name_words_off = speech::names_off((0..6).filter_map(|k| record(k).map(|p| p.id)));
-    }
     // Slot 61's second call (`0x1a58d8..0x1a59ec`): introduces the second
     // intro script's featured boss/legend (`*(game+0x428)+0x2c`) or Team
     // Lunatics (`config+0x90 == 0x2f`), with word 2 = `4` in a tournament
-    // final (`rounds - round == 1`).
-    if manager.scripts_ended == 1
-        && world.tick >= crate::hud::INTRO_TICKS
-        && intro.as_deref().is_none_or(|i| i.current.is_none())
-    {
-        manager.scripts_ended = 2;
-        if sounds.interactive {
-            let featured_id = intro
-                .as_deref()
-                .and_then(|i| i.featured)
-                .and_then(|r| disc.players.get(r))
-                .map(|p| p.id);
-            if let Some(packet) = intro_identity_packet(
-                run.0,
-                &save.story,
-                featured_id,
-                setup.teams[0],
-                manager.name_words_off,
-            ) {
-                packets.push((packet, true));
+    // final (`rounds - round == 1`). Wait until the court intro finishes.
+    let intro_active = intro.as_deref().is_some_and(|i| i.current.is_some());
+    match intro_commentary_stage(
+        manager.scripts_ended,
+        manager.commentary_playing,
+        world.tick,
+        intro_active,
+    ) {
+        Some(1) => {
+            manager.scripts_ended = 1;
+            if sounds.interactive {
+                manager.resume(true);
+                let stage = intro_stage_word(run.0, &save.story);
+                packets.push((speech::words_packet(3, &[court_word(court), stage]), true));
+            }
+            // Then `0x1a56b0` counts the six players' star and legend bits
+            // (`FUN_001a7bd0`, `FUN_001a7948`), whether or not Playlist
+            // silenced the court: fewer than two set +0x74.
+            manager.name_words_off =
+                speech::names_off((0..6).filter_map(|k| record(k).map(|p| p.id)));
+        }
+        Some(2) => {
+            manager.scripts_ended = 2;
+            if sounds.interactive {
+                let featured_id = intro
+                    .as_deref()
+                    .and_then(|i| i.featured)
+                    .and_then(|r| disc.players.get(r))
+                    .map(|p| p.id);
+                if let Some(packet) = intro_identity_packet(
+                    run.0,
+                    &save.story,
+                    featured_id,
+                    setup.teams[0],
+                    manager.name_words_off,
+                ) {
+                    packets.push((packet, true));
+                }
             }
         }
+        _ => {}
     }
 
     // `0x1a83e0`: no attempt while the commentator talks (+0x14). A
@@ -2609,16 +2649,18 @@ fn match_sounds(
                     // update as its sequence ends; the rewrite posts it
                     // with the basket.
                     let last = manager.breaker_kind;
-                    packets.push((
-                        speech::words_packet(
-                            2,
-                            &[
-                                court_dunk_word(court, last),
-                                if (3..=4).contains(&last) { 1 } else { 2 },
-                            ],
-                        ),
-                        false,
-                    ));
+                    if should_queue_breaker_hype(world.phase) {
+                        packets.push((
+                            speech::words_packet(
+                                2,
+                                &[
+                                    court_dunk_word(court, last),
+                                    if (3..=4).contains(&last) { 1 } else { 2 },
+                                ],
+                            ),
+                            false,
+                        ));
+                    }
                     manager.breaker_kind = kind.word();
                     // `0x1a6c1c..0x1a6c6c`: resume speech only when the *other*
                     // team's meter (`FUN_001a7740`) is not full.
@@ -2700,6 +2742,61 @@ fn word_less(id: u16) -> speech::Packet {
 /// nothing in 30 ms (`FUN_00352298(stream, 0x1e, 0)`) and lets it run on,
 /// and the resume stops it (`FUN_00351ce0`), so the next service finds it
 /// over and frees the commentator, the music and loop 0x24.
+/// Tags a commentary stream silenced by pausing so `apply_volumes` never
+/// unmutes it and unpausing always despawns it (even while a full meter or
+/// staged sequence keeps `SpeechManager::paused` set).
+#[derive(Component)]
+struct SilencedVoice;
+
+fn intro_commentary_stage(
+    scripts_ended: u32,
+    commentary_playing: bool,
+    tick: u64,
+    intro_active: bool,
+) -> Option<u8> {
+    if scripts_ended == 0 && tick >= crate::hud::INTRO_TICKS {
+        Some(1)
+    } else if scripts_ended == 1
+        && !commentary_playing
+        && tick >= crate::hud::INTRO_TICKS
+        && !intro_active
+    {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+fn should_queue_breaker_hype(phase: Phase) -> bool {
+    !matches!(phase, Phase::Over { .. })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VoicePauseAction {
+    None,
+    Silence,
+    Despawn,
+}
+
+fn voice_pause_action(
+    paused_on: bool,
+    silence: bool,
+    stop: bool,
+    silenced: bool,
+) -> VoicePauseAction {
+    if silence {
+        VoicePauseAction::Silence
+    } else if !paused_on && (stop || silenced) {
+        VoicePauseAction::Despawn
+    } else {
+        VoicePauseAction::None
+    }
+}
+
+fn skip_volume_update(paused_on: bool, voice: bool, silenced: bool) -> bool {
+    silenced || (paused_on && voice)
+}
+
 fn pause_audio(
     mut commands: Commands,
     paused: Option<Res<Paused>>,
@@ -2708,6 +2805,7 @@ fn pause_audio(
         &mut AudioSink,
         &Part,
         Has<CommentaryVoice>,
+        Has<SilencedVoice>,
         Has<crate::sfx::MenuSfxBus>,
     )>,
     sounds: Res<Sounds>,
@@ -2740,15 +2838,20 @@ fn pause_audio(
             stop = true;
         }
     }
-    for (entity, mut sink, part, voice, ui_sfx) in &mut sinks {
+    for (entity, mut sink, part, voice, silenced, ui_sfx) in &mut sinks {
         if ui_sfx || matches!(*part, Part::Music | Part::Movie) {
             continue;
         }
         if voice {
-            if silence {
-                sink.set_volume(Volume::Linear(0.0));
-            } else if stop {
-                commands.entity(entity).despawn();
+            match voice_pause_action(paused.on, silence, stop, silenced) {
+                VoicePauseAction::Silence => {
+                    sink.set_volume(Volume::Linear(0.0));
+                    commands.entity(entity).insert(SilencedVoice);
+                }
+                VoicePauseAction::Despawn => {
+                    commands.entity(entity).despawn();
+                }
+                VoicePauseAction::None => {}
             }
             continue;
         }
@@ -2811,15 +2914,21 @@ fn apply_volumes(
     state: Res<State<Screen>>,
     duck: Res<MusicDuck>,
     paused: Option<Res<Paused>>,
-    mut sinks: Query<(&mut AudioSink, &Part, Has<MatchSong>, Has<CommentaryVoice>)>,
+    mut sinks: Query<(
+        &mut AudioSink,
+        &Part,
+        Has<MatchSong>,
+        Has<CommentaryVoice>,
+        Has<SilencedVoice>,
+    )>,
 ) {
     if !settings.is_changed() {
         return;
     }
     let in_match = *state.get() == Screen::Playing;
     let paused_on = paused.as_deref().is_some_and(|p| p.on);
-    for (mut sink, part, song, voice) in &mut sinks {
-        if paused_on && voice {
+    for (mut sink, part, song, voice, silenced) in &mut sinks {
+        if skip_volume_update(paused_on, voice, silenced) {
             continue;
         }
         let share = if song && in_match { duck.level() } else { 1.0 };
@@ -4157,5 +4266,68 @@ mod rotation_tests {
         let b = playlist_song_meta(music::FRONT_END_SONGS[1], &[]);
         assert!(!a.folder.is_empty());
         assert_ne!(a.folder, b.folder);
+    }
+
+    #[test]
+    fn intro_commentary_and_breaker_hype_and_pause_voice_and_menu_cues() {
+        // Slot 61 intro packets do not race on the same tick.
+        let t = crate::hud::INTRO_TICKS;
+        assert_eq!(intro_commentary_stage(0, false, t, false), Some(1));
+        assert_eq!(intro_commentary_stage(1, true, t, false), None);
+        assert_eq!(intro_commentary_stage(1, false, t, true), None);
+        assert_eq!(intro_commentary_stage(1, false, t, false), Some(2));
+
+        // Winning Gamebreaker does not queue hype event 2 alongside 0xf.
+        assert!(should_queue_breaker_hype(Phase::Live));
+        assert!(!should_queue_breaker_hype(Phase::Over { winner: 0 }));
+
+        // Pause-silenced commentary despawns on unpause even when stop is false.
+        assert_eq!(
+            voice_pause_action(true, true, false, false),
+            VoicePauseAction::Silence
+        );
+        assert_eq!(
+            voice_pause_action(false, false, false, true),
+            VoicePauseAction::Despawn
+        );
+        assert_eq!(
+            voice_pause_action(false, false, false, false),
+            VoicePauseAction::None
+        );
+        assert!(skip_volume_update(false, true, true));
+        assert!(skip_volume_update(true, true, false));
+        assert!(!skip_volume_update(false, true, false));
+
+        // In-game menu cue rules.
+        assert_eq!(
+            in_game_menu_cue(
+                false, true, false, false, false, false, true, false, true, false, false, false
+            ),
+            Some(cue::MENU_BACK)
+        );
+        assert_eq!(
+            in_game_menu_cue(
+                false, false, true, false, false, false, false, true, false, false, false, false
+            ),
+            None
+        );
+        assert_eq!(
+            in_game_menu_cue(
+                false, false, false, true, false, false, false, true, false, false, false, false
+            ),
+            None
+        );
+        assert_eq!(
+            in_game_menu_cue(
+                true, true, false, false, false, false, false, false, false, false, false, true
+            ),
+            None
+        );
+        assert_eq!(
+            in_game_menu_cue(
+                false, false, false, false, true, false, false, false, false, false, false, true
+            ),
+            Some(cue::MENU_CHANGE)
+        );
     }
 }

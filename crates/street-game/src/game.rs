@@ -143,6 +143,14 @@ impl Paused {
             && self.page == crate::pause::Page::Layout
     }
 
+    pub(crate) fn has_notice(&self) -> bool {
+        self.notice.is_some()
+    }
+
+    pub(crate) fn closes_on_pause(&self) -> bool {
+        self.open && self.notice.is_none() && !self.asking && !self.challenge
+    }
+
     /// Holds the match paused with `why` on the pause screen.
     pub fn hold(&mut self, why: &'static str) {
         if self.notice != Some(why) {
@@ -470,7 +478,9 @@ impl Plugin for GamePlugin {
                 Update,
                 (
                     controls::read,
-                    (crate::intro::step, crate::intro::take_draws).chain(),
+                    (crate::intro::step, crate::intro::take_draws)
+                        .chain()
+                        .before(InGameOverlayInput),
                     (
                         view::sync_players,
                         view::sync_hands,
@@ -1464,7 +1474,11 @@ fn pause(
         ResMut<Rematch>,
         ResMut<crate::rematch_rules::RematchRules>,
     ),
-    (mut demo, real): (Option<ResMut<crate::attract::Before>>, Res<Time<Real>>),
+    (mut demo, real, intro): (
+        Option<ResMut<crate::attract::Before>>,
+        Res<Time<Real>>,
+        Option<Res<crate::intro::MatchIntro>>,
+    ),
 ) {
     use crate::pause::{Page, row};
     // The rematch rules over the court (`FUN_0025dc88`): their keys, the
@@ -1539,13 +1553,14 @@ fn pause(
     } else {
         2
     };
-    if input.pause() && !over && !held && !paused.open && challenger.is_some() {
+    let pause_pressed = input.pause() && !intro.as_deref().is_some_and(|i| i.skipped);
+    if pause_pressed && !over && !held && !paused.open && challenger.is_some() {
         paused.open = true;
         paused.challenge = true;
         // Continue is the default (`FUN_002676e8`).
         paused.choice = 1;
         paused.ticks = 0;
-    } else if input.pause() && !over && !held && !paused.challenge && !paused.asking {
+    } else if pause_pressed && !over && !held && !paused.challenge && !paused.asking {
         if !paused.open {
             paused.open = true;
             paused.page = Page::List;

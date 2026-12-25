@@ -290,12 +290,12 @@ impl MenuInput<'_, '_> {
     }
 
     pub fn pause(&self) -> bool {
-        self.any(&[KeyCode::Escape, KeyCode::KeyP], &[GamepadButton::Start])
+        self.any(&[KeyCode::Escape], &[GamepadButton::Start])
     }
 
     /// The controller that pressed pause (Start) this frame.
     pub fn paused_by(&self) -> Option<Device> {
-        if self.keyboard() && self.keys.any_just_pressed([KeyCode::Escape, KeyCode::KeyP]) {
+        if self.keyboard() && self.keys.just_pressed(KeyCode::Escape) {
             return Some(Device::Keyboard);
         }
         self.pads()

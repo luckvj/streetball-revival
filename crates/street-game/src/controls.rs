@@ -574,4 +574,39 @@ mod tests {
         assert!(layout_offence(&w, 0));
         assert!(layout_offence(&w, 1));
     }
+
+    #[test]
+    fn key_p_maps_to_select_and_does_not_pause() {
+        use bevy::ecs::system::RunSystemOnce;
+        assert!(
+            KEYS.iter()
+                .any(|&(b, ks)| b == button::SELECT && ks.contains(&KeyCode::KeyP))
+        );
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::KeyP);
+
+        let mut app = App::new();
+        app.insert_resource(keys)
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<bevy::input::mouse::AccumulatedMouseMotion>()
+            .init_resource::<crate::pads::PadSettings>()
+            .init_resource::<crate::pads::PadNav>()
+            .insert_resource(Control::new(&[(Device::Keyboard, 0)], false, &world()));
+        let (p, who) = app
+            .world_mut()
+            .run_system_once(|input: crate::menu::MenuInput| (input.pause(), input.paused_by()))
+            .unwrap();
+        assert!(!p);
+        assert_eq!(who, None);
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Escape);
+        let (p, who) = app
+            .world_mut()
+            .run_system_once(|input: crate::menu::MenuInput| (input.pause(), input.paused_by()))
+            .unwrap();
+        assert!(p);
+        assert_eq!(who, Some(Device::Keyboard));
+    }
 }

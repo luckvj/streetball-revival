@@ -328,7 +328,10 @@ impl LoadingCards {
                     }
                 }
                 Some(special) if self.last_cover == by => special,
-                Some(_) => by,
+                Some(_) => {
+                    self.last_cover = by;
+                    by
+                }
             };
             return COVERS + usize::from(shown);
         }
@@ -562,6 +565,7 @@ mod tests {
         assert_eq!(c.back(Mode::Legend, 0, won(140, 5)), Back::Picture(41));
         assert_eq!(c.back(Mode::Legend, 0, won(140, 5)), Back::Picture(40));
         assert_eq!(c.back(Mode::Legend, 0, won(170, 5)), Back::Picture(42));
+        assert_eq!(c.back(Mode::Legend, 0, won(170, 5)), Back::Picture(40));
         // The career done: every cover in turn, then over.
         let mut c = LoadingCards::default();
         let done = Career {

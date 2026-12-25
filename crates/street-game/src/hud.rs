@@ -1245,18 +1245,38 @@ fn on_event(
         // `0x14bf18`), which the HUD's listener leaves empty (`0x132c00`):
         // no pop-up.
         // Slot 15: a steal, or a trick counter's (kinds 8 and 16).
-        Event::Steal { player, .. } => simple(hud, team_of(player), kind::STEAL),
-        Event::Counter { player, .. } => simple(hud, team_of(player), kind::TRICK_COUNTER),
+        Event::Steal { player, .. } => {
+            hud.passout = None;
+            hud.passout_board = false;
+            simple(hud, team_of(player), kind::STEAL);
+        }
+        Event::Counter { player, .. } => {
+            hud.passout = None;
+            hud.passout_board = false;
+            simple(hud, team_of(player), kind::TRICK_COUNTER);
+        }
         // Slot 16: a block (the rewrite's swats also come as goaltends).
         Event::Block { player, .. } | Event::Goaltend { player, .. } => {
             simple(hud, team_of(player), kind::BLOCK)
         }
         // Slot 17: a rebound picked up.
-        Event::Rebound { player } => simple(hud, team_of(player), kind::REBOUND),
+        Event::Rebound { player } => {
+            hud.passout = None;
+            hud.passout_board = false;
+            simple(hud, team_of(player), kind::REBOUND);
+        }
         // A passout special thrown (ball+0x1ac set by its legs): kept
         // for its catch.
         Event::Pass { from, style, .. } => {
             hud.passout = matches!(style, PassStyle::Glass | PassStyle::Heezay).then_some(from);
+            hud.passout_board = false;
+        }
+        Event::Inbound { .. }
+        | Event::Fumble { .. }
+        | Event::GameOver { .. }
+        | Event::Pickup { .. } => {
+            hud.passout = None;
+            hud.passout_board = false;
         }
         // Slot 39 (`0x2e2558`): the bounce's word 1 kept for the name.
         Event::PassoutBounce { head } => hud.passout_board = !head,
@@ -1325,6 +1345,8 @@ fn on_event(
             basket,
             ..
         } => {
+            hud.passout = None;
+            hud.passout_board = false;
             if !matches!(basket, Basket::Gamebreaker { .. }) {
                 for t in 0..2 {
                     let b = &mut hud.scores[screen_side(t)];
@@ -1392,6 +1414,8 @@ fn on_event(
         }
         // Slot 52: the violation, three seconds.
         Event::ShotClockViolation { .. } => {
+            hud.passout = None;
+            hud.passout_board = false;
             hud.violation = 3 * FPS;
             hud.clock = None;
         }
@@ -3596,5 +3620,66 @@ mod tests {
         assert_eq!(data::replay_prompt_word(true), 0x5930);
         assert_ne!(data::replay_prompt_word(false), 0x5929);
         assert_ne!(data::replay_prompt_word(true), 0x5929);
+    }
+
+    #[test]
+    fn aborted_or_intercepted_passout_clears_before_next_catch() {
+        let mut w = street_sim::World::new(
+            street_sim::Hoop::native(),
+            vec![
+                street_sim::Player::new(0, [0.0, 0.0], 0.0),
+                street_sim::Player::new(0, [5.0, 0.0], 0.0),
+                street_sim::Player::new(1, [2.0, 0.0], 0.0),
+                street_sim::Player::new(1, [4.0, 0.0], 0.0),
+            ],
+            street_sim::Rules::default(),
+            1,
+        );
+        w.teams[0].passout_value = 5000;
+        let names = street_assets::overlays::MoveNames {
+            passouts: vec!["B2P".into(), "Heezay".into(), "BaY".into(), "DR".into()],
+            ..Default::default()
+        };
+        let word = |_: u16| String::new();
+        for breaker in [
+            Event::Steal {
+                player: 3,
+                from: 0,
+                intercepted_pass: true,
+            },
+            Event::Inbound { player: 2 },
+        ] {
+            let mut hud = HudState::default();
+            on_event(
+                &mut hud,
+                &w,
+                &Event::Pass {
+                    from: 0,
+                    to: 1,
+                    style: PassStyle::Heezay,
+                },
+                Some(&names),
+                &word,
+                false,
+            );
+            on_event(
+                &mut hud,
+                &w,
+                &Event::PassoutBounce { head: true },
+                Some(&names),
+                &word,
+                false,
+            );
+            on_event(&mut hud, &w, &breaker, Some(&names), &word, false);
+            on_event(
+                &mut hud,
+                &w,
+                &Event::Catch { player: 1 },
+                Some(&names),
+                &word,
+                false,
+            );
+            assert!(hud.popups.iter().flatten().all(|p| p.word.is_empty()));
+        }
     }
 }

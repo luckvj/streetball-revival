@@ -5,6 +5,22 @@ its version's part.
 
 ## Unreleased
 
+- **Fix `KeyP` pause collision, intro-skip pause race, stale passout popups, commentary races, pause voice ducking, loading cover memory, and overlay SFX (`menu.rs`, `intro.rs`, `game.rs`, `hud.rs`, `audio.rs`, `loading.rs`).**
+  Removed `KeyCode::KeyP` from `MenuInput::pause`/`paused_by` so `P` stays
+  dedicated to `SELECT` (pocket/cancel Gamebreaker); tracked
+  `MatchIntro::skipped` and ordered `intro::step` before `InGameOverlayInput`
+  so skipping an intro with `Start`/`Esc` does not also open Pause; cleared
+  stale `hud.passout`/`passout_board` on turnovers, rebounds, inbounds,
+  fumbles, scores, violations, game over, and pickups; sequenced slot 61 court
+  intro and featured boss/legend/Lunatics commentary instead of racing on the
+  same tick; skipped Gamebreaker hype event `2` on game-winning shots alongside
+  event `0xf`; tagged pause-silenced `CommentaryVoice` streams with
+  `SilencedVoice` so volume updates never unmute them and unpausing despawns
+  them even while a full meter or sequence holds `SpeechManager::paused`;
+  updated `LoadingCards::last_cover` on the `Some(_) => by` branch; and routed
+  `in_game_menu_sounds` cues per active overlay (`Start` closes Pause/Trax
+  with `MENU_BACK`, Back is silent on Rematch Rules/notices, and shoulders
+  only chime in the Street School lesson menu).
 - **Harden `street-net` bounds, lobby lifecycle, rematch resets, and fix `Edit Baller` hover charging and online picking disconnects (`wire.rs`, `protocol.rs`, `server.rs`, `client.rs`, `online.rs`, `ballers.rs`, `menu.rs`).**
   Used checked/widened tick math in `Message::Inputs`; defined `MAX_MESSAGE`,
   bounded `ROUND`/`STATE`/`Setup` payloads, and returned empty `Vec` instead of

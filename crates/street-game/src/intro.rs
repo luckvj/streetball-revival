@@ -315,6 +315,9 @@ pub struct MatchIntro {
     /// The player record featured by side 0's intro script (`*(game+0x428)+0x2c`),
     /// read by Slot 61's second call (`0x1a5970`) to introduce bosses/legends.
     pub featured: Option<usize>,
+    /// True on the frame the player pressed confirm/pause to skip the intro,
+    /// preventing `game::pause` from also opening Pause on that same press.
+    pub skipped: bool,
     live: bool,
 }
 
@@ -617,14 +620,24 @@ pub fn step(
     let Some(mut intro) = intro else {
         return;
     };
+    intro.skipped = false;
     if intro.current.is_none() || paused.on || setup.online {
         return;
     }
-    if input.confirm() || input.pause() {
-        intro.end();
+    if skip_active(&mut intro, input.confirm() || input.pause()) {
         return;
     }
     intro.advance(time.delta_secs() * FPS);
+}
+
+fn skip_active(intro: &mut MatchIntro, pressed: bool) -> bool {
+    if pressed {
+        intro.end();
+        intro.skipped = true;
+        true
+    } else {
+        false
+    }
 }
 
 /// The world takes the intro's draws as its actors make them (offline):
@@ -845,5 +858,16 @@ mod tests {
             let (script, featured) = second.unwrap();
             assert!((16..25).contains(&script) && featured.is_none());
         }
+    }
+
+    #[test]
+    fn skipping_intro_sets_one_frame_skipped_flag() {
+        let mut intro = MatchIntro::default();
+        assert!(skip_active(&mut intro, true));
+        assert!(intro.current.is_none());
+        assert!(intro.skipped);
+        intro.skipped = false;
+        assert!(!skip_active(&mut intro, false));
+        assert!(!intro.skipped);
     }
 }
