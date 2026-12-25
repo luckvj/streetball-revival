@@ -1497,6 +1497,7 @@ mod validation_tests {
                     overall: r,
                     reach: street_sim::player::reach_for_height(78.0),
                 };
+                p.weight = 215;
             }
             setup.roster_data = MatchRoster {
                 roster: SharedRoster {

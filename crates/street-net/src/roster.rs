@@ -103,12 +103,13 @@ impl RosterError {
 /// The disc's teams.
 const DISC_TEAMS: usize = 49;
 /// The world's ratings and the record's they come from (`setup.rs`'s
-/// `ratings`): power, and ratings 9 and 10, are not in the world.
-const WORLD_RATINGS: [(&str, usize); 8] = [
+/// `ratings`): ratings 9 and 10 are not in the world.
+const WORLD_RATINGS: [(&str, usize); 9] = [
     ("shots", 0),
     ("threes", 1),
     ("dunks", 2),
     ("rebounds", 3),
+    ("power", 4),
     ("blocks", 5),
     ("steals", 6),
     ("handles", 7),
@@ -122,6 +123,7 @@ fn world_rating(p: &street_sim::Player, rating: usize) -> f32 {
         1 => r.threes,
         2 => r.dunks,
         3 => r.rebounds,
+        4 => r.power,
         5 => r.blocks,
         6 => r.steals,
         7 => r.handles,
@@ -236,10 +238,6 @@ fn check_world(
     let all = |f: &dyn Fn(&street_sim::Player) -> bool| world.players.iter().all(f);
     let speed_cheat = all(&|p| p.ratings.speed == 1.0);
     let threes_cheat = all(&|p| p.ratings.threes == 0.0) || all(&|p| p.ratings.threes == 1.0);
-    let reach = [
-        reach_for_height(f32::from(roster_rules::HEIGHT_IN[0])),
-        reach_for_height(f32::from(roster_rules::HEIGHT_IN[1])),
-    ];
     for (k, (p, (record, &number))) in world
         .players
         .iter()
@@ -256,22 +254,70 @@ fn check_world(
         let cheated = |rating: usize| rating == 8 && speed_cheat || rating == 1 && threes_cheat;
         let Some(r) = record else {
             // Unknown record: a legal player all the same.
-            let total: i32 = WORLD_RATINGS
-                .iter()
-                .filter(|&&(_, k)| !cheated(k))
-                .map(|&(_, k)| (world_rating(p, k) * 99.0).round() as i32)
-                .sum();
+            let mut total = 0i32;
+            for &(name, k) in &WORLD_RATINGS {
+                if cheated(k) {
+                    continue;
+                }
+                let raw = world_rating(p, k);
+                let v = (raw * 99.0).round() as i32;
+                let max = if created {
+                    i32::from(roster_rules::CAB_RATING_CAPS[k])
+                } else {
+                    99
+                };
+                if !raw.is_finite() || !(0..=max).contains(&v) {
+                    out.push(format!("{who}: {name} {v} is outside 0..={max}"));
+                }
+                total += v;
+            }
             if total > cap {
                 out.push(format!(
                     "{who}: ratings total {total}, over the cap of {cap}"
                 ));
             }
-            if !(reach[0] - 1e-4..=reach[1] + 1e-4).contains(&p.ratings.reach) {
+            let (h_bounds, w_bounds) = if created {
+                let min_h = roster_rules::CAB_SIZES
+                    .iter()
+                    .map(|s| s[0])
+                    .min()
+                    .unwrap_or(roster_rules::HEIGHT_IN[0]);
+                let max_h = roster_rules::CAB_SIZES
+                    .iter()
+                    .map(|s| s[1])
+                    .max()
+                    .unwrap_or(roster_rules::HEIGHT_IN[1]);
+                let min_w = roster_rules::CAB_SIZES
+                    .iter()
+                    .map(|s| s[2])
+                    .min()
+                    .unwrap_or(roster_rules::WEIGHT_LB[0]);
+                let max_w = roster_rules::CAB_SIZES
+                    .iter()
+                    .map(|s| s[3])
+                    .max()
+                    .unwrap_or(roster_rules::WEIGHT_LB[1]);
+                ([min_h, max_h], [min_w, max_w])
+            } else {
+                (roster_rules::HEIGHT_IN, roster_rules::WEIGHT_LB)
+            };
+            let reach_bounds = [
+                reach_for_height(f32::from(h_bounds[0])),
+                reach_for_height(f32::from(h_bounds[1])),
+            ];
+            if !(reach_bounds[0] - 1e-4..=reach_bounds[1] + 1e-4).contains(&p.ratings.reach) {
                 out.push(format!(
                     "{who}: reach {} is outside a {}..{} in player's",
-                    p.ratings.reach,
-                    roster_rules::HEIGHT_IN[0],
-                    roster_rules::HEIGHT_IN[1]
+                    p.ratings.reach, h_bounds[0], h_bounds[1]
+                ));
+            }
+            let w_range = (w_bounds[0].max(1) as u16)..=(w_bounds[1].max(1) as u16);
+            if !w_range.contains(&p.weight) {
+                out.push(format!(
+                    "{who}: weight {} is outside {}..={} lb",
+                    p.weight,
+                    w_range.start(),
+                    w_range.end()
                 ));
             }
             continue;
@@ -289,6 +335,13 @@ fn check_world(
                     value * 99.0
                 ));
             }
+        }
+        let want_weight = r.weight_lb.max(1) as u16;
+        if p.weight != want_weight {
+            out.push(format!(
+                "{who}: weight {} in the world, the record's {want_weight}",
+                p.weight
+            ));
         }
         let expect = reach_for_height(f32::from(r.height_in));
         if (p.ratings.reach - expect).abs() > 1e-4 {
@@ -461,6 +514,7 @@ mod tests {
                 overall: r(9),
                 reach: reach_for_height(f32::from(p.height_in)),
             };
+            w.weight = p.weight_lb.max(1) as u16;
         }
         s
     }
@@ -710,5 +764,38 @@ mod tests {
         assert!(check_setup(&s, &disc).is_err());
         let s = setup(&lineup);
         assert!(check_setup(&s, &disc).is_ok());
+    }
+
+    #[test]
+    fn power_weight_and_unknown_created_bounds_are_enforced() {
+        let lineup: Vec<Player> = (0..6).map(|k| record(k, 60, 78)).collect();
+        let mut s = setup(&lineup);
+        s.roster_data = packed(&lineup, Vec::new());
+        assert!(check_setup(&s, &Known::default()).is_ok());
+
+        let mut bad_power = s.clone();
+        bad_power.world.players[1].ratings.power = 1.0;
+        let why = check_setup(&bad_power, &Known::default())
+            .unwrap_err()
+            .reasons();
+        assert!(why.iter().any(|w| w.contains("power")), "{why:?}");
+
+        let mut bad_weight = s.clone();
+        bad_weight.world.players[2].weight += 25;
+        let why = check_setup(&bad_weight, &Known::default())
+            .unwrap_err()
+            .reasons();
+        assert!(why.iter().any(|w| w.contains("weight")), "{why:?}");
+
+        // Without roster data or disc tables, out-of-range unknown/created players fail.
+        let mut unknown = MatchSetup::standard(Default::default(), 1);
+        unknown.roster[0] = street_assets::roster_edits::TEMPLATE_RECORD as u16;
+        unknown.world.players[0].weight = 300;
+        unknown.world.players[0].ratings.speed = 95.0 / 99.0;
+        let why = check_setup(&unknown, &Known::default())
+            .unwrap_err()
+            .reasons();
+        assert!(why.iter().any(|w| w.contains("weight")), "{why:?}");
+        assert!(why.iter().any(|w| w.contains("speed")), "{why:?}");
     }
 }

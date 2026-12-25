@@ -787,6 +787,7 @@ fn plain_world(
         let mut ratings = setup::ratings(r, &[0; 9]);
         cheats.apply_ratings(&mut ratings);
         p.ratings = ratings;
+        p.weight = r.weight_lb.max(1) as u16;
     }
     if let Some(gait) = &w.gait {
         let mut gait = (**gait).clone();

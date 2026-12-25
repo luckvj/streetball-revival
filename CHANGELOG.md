@@ -5,6 +5,13 @@ its version's part.
 
 ## Unreleased
 
+- **Harden online roster anti-cheat for power, weight, created templates, and duplicate keys (`street-net/src/roster.rs`, `street-assets/src/roster_rules.rs`, `online.rs`).**
+  Included `power` in `WORLD_RATINGS` checks, verified world `weight` against
+  records (syncing `plain_world`), enforced per-rating and size/weight bounds on
+  unknown/created players without disc tables, stopped exempting shared
+  created-template edits from rebuilt-equality in `check_match`, and rejected
+  duplicate player, look, animation, GameCube, team, and created-slot keys in
+  `check_shared`.
 - **Fix bracket prompt cursor, locked league boss reveal, map return row, split help classes, and rewards dialogs (`bracket_view.rs`, `region_view.rs`, `map_view.rs`, `rewards_view.rs`, `menu.rs`).**
   Skipped the hidden forfeit row when stepping decided tournament brackets,
   hid locked League Challenge boss team names/ratings/help text until every

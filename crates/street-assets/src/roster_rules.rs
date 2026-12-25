@@ -949,7 +949,15 @@ pub fn check_shared(shared: &SharedRoster, ctx: &Context) -> Vec<Problem> {
             "teams",
         ));
     }
+    let mut seen_players = std::collections::BTreeSet::new();
     for p in &shared.players {
+        if !seen_players.insert(p.record) {
+            out.push(Problem::new(
+                "record",
+                p.record,
+                "duplicate player record in shared roster",
+            ));
+        }
         if usize::from(p.record) >= players {
             out.push(Problem::range(
                 "record",
@@ -960,7 +968,14 @@ pub fn check_shared(shared: &SharedRoster, ctx: &Context) -> Vec<Problem> {
         }
         out.extend(check_shared_player(p));
     }
+    let mut seen_looks = std::collections::BTreeSet::new();
     for (r, look) in &shared.looks {
+        if !seen_looks.insert(*r) {
+            out.push(
+                Problem::new("looks", *r, "duplicate look record in shared roster")
+                    .on(usize::from(*r)),
+            );
+        }
         if let crate::roster_share::SharedLook::Wear(p) = look {
             out.extend(
                 check_shared_player(p)
@@ -969,7 +984,18 @@ pub fn check_shared(shared: &SharedRoster, ctx: &Context) -> Vec<Problem> {
             );
         }
     }
+    let mut seen_anims = std::collections::BTreeSet::new();
     for (r, a) in &shared.anims {
+        if !seen_anims.insert(*r) {
+            out.push(
+                Problem::new(
+                    "animations",
+                    *r,
+                    "duplicate animation record in shared roster",
+                )
+                .on(usize::from(*r)),
+            );
+        }
         for (what, record) in [
             ("moves source", a.moves_record),
             ("shot source", a.shot_record),
@@ -992,7 +1018,24 @@ pub fn check_shared(shared: &SharedRoster, ctx: &Context) -> Vec<Problem> {
             }
         }
     }
+    let mut seen_gamecube = std::collections::BTreeSet::new();
+    for (r, _) in &shared.gamecube {
+        if !seen_gamecube.insert(*r) {
+            out.push(
+                Problem::new("gamecube", *r, "duplicate gamecube record in shared roster")
+                    .on(usize::from(*r)),
+            );
+        }
+    }
+    let mut seen_created = std::collections::BTreeSet::new();
     for (slot, moves) in &shared.created {
+        if !seen_created.insert(*slot) {
+            out.push(Problem::new(
+                "created",
+                *slot,
+                "duplicate created baller slot in shared roster",
+            ));
+        }
         if usize::from(*slot) >= CREATED_SLOTS {
             out.push(Problem::range(
                 "created",
@@ -1004,6 +1047,16 @@ pub fn check_shared(shared: &SharedRoster, ctx: &Context) -> Vec<Problem> {
         for (kind, rows) in moves.iter().enumerate() {
             let rows: Vec<i32> = rows.iter().map(|&r| i32::from(r)).collect();
             out.extend(check_move_list(kind, &rows, rows.len() == MOVE_SLOTS[kind]));
+        }
+    }
+    let mut seen_teams = std::collections::BTreeSet::new();
+    for t in &shared.teams {
+        if !seen_teams.insert(t.index) {
+            out.push(Problem::new(
+                "teams",
+                t.index,
+                "duplicate team index in shared roster",
+            ));
         }
     }
     match ctx.disc {
@@ -1094,10 +1147,8 @@ pub fn check_match(m: &MatchRoster, records: &[usize], ctx: &Context) -> Vec<Pro
             None if (TEMPLATE_RECORD..FIRST_ADDED).contains(&record) => Held::Created,
             None => Held::Real,
         };
-        let created = match shared {
-            Some(s) => is_created(usize::from(s.source)),
-            None => (TEMPLATE_RECORD..FIRST_ADDED).contains(&record),
-        };
+        let unedited_saved_cab =
+            shared.is_none() && (TEMPLATE_RECORD..FIRST_ADDED).contains(&record);
         let source = shared.map_or(record, |s| usize::from(s.source));
         let base = ctx.base.and_then(|b| b.get(source));
         out.extend(
@@ -1106,7 +1157,7 @@ pub fn check_match(m: &MatchRoster, records: &[usize], ctx: &Context) -> Vec<Pro
                 .map(|q| q.on(record)),
         );
         if let Some(rebuilt) = &rebuilt
-            && !created
+            && !unedited_saved_cab
         {
             match rebuilt.0.get(record) {
                 Some(r)
@@ -1713,5 +1764,69 @@ mod tests {
         assert_eq!(move_row(49), Some((1, 4)));
         assert_eq!(move_row(93), None);
         assert_eq!(CAB_TOTAL_CAP, 861);
+    }
+
+    #[test]
+    fn shared_roster_rejects_duplicate_keys_and_mismatched_created_records() {
+        let (dp, dt) = tables();
+        let ctx = Context {
+            disc: Some((&dp, &dt)),
+            base: Some(&dp),
+            limits: Limits::for_base(Base::Original),
+        };
+        let dup = SharedRoster {
+            players_len: DISC_RECORDS as u16,
+            teams_len: 49,
+            players: vec![
+                SharedPlayer {
+                    record: 0,
+                    source: 0,
+                    ..Default::default()
+                },
+                SharedPlayer {
+                    record: 0,
+                    source: 0,
+                    ..Default::default()
+                },
+            ],
+            created: vec![(0, [vec![], vec![], vec![]]), (0, [vec![], vec![], vec![]])],
+            gamecube: vec![(0, String::new()), (0, String::new())],
+            ..Default::default()
+        };
+        let found = check_shared(&dup, &ctx);
+        assert!(found.iter().any(|p| p.message.contains("duplicate player")));
+        assert!(
+            found
+                .iter()
+                .any(|p| p.message.contains("duplicate created"))
+        );
+        assert!(
+            found
+                .iter()
+                .any(|p| p.message.contains("duplicate gamecube"))
+        );
+
+        // An edited created template sent in shared.players must match the rebuilt roster.
+        let mut fake = dp[TEMPLATE_RECORD].clone();
+        fake.ratings[0] = 50;
+        fake.fields[16] = 50;
+        let m = MatchRoster {
+            roster: SharedRoster {
+                players_len: DISC_RECORDS as u16,
+                teams_len: 49,
+                players: vec![SharedPlayer {
+                    record: TEMPLATE_RECORD as u16,
+                    source: TEMPLATE_RECORD as u16,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            lineup: vec![fake],
+        };
+        let found = check_match(&m, &[TEMPLATE_RECORD], &ctx);
+        assert!(
+            found.iter().any(|p| p.message.contains("not the roster's")),
+            "{found:?}"
+        );
     }
 }
