@@ -419,8 +419,12 @@ impl RunPick {
         let rim = ctx.goal(ctx.team(i));
         let v = [raw[0] - rim[0], raw[1] - rim[1]];
         let len = crate::math::len(v[0], v[1]);
-        let q = 1.0 / len;
-        let spot = [rim[0] + v[0] * 27.25 * q, rim[1] + v[1] * 27.25 * q];
+        let dir = if len == 0.0 {
+            [-ctx.side(ctx.team(i)) as f32, 0.0]
+        } else {
+            [v[0] / len, v[1] / len]
+        };
+        let spot = [rim[0] + dir[0] * 27.25, rim[1] + dir[1] * 27.25];
         Self {
             screener: screener as i32,
             three_play,

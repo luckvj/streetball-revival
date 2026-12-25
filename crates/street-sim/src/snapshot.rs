@@ -130,7 +130,8 @@ use crate::{
 /// 127: the restart's hold on a recovering man's stick
 /// ([`crate::World::recover_count`]); 128: the gait channel's stored rate
 /// ([`crate::ordinary::PlayerGaitChannel::rate_store`]).
-const VERSION: u8 = 142;
+/// 143: the restart formation's held spots ([`World::snap_hold`]).
+const VERSION: u8 = 143;
 
 impl World {
     /// The whole world as bytes ([`World::from_snapshot`] reads it back).
@@ -225,7 +226,7 @@ impl World {
             shown_start: _,
             pass_yaw: _,
             pass_from: _,
-            snap_hold: _,
+            snap_hold,
         } = self;
         w.uv(*tick);
         for h in hoops {
@@ -651,6 +652,21 @@ impl World {
         w.uv(camera_draws.len() as u64);
         for &d in camera_draws {
             w.uv(u64::from(d));
+        }
+        if snap_hold.iter().all(Option::is_none) {
+            w.u8(0);
+        } else {
+            w.u8(1);
+            for i in 0..players.len() {
+                match snap_hold.get(i).copied().flatten() {
+                    None => w.u8(0),
+                    Some((pos, heading)) => {
+                        w.u8(1);
+                        w.f2(&pos);
+                        w.f(heading);
+                    }
+                }
+            }
         }
         w.0
     }
@@ -1120,6 +1136,17 @@ impl World {
         let camera_draws = (0..n)
             .map(|_| u32::try_from(r.uv()?).map_err(|_| "camera draw out of range".to_string()))
             .collect::<Result<Vec<_>, _>>()?;
+        let snap_hold = match r.u8()? {
+            0 => Vec::new(),
+            1 => (0..players.len())
+                .map(|_| match r.u8()? {
+                    0 => Ok(None),
+                    1 => Ok(Some((r.f2()?, r.f()?))),
+                    _ => Err("bad snap_hold entry".to_string()),
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            _ => return Err("bad snap_hold tag".to_string()),
+        };
         if r.at != bytes.len() {
             return Err(format!("{} bytes left over", bytes.len() - r.at));
         }
@@ -1202,7 +1229,7 @@ impl World {
             shown_start: crate::ShownStart::default(),
             pass_yaw: None,
             pass_from: None,
-            snap_hold: Vec::new(),
+            snap_hold,
         };
         world.validate()?;
         Ok(world)
@@ -4355,6 +4382,88 @@ mod tests {
             World::from_snapshot(&different_pair.to_snapshot()).unwrap(),
             different_pair,
         );
+    }
+
+    #[test]
+    fn snap_hold_round_trips_and_rejects_non_finite_values() {
+        let mut w = three_on_three(11);
+        w.snap_formation(0);
+        assert_eq!(w.snap_hold.len(), 6);
+        assert!(w.snap_hold.iter().all(Option::is_some));
+        let restored = World::from_snapshot(&w.to_snapshot()).unwrap();
+        assert_eq!(restored.snap_hold, w.snap_hold);
+        assert_eq!(restored.checksum(), w.checksum());
+
+        let mut bad = w.clone();
+        bad.snap_hold[0] = Some(([f32::NAN, 0.0], 0.0));
+        assert!(bad.validate().is_err());
+        assert!(World::from_snapshot(&bad.to_snapshot()).is_err());
+    }
+
+    #[test]
+    fn restarts_and_lesson_launch_clear_stale_pass_and_sequence_state() {
+        let mut w = three_on_three(13);
+        let seq = || crate::gamebreaker::Sequence {
+            script: 1,
+            shooter: 0,
+            team: 0,
+            level: 2,
+            frame: 0,
+            held: 0,
+            actors: [Some(0), None, None, None, None, None, None],
+            native_clocks: [None; 7],
+            resume_pending: false,
+            finishing: 0,
+        };
+        w.windup = Some(crate::passing::Windup {
+            from: 0,
+            to: 0,
+            style: crate::passing::PassStyle::Normal,
+            row: 83,
+            left: 25,
+            aim: crate::passing::PassAim {
+                spot: [0.0, 0.0],
+                lead: false,
+                reach: 0.0,
+            },
+            estimate: 0.0,
+        });
+        w.passout = Some(crate::passout::Passout {
+            passer: 0,
+            kind: crate::passout::Kind::Board,
+            defender: None,
+            point: [0.0; 3],
+            back: None,
+            tossed: false,
+            tail: None,
+            flight: 0,
+        });
+        w.sequence = Some(seq());
+        w.staged_start = Some((seq(), 1));
+        // Stepping once with a self-toss windup whose `left` exceeds PASS_ROWS[83].release
+        // must saturate instead of underflowing u8.
+        w.step(&[Input::default(); 6]);
+
+        w.snap_formation(0);
+        assert!(w.windup.is_none());
+        assert!(w.passout.is_none());
+        assert!(w.advanced.is_none());
+        assert!(w.catch.is_none());
+        assert!(w.catching.is_none());
+        assert!(w.pass_tail.is_none());
+        assert!(w.held_anchor.is_none());
+        assert_eq!(w.spot_run, crate::receiver::SpotRun::default());
+
+        w.launch_lesson(0, 0, false, &[]);
+        assert!(w.sequence.is_none());
+        assert!(w.staged_start.is_none());
+
+        w.sequence = Some(seq());
+        w.staged_start = Some((seq(), 1));
+        w.start_opening_toss();
+        assert!(w.sequence.is_none());
+        assert!(w.staged_start.is_none());
+        assert!(w.windup.is_none());
     }
 
     #[test]

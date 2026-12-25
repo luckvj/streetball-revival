@@ -125,8 +125,15 @@ impl World {
             shown_start: _,
             pass_yaw: _,
             pass_from: _,
-            snap_hold: _,
+            snap_hold,
         } = self;
+        require(
+            snap_hold.is_empty() || snap_hold.len() == players.len(),
+            "snap hold length",
+        )?;
+        for entry in snap_hold.iter().flatten() {
+            floats(&[entry.0[0], entry.0[1], entry.1], "snap hold")?;
+        }
         for c in &crowd.calls {
             require(
                 c.picks.len() <= usize::from(crowd.groups)

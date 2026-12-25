@@ -5,6 +5,14 @@ its version's part.
 
 ## Unreleased
 
+- **Persist `snap_hold`, restore Off the Heezay counter checks, fix self-toss windup underflow, clear stale pass/sequence state, and guard zero-length AI vectors (`snapshot.rs`, `validation.rs`, `passing.rs`, `lib.rs`, `ai/offence.rs`, `ai/picks.rs`).**
+  Bumped snapshot format version to 143 and compactly serialized
+  `World::snap_hold` with validation, removed the shadowing `Via::Head`
+  countered arm in `passing::carry_pass` so `passout::head_leg` handles both
+  countered and uncountered passes, fixed `u8` underflow on self-toss windups,
+  cleared transient pass/catch/sequence fields in `snap_formation`,
+  `start_opening_toss`, and `launch_lesson`, and guarded zero-length
+  directions in `keep_clear` and `RunPick::new`.
 - **Harden netcode `confirm`/`resync` and portable launcher upgrades (`street-net/src/session.rs`, `street-net/src/client.rs`, `street-launcher/src/main.rs`).**
   Used checked/saturating tick arithmetic in `Session::confirm` and client
   lobby start handling, reconciled `local`/`local_base`/`input_ack`/`latest`

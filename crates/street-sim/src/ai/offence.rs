@@ -1478,7 +1478,12 @@ fn keep_clear(ctx: &Ctx, i: usize, spot: [f32; 2]) -> [f32; 2] {
     if 12.0 <= d {
         return spot;
     }
-    let mut out = [t[0] + dx * 12.0 / d, t[1] + dz * 12.0 / d];
+    let dir = if d == 0.0 {
+        [-ctx.side(ctx.team(i)) as f32, 0.0]
+    } else {
+        [dx / d, dz / d]
+    };
+    let mut out = [t[0] + dir[0] * 12.0, t[1] + dir[1] * 12.0];
     if 41.0 < out[0].abs() {
         out[0] = 41.0_f32.copysign(out[0]);
     }
@@ -2424,6 +2429,22 @@ mod tests {
     /// `0x1099c4..0x109a18`): from the update after the defender is seen,
     /// shoot is pressed every other update (the toggle `0x3c6f78`), and
     /// not held.
+    #[test]
+    fn keep_clear_coincident_spot_is_finite() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                Player::new(0, [0.0, 0.0], 0.0),
+                Player::new(0, [5.0, 0.0], 0.0),
+            ],
+            Rules::default(),
+            1,
+        );
+        w.take_ball(0);
+        let (out, _) = super::super::with_ctx(&w, |ctx| keep_clear(ctx, 1, ctx.heading_for(0)));
+        assert!(out[0].is_finite() && out[1].is_finite(), "{out:?}");
+    }
+
     #[test]
     fn a_drive_met_in_its_dunk_presses_shoot_every_other_update() {
         let players = vec![

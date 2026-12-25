@@ -1667,18 +1667,6 @@ impl World {
             return;
         }
         match pass.via {
-            Via::Head { defender }
-                if matches!(
-                    self.players[defender].action,
-                    Action::Stealing { counter: true, .. }
-                ) =>
-            {
-                // `FUN_00148378`'s head leg (kind 2): a defender in the
-                // counter stance (`FUN_0016e9b0`) catches the ball off his
-                // head.
-                self.intercept(defender, pass);
-                self.players[defender].action = Action::None;
-            }
             Via::Head { defender } => self.head_leg(pass, defender),
             Via::Glass { .. } if self.passout_leg(pass) => {}
             Via::Glass { .. } if self.advanced_leg(pass) => {}
@@ -2052,5 +2040,71 @@ mod tests {
             (at[0] - (10.0 + t * v[0] + (40.0 - t) * speed)).abs() < 1e-3,
             "{at:?}"
         );
+    }
+
+    #[test]
+    fn head_passout_counter_uses_head_leg_range_and_clears_back_route() {
+        use crate::passout::{Kind, Passout};
+        let make = |dist_x: f32| {
+            let mut w = World::new(
+                crate::tests::hoops(),
+                vec![
+                    crate::Player::new(0, [0.0, 0.0], 0.0),
+                    crate::Player::new(1, [dist_x, 0.0], 0.0),
+                ],
+                crate::Rules::default(),
+                7,
+            );
+            w.players[0].ratings.handles = 1.0;
+            w.players[1].action = Action::Stealing {
+                elapsed: 0.0,
+                counter: true,
+                swipe: None,
+                stance: None,
+            };
+            w.players[1].dribble = 3;
+            w.passout = Some(Passout {
+                passer: 0,
+                kind: Kind::Head,
+                defender: Some(1),
+                point: [0.0, 6.0, 0.0],
+                back: Some(([0.0, 4.0, 0.0], 30)),
+                tossed: true,
+                tail: None,
+                flight: 30,
+            });
+            w.ball.state = BallState::Pass;
+            w.ball.position = [0.0, 5.5, 0.0];
+            w.ball.velocity = [0.0, 0.0, 0.0];
+            w.ball.flight_left = 0.0;
+            let pass = Pass {
+                from: 0,
+                to: 0,
+                tried: 0,
+                via: Via::Head { defender: 1 },
+                catch: 0,
+                since: 0,
+            };
+            w.ball.pass = Some(pass);
+            (w, pass)
+        };
+
+        let (mut close, pass) = make(0.0);
+        close.carry_pass(pass);
+        assert_eq!(close.ball.state, BallState::Held(1));
+        assert_eq!(close.players[1].dribble, 0);
+        assert!(close.passout.as_ref().unwrap().back.is_none());
+        assert!(matches!(
+            close.players[1].action,
+            Action::Stumbling {
+                reaction: Some(r),
+                ..
+            } if r.script == crate::trick::HEAD_CATCH
+        ));
+
+        let (mut far, pass) = make(15.0);
+        far.carry_pass(pass);
+        assert_eq!(far.ball.state, BallState::Loose);
+        assert!(far.passout.as_ref().unwrap().back.is_none());
     }
 }

@@ -2682,10 +2682,13 @@ impl World {
         if let Some(w) = self.windup
             && self.players[w.from].action == Action::None
         {
+            let release = crate::passout::toss(w.row)
+                .filter(|_| w.from == w.to)
+                .map_or_else(|| timing::PASS_ROWS[usize::from(w.row)].release, |t| t.tick);
             self.players[w.from].action = Action::Passing {
                 elapsed: 0.0,
                 row: w.row,
-                tick: u16::from(timing::PASS_ROWS[usize::from(w.row)].release - w.left + 1),
+                tick: u16::from(release.saturating_sub(w.left).saturating_add(1)),
             };
         }
         // The two AIPhysBackboards update after the players
@@ -4881,6 +4884,8 @@ impl World {
         }
         self.start_restart(team);
         self.game_phase.hold = 0;
+        self.sequence = None;
+        self.staged_start = None;
         self.snap_formation(team);
         self.refill_shot_clock();
         // `FUN_001448e0(50000)` for the filled meter, its hold starting.
@@ -5061,6 +5066,14 @@ impl World {
         let inbounder = actors[possessing_team][plan.order[0]];
         self.opening_toss = OpeningToss::None;
         self.give_and_go = None;
+        self.windup = None;
+        self.passout = None;
+        self.advanced = None;
+        self.catch = None;
+        self.catching = None;
+        self.pass_tail = None;
+        self.held_anchor = None;
+        self.spot_run = receiver::SpotRun::default();
         self.possession = possessing_team;
         // A carried ball is let go first (`FUN_0014c408`).
         self.ball.drop_loose();
@@ -5103,6 +5116,16 @@ impl World {
         self.possession = 0;
         self.shot_clock = self.rules.shot_clock.unwrap_or(0.0);
         self.give_and_go = None;
+        self.windup = None;
+        self.passout = None;
+        self.advanced = None;
+        self.catch = None;
+        self.catching = None;
+        self.pass_tail = None;
+        self.held_anchor = None;
+        self.spot_run = receiver::SpotRun::default();
+        self.sequence = None;
+        self.staged_start = None;
         self.opening_toss = OpeningToss::Waiting(toss::OPENING_UPDATES);
         // The actors' reset for the match (`FUN_00156870`): game+0x94 too
         // (`0x1569c0`).
