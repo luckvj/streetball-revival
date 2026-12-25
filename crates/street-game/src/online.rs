@@ -1052,20 +1052,52 @@ fn start_from_menu(
 /// Picking for the lobby on the menus: done (the menus set
 /// `online_picked`), or backed out past the first page, back to the
 /// lobby.
+fn take_picking_end_reason(
+    events: &mut Vec<ClientEvent>,
+    original: Option<&crate::roster::Original>,
+) -> Option<String> {
+    std::mem::take(events).into_iter().find_map(|e| match e {
+        ClientEvent::Closed(r) => Some(closed(r).to_owned()),
+        ClientEvent::TimedOut => Some("Lost the connection to the server.".into()),
+        ClientEvent::Refused(r) => Some(original.map_or_else(
+            || "The server turned the match down.".into(),
+            |o| refusal(r, o),
+        )),
+        _ => None,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn back_to_lobby(
+    mut commands: Commands,
     online: Option<ResMut<Online>>,
     mut menus: ResMut<menu::Menus>,
+    mut message: ResMut<menu::Message>,
     mut next: ResMut<NextState<Screen>>,
-    (mut setup, disc, save): (
+    (mut setup, mut disc, save, original): (
         ResMut<setup::MatchSetup>,
-        Res<Disc>,
+        ResMut<Disc>,
         Res<crate::story::Save>,
+        Option<Res<crate::roster::Original>>,
     ),
 ) {
     let Some(mut online) = online else {
         return;
     };
     if online.stage != crate::lobby::Stage::Picking {
+        return;
+    }
+    if let Some(why) = take_picking_end_reason(&mut online.events, original.as_deref()) {
+        message.0 = why;
+        menus.reset_to_online();
+        setup.online = false;
+        online.stage = crate::lobby::Stage::Sides;
+        if let Err(e) = crate::roster::leave_shared(&mut disc, &save.story) {
+            warn!("roster: back to this game's own: {e}");
+        }
+        let _ = online.shut();
+        commands.remove_resource::<Online>();
+        commands.remove_resource::<crate::net_looks::NetLooks>();
         return;
     }
     mirror_picks(&online, &mut menus, &mut setup, &disc, &save.story);
@@ -1656,6 +1688,9 @@ fn decide(
             return Err(String::new());
         }
         Stage::SidesDone if input.back() => online.stage = Stage::Sides,
+        Stage::Picked | Stage::Building | Stage::Proposed if input.back() => {
+            return Err(String::new());
+        }
         _ => {}
     }
     // Everyone's side set: each side's first person picks.
@@ -1894,6 +1929,8 @@ fn watch(
                 info!("online: the match restarts, round {round}");
                 online.rematch = false;
                 online.synced = false;
+                online.smooth.players.clear();
+                online.smooth.ball = [0.0; 3];
                 next.set(Screen::Lobby);
                 continue;
             }
@@ -2281,5 +2318,37 @@ mod tests {
             assert_eq!(p.ratings.dunks, 80.0 / 99.0);
             assert_eq!(p.ratings.reach, street_sim::player::reach_for_height(82.0));
         }
+    }
+
+    #[test]
+    fn picking_disconnect_reason_and_menu_reset() {
+        let mut events = vec![
+            ClientEvent::Lobby(Vec::new()),
+            ClientEvent::Closed(CloseReason::Shutdown),
+        ];
+        assert_eq!(
+            take_picking_end_reason(&mut events, None).as_deref(),
+            Some("The server shut down.")
+        );
+        assert!(events.is_empty());
+
+        let mut timeout = vec![ClientEvent::TimedOut];
+        assert_eq!(
+            take_picking_end_reason(&mut timeout, None).as_deref(),
+            Some("Lost the connection to the server.")
+        );
+
+        let mut refused = vec![ClientEvent::Refused(Refusal::Roster)];
+        assert!(take_picking_end_reason(&mut refused, None).is_some());
+
+        let mut menus = menu::Menus::default();
+        menus.online_picked = true;
+        menus.online_pick = Some(crate::lobby::Duties::default());
+        menus.online.hosting = true;
+        menus.reset_to_online();
+        assert!(!menus.online_picked);
+        assert!(menus.online_pick.is_none());
+        assert!(!menus.online.hosting);
+        assert_eq!(menus.top().0, menu::Page::Online);
     }
 }

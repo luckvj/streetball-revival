@@ -482,9 +482,18 @@ pub fn edit_buy(e: &mut Editing, edit: crate::cab_view::Edit) -> Option<u32> {
                 usize::from(b.clothing_variant.min(2)),
                 true,
             );
+            if let Some(eq) = &mut e.equipped {
+                eq.0 = b.clothing;
+                eq.1 = b.clothing_variant;
+            }
             e.worn = Some(row);
         }
-        _ => b.wardrobe.buy_shoes(street_sim::cab::shoe_row(b.shoes)),
+        _ => {
+            b.wardrobe.buy_shoes(street_sim::cab::shoe_row(b.shoes));
+            if let Some(eq) = &mut e.equipped {
+                eq.2 = b.shoes;
+            }
+        }
     }
     e.bought += cost;
     Some(cost as u32)
@@ -519,7 +528,12 @@ pub fn skill_prices(b: &CreatedBaller) -> [Option<u32>; 7] {
 /// shoes worn).
 pub fn points_left(e: &Editing, story: &Story) -> i64 {
     let build = e.baller.as_ref().map_or(0, |b| {
-        i64::from(price(b)) - i64::from(e.paid) + wardrobe_cost(b, e.worn)
+        let wardrobe = if e.equipped.is_some() {
+            0
+        } else {
+            wardrobe_cost(b, e.worn)
+        };
+        i64::from(price(b)) - i64::from(e.paid) + wardrobe
     });
     let points = match (e.start, e.baller.as_ref()) {
         (Some(start), _) => start,
@@ -643,6 +657,10 @@ pub struct Editing {
     /// What the editor's Yes to its price bought (outfits and shoes,
     /// [`edit_buy`]), taken from the save when the baller is saved.
     pub bought: i64,
+    /// Committed `(clothing, clothing_variant, shoes)` while editing in
+    /// Edit Baller, so hovering unbought items neither charges nor wipes
+    /// owned choices on exit.
+    pub equipped: Option<(u8, u8, u8)>,
     /// The outfit list's rows round the nine ([`refresh_outfit_extras`]).
     pub outfit_extras: OutfitExtras,
 }
@@ -703,7 +721,7 @@ pub fn rows(b: &CreatedBaller, skill: usize, editing: &Editing) -> Vec<String> {
         ),
         format!(
             "Clothes  < {} of 9 >  {}",
-            b.clothing + 1,
+            b.outfit_row() + 1,
             dp_signed(outfit_cost(b, editing.worn))
         ),
         format!("Clothes Color  < {} of 3 >", b.clothing_variant + 1),
@@ -878,18 +896,28 @@ pub fn commit(e: &mut Editing, story: &mut Story) -> Result<(), String> {
     // record held before.
     let balance = e.start.take().unwrap_or_else(|| story.points_for(record));
     let worn = std::mem::take(&mut e.worn);
-    let wardrobe = wardrobe_cost(&b, worn);
+    let equipped = e.equipped.take();
+    let wardrobe = if let Some((clothing, variant, shoes)) = equipped {
+        b.clothing = clothing;
+        b.clothing_variant = variant;
+        b.shoes = shoes;
+        0
+    } else {
+        wardrobe_cost(&b, worn)
+    };
     let points = i64::from(balance)
         - std::mem::take(&mut e.move_spent)
         - std::mem::take(&mut e.skill_spend)
         - std::mem::take(&mut e.bought)
         - (i64::from(price(&b)) - i64::from(std::mem::take(&mut e.paid)))
         - wardrobe;
-    let (row, colour) = (b.outfit_row(), usize::from(b.clothing_variant.min(2)));
-    if b.clothing < street_sim::cab::SPECIAL_OUTFIT {
-        street_sim::cab::buy_outfit(&mut b.wardrobe, row, colour, worn.is_some());
+    if equipped.is_none() {
+        let (row, colour) = (b.outfit_row(), usize::from(b.clothing_variant.min(2)));
+        if b.clothing < street_sim::cab::SPECIAL_OUTFIT {
+            street_sim::cab::buy_outfit(&mut b.wardrobe, row, colour, worn.is_some());
+        }
+        b.wardrobe.buy_shoes(street_sim::cab::shoe_row(b.shoes));
     }
-    b.wardrobe.buy_shoes(street_sim::cab::shoe_row(b.shoes));
     story.credit_baller(record, 0);
     let now = story.points_for(record);
     if points <= i64::from(now) {
@@ -1278,6 +1306,34 @@ mod tests {
         };
         commit(&mut e, &mut story).unwrap();
         assert_eq!(story.points_for(234), 375, "the cheaper outfit refunds");
+    }
+
+    #[test]
+    fn edit_baller_ignores_unbought_hovered_outfit_and_shoes() {
+        use crate::cab_view::Edit;
+        let mut story = Story::default();
+        story.credit_baller(234, 250);
+        let b = baller();
+        let mut e = Editing {
+            paid: price(&b),
+            worn: Some(b.outfit_row()),
+            equipped: Some((b.clothing, b.clothing_variant, b.shoes)),
+            baller: Some(b),
+            ..Default::default()
+        };
+        // Hover unowned outfit row 7 (200 DP) and unowned shoes row 16 (125 DP).
+        e.baller.as_mut().unwrap().clothing = OUTFITS[2][7];
+        e.baller.as_mut().unwrap().shoes = street_sim::cab::SHOES[16].1;
+        assert_eq!(points_left(&e, &story), 250);
+        assert_eq!(edit_buy(&mut e, Edit::Outfit), Some(200));
+        assert_eq!(points_left(&e, &story), 50);
+        // Hover back to row 0 without buying and exit: keeps row 7 and 50 DP.
+        e.baller.as_mut().unwrap().clothing = OUTFITS[2][0];
+        commit(&mut e, &mut story).unwrap();
+        assert_eq!(story.points_for(234), 50);
+        assert_eq!(story.ballers[0].outfit_row(), 7);
+        assert_eq!(story.ballers[0].shoes, 0);
+        assert!(story.ballers[0].wardrobe.owns_outfit(7, 0));
     }
 
     #[test]

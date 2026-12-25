@@ -102,6 +102,10 @@ impl<'a> Reader<'a> {
         Self { b, at: 0 }
     }
 
+    pub fn position(&self) -> usize {
+        self.at
+    }
+
     /// True when every byte has been read.
     pub fn done(&self) -> bool {
         self.at == self.b.len()

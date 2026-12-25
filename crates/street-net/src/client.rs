@@ -687,6 +687,15 @@ impl Client {
                     self.rematch_sent_at = None;
                     self.lead = None;
                     self.lead_guard = 0;
+                    self.delay_guard = 0;
+                    self.raise_guard = 0;
+                    self.ease_from = 0;
+                    self.late_since = None;
+                    self.lead_lowest = i16::MAX;
+                    self.behind = false;
+                    self.proposed = None;
+                    self.proposed_at = None;
+                    self.wanted_side = None;
                     self.budget = 0.0;
                     self.frame_at = None;
                     self.events.push(ClientEvent::Restarted { round });
@@ -760,7 +769,11 @@ impl Client {
                 }
             }
             Message::Refused { reason } => {
-                if self.status == Status::Joining {
+                if self.status == Status::Joining
+                    || (self.status == Status::Lobby && self.proposed.is_some())
+                {
+                    self.proposed = None;
+                    self.proposed_at = None;
                     self.end(ClientEvent::Refused(reason));
                 }
             }
@@ -994,5 +1007,71 @@ impl Client {
     /// Ticks for a clock change to show in the server's lead reports.
     fn settle_ticks(&self) -> u64 {
         self.rtt_ticks() + 45
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Conditions, Joiner, MemoryNetwork};
+
+    #[test]
+    fn restart_resets_tick_guards_and_lobby_state_and_refused_clears_proposed() {
+        let net = MemoryNetwork::new(Conditions::default(), 1);
+        let server: SocketAddr = ([127, 0, 0, 1], 7375).into();
+        let addr: SocketAddr = ([127, 0, 0, 1], 5000).into();
+        let disc = std::sync::Arc::new(Disc::stand_ins());
+        let join = Join {
+            match_name: "m".into(),
+            players: vec![Joiner {
+                name: "P".into(),
+                team: Some(0),
+            }],
+            create: None,
+            disc: disc.digest(),
+        };
+        let mut c = Client::new(
+            Box::new(net.endpoint(addr)),
+            server,
+            join,
+            ClientConfig::default(),
+            disc,
+        );
+        c.status = Status::Playing;
+        c.delay_guard = 5000;
+        c.raise_guard = 5000;
+        c.ease_from = 5000;
+        c.late_since = Some(4000);
+        c.lead_lowest = 2;
+        c.behind = true;
+        let setup = MatchSetup::standard(Default::default(), 1);
+        c.proposed = Some((setup.clone(), 0));
+        c.proposed_at = Some(Duration::from_secs(10));
+        c.wanted_side = Some(1);
+
+        c.handle_current(Message::Restart { round: 1, setup });
+        assert_eq!(c.delay_guard, 0);
+        assert_eq!(c.raise_guard, 0);
+        assert_eq!(c.ease_from, 0);
+        assert_eq!(c.late_since, None);
+        assert_eq!(c.lead_lowest, i16::MAX);
+        assert!(!c.behind);
+        assert!(c.proposed.is_none());
+        assert!(c.proposed_at.is_none());
+        assert_eq!(c.wanted_side, None);
+
+        // Lobby refusal when a setup was proposed clears proposed and emits Refused.
+        c.proposed = Some((MatchSetup::standard(Default::default(), 1), 0));
+        c.proposed_at = Some(Duration::from_secs(1));
+        c.handle_current(Message::Refused {
+            reason: Refusal::Invalid,
+        });
+        assert!(c.proposed.is_none());
+        assert_eq!(c.status, Status::Ended);
+        assert!(
+            c.events
+                .iter()
+                .any(|e| matches!(e, ClientEvent::Refused(Refusal::Invalid)))
+        );
     }
 }

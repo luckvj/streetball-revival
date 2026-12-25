@@ -5,6 +5,18 @@ its version's part.
 
 ## Unreleased
 
+- **Harden `street-net` bounds, lobby lifecycle, rematch resets, and fix `Edit Baller` hover charging and online picking disconnects (`wire.rs`, `protocol.rs`, `server.rs`, `client.rs`, `online.rs`, `ballers.rs`, `menu.rs`).**
+  Used checked/widened tick math in `Message::Inputs`; defined `MAX_MESSAGE`,
+  bounded `ROUND`/`STATE`/`Setup` payloads, and returned empty `Vec` instead of
+  panicking in `Message::datagrams`; capped global `Reassembly::pending` at 256
+  entries with oldest-first eviction; closed unstarted lobbies in `drop_remote`
+  when the creator leaves; required matching `seat_teams` and sent explicit
+  `Refused` replies in `Server::reconfigure` (clearing `Client::proposed`);
+  reset tick-indexed guards, lobby state, and `Smooth` offsets on rematch
+  `Restart`; tracked committed `equipped` outfit/shoes separately in
+  `Edit Baller`, reset `editing.bought` across editor/wizard/premade entries,
+  and showed `outfit_row() + 1`; and tore down disconnected sessions during
+  `Stage::Picking` while allowing Back from `Picked`/`Building`/`Proposed`.
 - **Fix advanced dunk pass events, buzzer-beater shot-clock violations, Street School edge cases, `offer_win` return index, staged shot stats, Vol. 2 trophy career check, and `swipe_lands` bounds (`advanced.rs`, `shot_clock.rs`, `lib.rs`, `school.rs`, `records.rs`, `street.rs`, `story.rs`).**
   Emitted `after_throw` (`Event::Pass` / `post_pass_thrown`) on advanced dunk
   self-tosses and dropped `.abs()` from the frontcourt zone check so Street

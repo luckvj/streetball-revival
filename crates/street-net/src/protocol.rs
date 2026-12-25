@@ -375,6 +375,8 @@ mod kind {
 const PART_HEADER: usize = 7;
 /// Most parts in one message.
 const MAX_PARTS: usize = u8::MAX as usize;
+/// Largest message payload that fits in `MAX_PARTS` split datagrams.
+pub const MAX_MESSAGE: usize = MAX_PARTS * (MAX_DATAGRAM - PART_HEADER);
 
 impl Message {
     pub(crate) fn round_scoped(&self) -> bool {
@@ -632,7 +634,9 @@ impl Message {
         }
         let chunk = MAX_DATAGRAM - PART_HEADER;
         let count = whole.len().div_ceil(chunk);
-        assert!(count <= MAX_PARTS, "message of {} bytes", whole.len());
+        if count > MAX_PARTS {
+            return Vec::new();
+        }
         whole
             .chunks(chunk)
             .enumerate()
@@ -667,7 +671,7 @@ impl Message {
             },
             kind::ROUND => Message::Round {
                 round: r.u32()?,
-                bytes: r.bytes(MAX_DATAGRAM * MAX_PARTS)?.to_vec(),
+                bytes: r.bytes(MAX_MESSAGE)?.to_vec(),
             },
             kind::LIST => Message::List { id: r.u32()? },
             kind::MATCHES => {
@@ -839,7 +843,7 @@ impl Message {
             }
             kind::STATE => Message::State {
                 tick: r.uv()?,
-                state: r.bytes(MAX_PARTS * MAX_DATAGRAM)?.to_vec(),
+                state: r.bytes(MAX_MESSAGE)?.to_vec(),
             },
             kind::PONG => Message::Pong {
                 id: r.u32()?,
@@ -896,6 +900,7 @@ fn setup(w: &mut Writer, s: &MatchSetup) {
 }
 
 fn setup_in(r: &mut Reader) -> Result<MatchSetup> {
+    let start_pos = r.position();
     let court = r.str(MAX_NAME)?;
     let teams = [r.u16()?, r.u16()?];
     let n = r.len(64)?;
@@ -925,6 +930,9 @@ fn setup_in(r: &mut Reader) -> Result<MatchSetup> {
     if intro > crate::game::MAX_INTRO {
         return Err(DecodeError::Bad("setup intro"));
     }
+    if r.position().saturating_sub(start_pos) > MAX_MESSAGE - 64 {
+        return Err(DecodeError::Bad("setup too large"));
+    }
     Ok(MatchSetup {
         court,
         teams,
@@ -952,6 +960,8 @@ struct Pending {
 impl Reassembly {
     /// Most messages being put together from one sender at once.
     const PER_SENDER: usize = 4;
+    /// Global limit on in-flight split messages across all senders.
+    const MAX_PENDING: usize = 256;
     /// Parts older than this are dropped.
     const EXPIRY: Duration = Duration::from_secs(3);
 
@@ -991,6 +1001,17 @@ impl Reassembly {
                 && let Some((oldest, _)) = mine.iter().min_by_key(|(k, since)| (*since, k.1))
             {
                 self.pending.remove(oldest);
+            }
+            while self.pending.len() >= Self::MAX_PENDING {
+                let Some(oldest) = self
+                    .pending
+                    .iter()
+                    .min_by_key(|(k, p)| (p.since, k.1))
+                    .map(|(k, _)| *k)
+                else {
+                    break;
+                };
+                self.pending.remove(&oldest);
             }
         }
         let p = self.pending.entry(key).or_insert_with(|| Pending {
@@ -1420,5 +1441,22 @@ mod tests {
             Message::decode(&bad_lobby_team.encode()),
             Err(DecodeError::Bad("lobby seat/team"))
         );
+    }
+
+    #[test]
+    fn oversized_datagrams_return_empty_and_reassembly_caps_pending() {
+        let huge = Message::State {
+            tick: 1,
+            state: vec![0u8; MAX_MESSAGE + 128],
+        };
+        assert!(huge.datagrams(1).is_empty());
+        assert!(Message::decode(&huge.encode()).is_err());
+
+        let mut r = Reassembly::default();
+        for i in 0..(Reassembly::MAX_PENDING + 100) {
+            let from: SocketAddr = ([10, 0, (i / 256) as u8, (i % 256) as u8], 1000).into();
+            let _ = r.add(from, Duration::from_millis(i as u64), 0, 0, 2, vec![0u8; 8]);
+        }
+        assert!(r.pending.len() <= Reassembly::MAX_PENDING);
     }
 }

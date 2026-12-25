@@ -2761,6 +2761,8 @@ fn navigate(
                     // The premade as it is: nothing to pay (`FUN_001e6518`
                     // loads it whole).
                     editing.move_spent = 0;
+                    editing.bought = 0;
+                    editing.equipped = None;
                     editing.start = None;
                     editing.skill_spend = 0;
                     editing.paid = ballers::price(&b);
@@ -4531,6 +4533,7 @@ fn open_baller(
 ) {
     let record = usize::from(street_sim::story::BALLER_RECORDS) + slot;
     editing.move_spent = 0;
+    editing.bought = 0;
     editing.start = None;
     editing.skill_spend = 0;
     let saved = progress
@@ -4554,6 +4557,7 @@ fn open_baller(
     };
     editing.paid = ballers::price(&baller);
     editing.worn = Some(baller.outfit_row());
+    editing.equipped = Some((baller.clothing, baller.clothing_variant, baller.shoes));
     editing.baller = Some(baller);
     editing.skill = 0;
     menus.edit_panel = 0;
@@ -4591,6 +4595,8 @@ fn start_wizard(
         return;
     };
     editing.move_spent = 0;
+    editing.bought = 0;
+    editing.equipped = None;
     editing.skill_spend = 0;
     editing.paid = 0;
     editing.worn = None;
@@ -4707,7 +4713,7 @@ fn editor_keys(
                     items.get(at).cloned().unwrap_or_default()
                 }
             };
-            let question = if ballers::points_left(editing, &save.story) < 0 {
+            let question = if ballers::points_left(editing, &save.story) < cost {
                 crate::cab_view::CabAsk::Poor { name }
             } else {
                 crate::cab_view::CabAsk::Buy {
@@ -6652,11 +6658,15 @@ fn draw(
                     // The outfit or shoes under the cursor are only shown
                     // until bought (`FUN_0028e710`): Total leaves them out.
                     total: ballers::points_left(&editing, &save.story)
-                        + match edit {
-                            crate::cab_view::Edit::Outfit | crate::cab_view::Edit::Shoes => {
-                                ballers::edit_price(&editing, edit).max(0)
+                        + if editing.equipped.is_some() {
+                            0
+                        } else {
+                            match edit {
+                                crate::cab_view::Edit::Outfit | crate::cab_view::Edit::Shoes => {
+                                    ballers::edit_price(&editing, edit).max(0)
+                                }
+                                _ => 0,
                             }
-                            _ => 0,
                         },
                     skill_prices: ballers::skill_prices(b),
                     icon_top: 0,
@@ -7874,6 +7884,14 @@ impl Menus {
     /// when it picks no side. The page under it is the Online page, where
     /// backing out returns to the lobby (a match that ends goes back to the
     /// Main Menu under it).
+    pub(crate) fn reset_to_online(&mut self) {
+        self.online_pick = None;
+        self.online_picked = false;
+        self.online_others = [None; 2];
+        self.online.hosting = false;
+        self.stack = vec![(Page::Title, 0), (Page::Main, 0), (Page::Online, 0)];
+    }
+
     pub(crate) fn begin_online_pick(
         &mut self,
         duties: crate::lobby::Duties,

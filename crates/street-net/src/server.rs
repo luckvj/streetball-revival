@@ -650,15 +650,21 @@ impl Server {
                 // for a late pad.
                 let clock = next + host.owed;
                 for (n, pads) in ticks.iter().enumerate() {
-                    let t = start + n as u64;
-                    if t >= next && t < next + 1000 && pads.len() == seats.len() {
+                    let Some(t) = start.checked_add(n as u64) else {
+                        break;
+                    };
+                    if t >= next && t < next.saturating_add(1000) && pads.len() == seats.len() {
                         r.pads.insert(t, pads.clone());
                     }
                 }
-                if !ticks.is_empty() && host.started_at.is_some() {
-                    let newest = start + ticks.len() as u64 - 1;
+                if !ticks.is_empty()
+                    && host.started_at.is_some()
+                    && let Some(newest) = start.checked_add((ticks.len() - 1) as u64)
+                    && newest < next.saturating_add(1000)
+                {
                     r.heard = r.heard.max(newest);
-                    let lead = (newest as i64 - clock as i64).clamp(-30_000, 30_000) as i16;
+                    let lead =
+                        (i128::from(newest) - i128::from(clock)).clamp(-30_000, 30_000) as i16;
                     r.lead_now = r.lead_now.min(lead);
                 }
                 r.ack = r.ack.max(next);
@@ -853,19 +859,30 @@ impl Server {
             addr: from,
             reasons,
         };
-        if !valid_setup(&setup) {
+        let same_sides = self
+            .matches
+            .get(name)
+            .is_some_and(|h| setup.seat_teams == h.setup.seat_teams);
+        if !valid_setup(&setup) || !same_sides {
             self.events
                 .push(refused(vec!["the lobby's setup is not a match".into()]));
+            self.refuse(from, Refusal::Invalid);
             return;
         }
         if let Err(why) = crate::roster::check_setup(&setup, &self.cfg.rosters) {
+            let reason = match why {
+                crate::roster::RosterError::UnknownMod(_) => Refusal::RosterMod,
+                crate::roster::RosterError::Illegal(_) => Refusal::Roster,
+            };
             self.events.push(refused(why.reasons()));
+            self.refuse(from, reason);
             return;
         }
         let fresh = match Host::new(name.to_string(), setup, &self.disc) {
             Ok(fresh) => fresh,
             Err(why) => {
                 self.events.push(refused(vec![why]));
+                self.refuse(from, Refusal::Invalid);
                 return;
             }
         };
@@ -900,10 +917,11 @@ impl Server {
 
     fn drop_remote(&mut self, name: &str, addr: SocketAddr, timed_out: bool) {
         self.owners.remove(&addr);
-        if let Some(host) = self.matches.get_mut(name) {
+        let close_unstarted = self.matches.get_mut(name).is_some_and(|host| {
             host.remotes.retain(|r| r.addr != addr);
             host.lobby_dirty = true;
-        }
+            host.creator == Some(addr) && host.started_at.is_none() && host.round == 0
+        });
         if timed_out {
             self.send(
                 addr,
@@ -917,6 +935,9 @@ impl Server {
             addr,
             timed_out,
         });
+        if close_unstarted {
+            self.close_with_reason(name, CloseReason::Over);
+        }
     }
 
     /// Timeouts, the lobby, the ticks due, and the frames out, for one match.
@@ -1240,6 +1261,15 @@ fn valid_setup(s: &MatchSetup) -> bool {
             .all(|&team| usize::from(team) < street_assets::roster_rules::MAX_TEAMS)
         && s.seat_teams.iter().all(|&t| t < 2)
         && (0..2).all(|team| s.seat_teams.iter().filter(|&&t| t == team).count() == 3)
+        && Message::Welcome {
+            seats: vec![0; MAX_SEATS],
+            setup_version: u32::MAX,
+            setup: s.clone(),
+        }
+        .encode()
+        .len()
+        .saturating_add(32)
+            <= crate::protocol::MAX_MESSAGE
 }
 
 #[cfg(test)]
@@ -1601,6 +1631,109 @@ mod validation_tests {
             fault,
             "only the failed match's client receives a fault close"
         );
+    }
+
+    #[test]
+    fn inputs_with_u64_max_start_do_not_overflow_or_poison_lead() {
+        let network = MemoryNetwork::new(Conditions::default(), 1);
+        let mut server = Server::new(
+            Box::new(network.endpoint(addr(7375))),
+            ServerConfig::default(),
+            stand_ins(),
+        );
+        server.join(
+            addr(5000),
+            join("m", Some(MatchSetup::standard(Default::default(), 1))),
+        );
+        let host = server.matches.get_mut("m").unwrap();
+        host.started_at = Some(Duration::ZERO);
+        let seats = host.remotes[0].seats.clone();
+        let heard_before = host.remotes[0].heard;
+        let lead_before = host.remotes[0].lead_now;
+        server.handle(
+            addr(5000),
+            Message::Inputs {
+                need: 0,
+                start: u64::MAX,
+                seats: seats.clone(),
+                ticks: vec![vec![Input::default(); seats.len()]; 2],
+            },
+        );
+        let r = &server.matches["m"].remotes[0];
+        assert!(r.pads.is_empty());
+        assert_eq!(r.heard, heard_before);
+        assert_eq!(r.lead_now, lead_before);
+    }
+
+    #[test]
+    fn creator_leaving_unstarted_lobby_closes_it_for_peers() {
+        let network = MemoryNetwork::new(Conditions::default(), 1);
+        let mut server = Server::new(
+            Box::new(network.endpoint(addr(7375))),
+            ServerConfig::default(),
+            stand_ins(),
+        );
+        server.join(
+            addr(5000),
+            join("m", Some(MatchSetup::standard(Default::default(), 1))),
+        );
+        server.join(addr(5001), join("m", None));
+        server.handle(addr(5000), Message::Leave);
+        assert!(server.host("m").is_none());
+        let mut peer = network.endpoint(addr(5001));
+        let mut closed = false;
+        while let Some((_, bytes)) = peer.recv() {
+            closed |= matches!(
+                Message::decode(&bytes),
+                Ok(Message::Closed {
+                    reason: CloseReason::Over
+                })
+            );
+        }
+        assert!(closed);
+    }
+
+    #[test]
+    fn reconfigure_rejects_flipped_seat_teams_and_illegal_roster_and_notifies_creator() {
+        let network = MemoryNetwork::new(Conditions::default(), 1);
+        let mut server = Server::new(
+            Box::new(network.endpoint(addr(7375))),
+            ServerConfig::default(),
+            stand_ins(),
+        );
+        let base = MatchSetup::standard(Default::default(), 1);
+        server.join(addr(5000), join("m", Some(base.clone())));
+        let mut creator = network.endpoint(addr(5000));
+        while creator.recv().is_some() {}
+
+        let mut flipped = base.clone();
+        flipped.seat_teams = [1, 0, 1, 0, 1, 0];
+        server.reconfigure("m", addr(5000), flipped);
+        let mut got_invalid = false;
+        while let Some((_, bytes)) = creator.recv() {
+            got_invalid |= matches!(
+                Message::decode(&bytes),
+                Ok(Message::Refused {
+                    reason: Refusal::Invalid
+                })
+            );
+        }
+        assert!(got_invalid);
+        assert_eq!(server.matches["m"].setup.seat_teams, base.seat_teams);
+
+        let mut illegal = base;
+        illegal.roster_data = vec![0xff; 8];
+        server.reconfigure("m", addr(5000), illegal);
+        let mut got_roster = false;
+        while let Some((_, bytes)) = creator.recv() {
+            got_roster |= matches!(
+                Message::decode(&bytes),
+                Ok(Message::Refused {
+                    reason: Refusal::Roster
+                })
+            );
+        }
+        assert!(got_roster);
     }
 }
 
