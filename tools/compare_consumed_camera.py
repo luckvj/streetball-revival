@@ -68,7 +68,9 @@ def main():
                'cargo_lock_sha256': sha256(ROOT / 'Cargo.lock'), 'observations': len(rows), 'excluded': 0,
                'matched': sum(row['report']['within_declared_tolerance'] for row in rows),
                'all_matrix_bits_exact': sum(row['report']['bit_exact'] for row in rows),
-               'matrix_within_four_ulps': sum(metric['ulp_error'] <= 4 for row in rows for metric in row['report']['metrics'].values()),
+               'matrix_within_four_ulps': sum(
+                   all(metric['ulp_error'] <= 4 for metric in row['report']['metrics'].values())
+                   for row in rows),
                'rows': rows}
     (output / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n', encoding='utf8')
     print(json.dumps({key: value for key, value in summary.items() if key != 'rows'}, indent=2))

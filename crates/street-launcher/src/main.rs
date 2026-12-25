@@ -341,18 +341,23 @@ struct Launcher {
     shot_asked: bool,
 }
 
+fn initial_disc_and_stage(
+    saved: Option<PathBuf>,
+    check: impl Fn(&Path) -> bool,
+) -> (Option<PathBuf>, Stage) {
+    match saved.filter(|d| d.is_file() && check(d)) {
+        Some(d) => (Some(d), Stage::Ready),
+        None => (None, Stage::Locate),
+    }
+}
+
 impl Launcher {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install_fonts(&cc.egui_ctx);
         let portable = portable_dir();
         let config = config_path(portable.as_deref());
         let saved = load_config(&config);
-        let disc = saved.disc.filter(|d| d.is_file());
-        let stage = if disc.as_deref().is_some_and(|d| check_disc(d).is_ok()) {
-            Stage::Ready
-        } else {
-            Stage::Locate
-        };
+        let (disc, stage) = initial_disc_and_stage(saved.disc, |d| check_disc(d).is_ok());
         Self {
             portable,
             config,
@@ -1179,6 +1184,22 @@ mod tests {
         prune_stale_game_dirs(&dir, "game-newhash");
         assert!(!old.exists());
         assert!(keep.join(GAME_NAME).is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_saved_disc_is_dropped_and_cannot_return_to_ready() {
+        let dir = std::env::temp_dir().join("street-launcher-bad-disc-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("not-a-disc.iso");
+        std::fs::write(&file, b"junk").unwrap();
+        let (disc, stage) = initial_disc_and_stage(Some(file.clone()), |_| false);
+        assert!(disc.is_none());
+        assert!(matches!(stage, Stage::Locate));
+        let (disc_ok, stage_ok) = initial_disc_and_stage(Some(file), |_| true);
+        assert!(disc_ok.is_some());
+        assert!(matches!(stage_ok, Stage::Ready));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

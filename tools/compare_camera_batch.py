@@ -58,8 +58,10 @@ def main():
                'observations': len(rows), 'excluded': 0,
                'matched': sum(row['within_declared_tolerance'] for row in rows),
                'angle_exact': sum(row['report']['comparison']['metrics']['horizontal_degrees']['ulp_error'] == 0 for row in rows),
-               'matrix_within_four_ulps': sum(row['report']['comparison']['metrics'][key]['ulp_error'] <= 4
-                                            for row in rows for key in ['m00', 'native_y_m11']),
+               'matrix_within_four_ulps': sum(
+                   all(row['report']['comparison']['metrics'][key]['ulp_error'] <= 4
+                       for key in ['m00', 'native_y_m11'])
+                   for row in rows),
                'all_three_components_bit_exact': sum(row['report']['comparison']['bit_exact'] for row in rows),
                'rows': rows}
     (directory / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n', encoding='utf8')

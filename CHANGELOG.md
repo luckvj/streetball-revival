@@ -5,6 +5,19 @@ its version's part.
 
 ## Unreleased
 
+- **Fix straight-alpha compositing, catalog export paths, BIG/SHPS/NFX/DB parser bounds, empty glTF tracks, invalid-disc launcher back bypass, minimized window NaN, and camera comparison counts (`gc_character.rs`, `street-export/src/{export.rs,glb.rs}`, `big.rs`, `ssh.rs`, `db.rs`, `street-video/src/nfx.rs`, `street-launcher/src/{main.rs,court.rs}`, `tools/compare_camera_*.py`).**
+  Fixed straight-alpha Porter-Duff compositing in `gc_character::compose`;
+  tracked succeeded character exports explicitly and gated `model`/`portrait`
+  paths on export success and `logo` on `!no_ui`; used checked 64-bit bounds in
+  `big.rs` with a 16 MiB `read_index` header cap; widened
+  `ssh::SpriteFrame::bounds` to `i64` and bounded `ssh::raw_32bit` by
+  `img.body` with checked multiplication; skipped empty animation key tracks
+  in `glb::animation`; matched `parse_teams_over` shape checks to
+  `parse_players_over`; dropped invalid saved discs in `Launcher::new` so
+  `Back` cannot return to `Ready`; guarded zero screen dimensions in
+  `street-launcher/src/court.rs`; used `checked_add` in `nfx.rs`; and counted
+  observations rather than coefficients for `matrix_within_four_ulps` in both
+  camera comparison scripts.
 - **Fix `KeyP` pause collision, intro-skip pause race, stale passout popups, commentary races, pause voice ducking, loading cover memory, and overlay SFX (`menu.rs`, `intro.rs`, `game.rs`, `hud.rs`, `audio.rs`, `loading.rs`).**
   Removed `KeyCode::KeyP` from `MenuInput::pause`/`paused_by` so `P` stays
   dedicated to `SELECT` (pocket/cancel Gamebreaker); tracked

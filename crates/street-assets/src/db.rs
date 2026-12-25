@@ -1274,6 +1274,15 @@ pub fn original_teams<R: Read + Seek>(iso: &mut Iso<R>) -> Result<Vec<Team>> {
 /// Teams from an override table, with stale names repaired from the disc's
 /// (see [`parse_players_over`]).
 pub fn parse_teams_over(t: &Table, original: &Table) -> Result<Vec<Team>> {
+    if t.field_count() != original.field_count() || t.record_count() != original.record_count() {
+        return Err(Error::format(format!(
+            "roster teams are {} x {}, the disc's {} x {}",
+            t.record_count(),
+            t.field_count(),
+            original.record_count(),
+            original.field_count()
+        )));
+    }
     let mut teams = parse_teams(t)?;
     let base = parse_teams(original)?;
     for (team, old) in teams.iter_mut().zip(&base) {
@@ -1526,5 +1535,28 @@ mod tests {
         assert_eq!(ratings, [0, 2, 4, 5, 6, 7, 3]);
         assert_eq!(Skill::from_index(6), Some(Skill::Rebounds));
         assert_eq!(Skill::from_index(7), None);
+    }
+
+    #[test]
+    fn parse_teams_over_rejects_mismatched_field_counts() {
+        let make = |fields: usize| {
+            let mut d = Vec::new();
+            let rec_end = 28 + fields * 2;
+            for w in [
+                fields as u32,
+                1,
+                rec_end as u32,
+                rec_end as u32,
+                rec_end as u32,
+                0,
+            ] {
+                d.extend(w.to_le_bytes());
+            }
+            d.extend([0u8; 4]); // all Value fields
+            d.resize(rec_end, 0);
+            Table::parse(d).unwrap()
+        };
+        assert!(parse_teams_over(&make(11), &make(12)).is_err());
+        assert!(parse_teams_over(&make(12), &make(11)).is_err());
     }
 }

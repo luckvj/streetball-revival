@@ -390,6 +390,9 @@ fn animation(b: &mut Builder, times: &mut HashMap<(usize, u32), usize>, clip: &C
     let mut samplers = Vec::new();
     let mut channels = Vec::new();
     for (joint, keys) in &clip.rotations {
+        if keys.is_empty() {
+            continue;
+        }
         let mut flat = Vec::with_capacity(frames * 4);
         let mut previous: Option<[f32; 4]> = None;
         for f in 0..frames {
@@ -412,6 +415,9 @@ fn animation(b: &mut Builder, times: &mut HashMap<(usize, u32), usize>, clip: &C
         }));
     }
     for (joint, keys) in &clip.translations {
+        if keys.is_empty() {
+            continue;
+        }
         let flat: Vec<f32> = (0..frames)
             .flat_map(|f| keys[f.min(keys.len() - 1)])
             .collect();
@@ -515,5 +521,19 @@ mod tests {
         let anim = doc.animations().next().unwrap();
         assert_eq!(anim.name(), Some("stand"));
         assert_eq!(anim.channels().count(), 2);
+
+        let empty_tracks = Library {
+            clips: vec![Clip {
+                name: "empty".into(),
+                fps: 30.0,
+                frames: 3,
+                rotations: vec![(0, Vec::new())],
+                translations: vec![(0, Vec::new())],
+            }],
+            ..library
+        };
+        let bytes = super::library(&empty_tracks);
+        let (doc, _, _) = gltf::import_slice(&bytes).unwrap();
+        assert_eq!(doc.animations().next().unwrap().channels().count(), 0);
     }
 }

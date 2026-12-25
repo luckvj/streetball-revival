@@ -1105,11 +1105,18 @@ pub(crate) fn compose(name: &str, layers: &[(crate::ssh::Texture, [u16; 2])]) ->
                 let d = ((dy * w + dx) * 4) as usize;
                 let a = f32::from(t.rgba[s + 3]) / 255.0;
                 let da = f32::from(out[d + 3]) / 255.0;
-                for c in 0..3 {
-                    let v = f32::from(t.rgba[s + c]) * a + f32::from(out[d + c]) * (1.0 - a);
-                    out[d + c] = v.round() as u8;
+                let out_a = a + da * (1.0 - a);
+                if out_a > 0.0 {
+                    for c in 0..3 {
+                        let v = (f32::from(t.rgba[s + c]) * a
+                            + f32::from(out[d + c]) * da * (1.0 - a))
+                            / out_a;
+                        out[d + c] = v.round().clamp(0.0, 255.0) as u8;
+                    }
+                } else {
+                    out[d..d + 3].fill(0);
                 }
-                out[d + 3] = ((a + da * (1.0 - a)) * 255.0).round() as u8;
+                out[d + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
             }
         }
     }
@@ -1194,5 +1201,17 @@ mod tests {
         assert_eq!(&t.rgba[at..at + 4], &[200, 0, 0, 255]);
         assert_eq!(&t.rgba[0..4], &[10, 10, 10, 255]);
         assert!(!t.alpha);
+
+        let translucent = crate::ssh::Texture {
+            name: "t".into(),
+            width: 1,
+            height: 1,
+            rgba: vec![200, 100, 50, 128],
+            indices: None,
+        };
+        let t = compose("x", &[(translucent, [1, 0])]).unwrap();
+        let at = 4;
+        assert_eq!(&t.rgba[at..at + 4], &[200, 100, 50, 128]);
+        assert!(t.alpha);
     }
 }

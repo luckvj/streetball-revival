@@ -50,7 +50,11 @@ fn table(header: &[u8], archive_len: usize) -> Result<Vec<BigEntry>> {
         let size = bytes::u32_be(header, pos + 4)?;
         let name = bytes::cstr(header, pos + 8)?;
         pos += 8 + name.len() + 1;
-        if offset as usize + size as usize > archive_len {
+        if u64::from(offset)
+            .checked_add(u64::from(size))
+            .and_then(|end| usize::try_from(end).ok())
+            .is_none_or(|end| end > archive_len)
+        {
             return Err(Error::format(format!(
                 "BIG entry {name:?} lies outside the archive"
             )));
@@ -68,7 +72,15 @@ pub fn read_index<R: Read + Seek>(iso: &mut Iso<R>, path: &str) -> Result<Vec<Bi
         .ok_or_else(|| Error::NotFound(path.to_owned()))?
         .size as usize;
     let head = iso.read_range(path, 0, 16.min(len))?;
-    let header_len = (bytes::u32_be(&head, 12)? as usize).min(len);
+    if head.len() < 16 {
+        return Err(Error::format("BIG header truncated"));
+    }
+    const MAX_HEADER: usize = 16 << 20;
+    let declared = bytes::u32_be(&head, 12)? as usize;
+    if !(16..=MAX_HEADER).contains(&declared) {
+        return Err(Error::format(format!("BIG header size {declared} invalid")));
+    }
+    let header_len = declared.min(len);
     table(&iso.read_range(path, 0, header_len)?, len)
 }
 
@@ -93,7 +105,11 @@ impl<'a> Big<'a> {
 
     /// The bytes of `entry`. Entries were bounds-checked in [`Big::parse`].
     pub fn bytes(&self, entry: &BigEntry) -> &'a [u8] {
-        &self.data[entry.offset as usize..(entry.offset + entry.size) as usize]
+        let start = entry.offset as usize;
+        let end = start
+            .checked_add(entry.size as usize)
+            .expect("BIG entry bounds checked");
+        &self.data[start..end]
     }
 
     /// The entry named `name`, compared case-insensitively.
@@ -150,5 +166,10 @@ mod tests {
         let mut bytes = archive(&[("a", b"xyz")]);
         bytes.truncate(bytes.len() - 1);
         assert!(Big::parse(&bytes).is_err());
+
+        let mut wrap = archive(&[("a", b"xyz")]);
+        wrap[16..20].copy_from_slice(&0xffff_ff00u32.to_be_bytes());
+        wrap[20..24].copy_from_slice(&0x0000_0200u32.to_be_bytes());
+        assert!(Big::parse(&wrap).is_err());
     }
 }

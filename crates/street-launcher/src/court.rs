@@ -73,13 +73,7 @@ impl Arena {
     /// One frame of the arena over `screen`, the pointer at `pointer` (none
     /// off the window: it stays where it was) after `dt` seconds.
     pub fn draw(&mut self, painter: &egui::Painter, screen: Rect, pointer: Option<Pos2>, dt: f32) {
-        if let Some(p) = pointer {
-            let want = Vec2::new(
-                (p.x - screen.left()) / screen.width() - 0.5,
-                0.5 - (p.y - screen.top()) / screen.height(),
-            );
-            self.pointer += (want - self.pointer) * (dt * 6.0).min(1.0);
-        }
+        self.pointer = next_pointer(self.pointer, screen, pointer, dt);
         let eye = [
             EYE[0] + self.pointer.x * REACH.x,
             EYE[1] + self.pointer.y * REACH.y,
@@ -856,6 +850,20 @@ fn norm(a: V3) -> V3 {
     a.map(|v| v / l)
 }
 
+fn next_pointer(current: Vec2, screen: Rect, pointer: Option<Pos2>, dt: f32) -> Vec2 {
+    if let Some(p) = pointer
+        && screen.width() > 0.0
+        && screen.height() > 0.0
+    {
+        let want = Vec2::new(
+            (p.x - screen.left()) / screen.width() - 0.5,
+            0.5 - (p.y - screen.top()) / screen.height(),
+        );
+        return current + (want - current) * (dt * 6.0).min(1.0);
+    }
+    current
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -889,5 +897,14 @@ mod tests {
         let mut r = Lcg(9);
         let want = 9 * 1_664_525 + 1_013_904_223_u64;
         assert!((r.next() - want as f32 / 4_294_967_296.0).abs() < 1e-7);
+    }
+
+    #[test]
+    fn next_pointer_ignores_zero_sized_screen() {
+        let current = Vec2::new(0.2, -0.1);
+        let zero = Rect::from_min_size(Pos2::ZERO, Vec2::ZERO);
+        let after = next_pointer(current, zero, Some(Pos2::new(10.0, 20.0)), 1.0 / 60.0);
+        assert_eq!(after, current);
+        assert!(after.is_finite());
     }
 }

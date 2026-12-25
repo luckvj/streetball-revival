@@ -74,7 +74,9 @@ impl SpriteFrame {
         let min_y = self.corners.iter().map(|p| p[1]).min().unwrap();
         let max_x = self.corners.iter().map(|p| p[0]).max().unwrap();
         let max_y = self.corners.iter().map(|p| p[1]).max().unwrap();
-        [min_x, min_y, max_x - min_x, max_y - min_y]
+        let w = (i64::from(max_x) - i64::from(min_x)).clamp(0, i64::from(i32::MAX)) as i32;
+        let h = (i64::from(max_y) - i64::from(min_y)).clamp(0, i64::from(i32::MAX)) as i32;
+        [min_x, min_y, w, h]
     }
 }
 
@@ -165,7 +167,14 @@ pub fn raw_32bit(buf: &[u8]) -> Result<Option<(u32, u32, Vec<u8>)>> {
         return Ok(None);
     }
     let (w, h) = (u32::from(img.width), u32::from(img.height));
-    let texels = bytes::range(buf, img.body.start, w as usize * h as usize * 4)?;
+    let body = buf
+        .get(img.body.clone())
+        .ok_or_else(|| Error::format("SHPS 32-bit body out of range"))?;
+    let need = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| Error::format("SHPS 32-bit size overflow"))?;
+    let texels = bytes::range(body, 0, need)?;
     Ok(Some((w, h, texels.to_vec())))
 }
 
@@ -472,5 +481,29 @@ mod tests {
         // Corrupt the pixel block's `next` offset to 8 (< 16-byte header).
         b[24..28].copy_from_slice(&(PIXELS_8BIT as u32 | (8 << 8)).to_le_bytes());
         assert!(parse(&b).is_err());
+    }
+
+    #[test]
+    fn sprite_bounds_clamp_i32_span_and_raw_32bit_respects_block_end() {
+        let frame = SpriteFrame {
+            corners: [[-1, 0], [i32::MAX, 0], [0, 0], [0, 0]],
+        };
+        assert_eq!(frame.bounds(), [-1, 0, i32::MAX, 0]);
+
+        let mut b = Vec::new();
+        b.extend_from_slice(b"SHPS");
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(b"G350");
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(&24u32.to_le_bytes());
+        // next = 24 leaves only 8 bytes in the body for a 4x4 (64-byte) texture,
+        // even though trailing bytes exist after the block.
+        b.extend_from_slice(&(PIXELS_32BIT as u32 | (24 << 8)).to_le_bytes());
+        b.extend_from_slice(&4u16.to_le_bytes());
+        b.extend_from_slice(&4u16.to_le_bytes());
+        b.extend_from_slice(&[0u8; 8]);
+        b.extend_from_slice(&[0u8; 80]);
+        assert!(raw_32bit(&b).is_err());
     }
 }

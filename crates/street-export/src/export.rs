@@ -212,6 +212,7 @@ pub fn characters(opts: &Options, hires: &dyn Hires) -> Result<Report, Error> {
 
     // Characters, on every core: each thread opens the disc itself.
     let next = AtomicUsize::new(0);
+    let done = Mutex::new(BTreeSet::new());
     let failures = Mutex::new(Vec::new());
     let threads = opts.threads.max(1).min(wanted.len().max(1));
     std::thread::scope(|scope| {
@@ -227,25 +228,23 @@ pub fn characters(opts: &Options, hires: &dyn Hires) -> Result<Report, Error> {
                 loop {
                     let k = next.fetch_add(1, Ordering::Relaxed);
                     let Some(&r) = wanted.get(k) else { break };
-                    if let Err(e) =
-                        one_character(&mut iso, &out, &players[r], &skeleton, hires, &portraits)
-                    {
-                        failures
-                            .lock()
-                            .unwrap()
-                            .push(format!("vol2:{r} {}: {e}", players[r].name()));
+                    match one_character(&mut iso, &out, &players[r], &skeleton, hires, &portraits) {
+                        Ok(()) => {
+                            done.lock().unwrap().insert(r);
+                        }
+                        Err(e) => {
+                            failures
+                                .lock()
+                                .unwrap()
+                                .push(format!("vol2:{r} {}: {e}", players[r].name()));
+                        }
                     }
                 }
             });
         }
     });
-    let failed = failures.into_inner().unwrap();
-    let exported: BTreeSet<usize> = wanted
-        .iter()
-        .copied()
-        .filter(|r| !failed.iter().any(|f| f.starts_with(&format!("vol2:{r} "))))
-        .collect();
-    warnings.extend(failed);
+    let exported = done.into_inner().unwrap();
+    warnings.extend(failures.into_inner().unwrap());
 
     // Animation libraries.
     let names = |row: u16| -> Option<String> {
@@ -427,13 +426,11 @@ pub fn characters(opts: &Options, hires: &dyn Hires) -> Result<Report, Error> {
             .ok()
             .filter(|&t| t < teams.len())
             .map(|t| format!("vol2:{t}"));
-        let portrait = usize::try_from(p.portrait)
+        let portrait_exists = usize::try_from(p.portrait)
             .ok()
-            .filter(|&i| portraits.get(i).is_some_and(Option::is_some))
-            .map(|_| format!("portraits/vol2/{}.png", p.index));
-        let model = exported
-            .contains(&p.index)
-            .then(|| format!("models/vol2/{}.glb", p.index));
+            .is_some_and(|i| portraits.get(i).is_some_and(Option::is_some));
+        let (model, portrait) =
+            character_asset_paths(exported.contains(&p.index), portrait_exists, p.index);
         characters.push(json!({
             "id": id,
             "game": "vol2",
@@ -460,9 +457,7 @@ pub fn characters(opts: &Options, hires: &dyn Hires) -> Result<Report, Error> {
     let team_json: Vec<Value> = teams
         .iter()
         .map(|t| {
-            let logo = usize::try_from(t.logo)
-                .ok()
-                .map(|l| format!("ui/logos/{l}.png"));
+            let logo = team_logo_path(opts.no_ui, t.logo);
             json!({
                 "id": format!("vol2:{}", t.index),
                 "game": "vol2",
@@ -762,11 +757,48 @@ pub fn describe(only: &[String]) -> String {
     }
 }
 
+fn character_asset_paths(
+    exported: bool,
+    portrait_exists: bool,
+    index: usize,
+) -> (Option<String>, Option<String>) {
+    (
+        exported.then(|| format!("models/vol2/{index}.glb")),
+        (exported && portrait_exists).then(|| format!("portraits/vol2/{index}.png")),
+    )
+}
+
+fn team_logo_path(no_ui: bool, logo: i16) -> Option<String> {
+    if no_ui {
+        return None;
+    }
+    usize::try_from(logo)
+        .ok()
+        .map(|l| format!("ui/logos/{l}.png"))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn dates() {
         assert_eq!(super::rfc3339(0), "1970-01-01T00:00:00Z");
         assert_eq!(super::rfc3339(1_791_936_000), "2026-10-14T00:00:00Z");
+    }
+
+    #[test]
+    fn catalog_paths_gate_on_export_and_no_ui() {
+        assert_eq!(super::character_asset_paths(false, true, 7), (None, None));
+        assert_eq!(
+            super::character_asset_paths(true, true, 7),
+            (
+                Some("models/vol2/7.glb".into()),
+                Some("portraits/vol2/7.png".into())
+            )
+        );
+        assert_eq!(super::team_logo_path(true, 3), None);
+        assert_eq!(
+            super::team_logo_path(false, 3),
+            Some("ui/logos/3.png".into())
+        );
     }
 }
