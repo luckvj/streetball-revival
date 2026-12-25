@@ -158,9 +158,15 @@ pub fn self_toss_timing(data: &[u8], address: u32) -> Result<Option<SelfTossTimi
     let Some(wait) = code[..call].windows(2).rposition(|w| w == [0x8d, 0xee]) else {
         return Ok(None);
     };
-    let word = |at: usize| u32::from_le_bytes(code[at..at + 4].try_into().unwrap());
+    let word = |at: usize| {
+        code.get(at..at + 4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+    };
     // `83 35`, three zero bytes, then the three little-endian words.
-    let callback = [word(call + 5), word(call + 9), word(call + 13)];
+    let (Some(c0), Some(c1), Some(c2)) = (word(call + 5), word(call + 9), word(call + 13)) else {
+        return Ok(None);
+    };
+    let callback = [c0, c1, c2];
     // The closing wait is the last fixed wait before `9c 00 06 00 00 91`.
     let Some(end) = find(call + 17, &[0x9c, 0x00, 0x06, 0x00, 0x00, 0x91]) else {
         return Ok(None);
@@ -168,11 +174,16 @@ pub fn self_toss_timing(data: &[u8], address: u32) -> Result<Option<SelfTossTimi
     let Some(close) = code[..end].windows(2).rposition(|w| w == [0x8d, 0xee]) else {
         return Ok(None);
     };
+    let (Some(&blend_updates), Some(&pre_callback_wait_updates), Some(&followthrough_updates)) =
+        (code.get(blend + 2), code.get(wait + 3), code.get(close + 3))
+    else {
+        return Ok(None);
+    };
     Ok(Some(SelfTossTiming {
-        blend_updates: code[blend + 2],
-        pre_callback_wait_updates: code[wait + 3],
+        blend_updates,
+        pre_callback_wait_updates,
         callback,
-        followthrough_updates: code[close + 3],
+        followthrough_updates,
     }))
 }
 
@@ -1331,5 +1342,19 @@ mod tests {
         let mut data = executable(&[0x81]);
         data[18] = 3;
         assert!(Executable::new(&data).is_err());
+    }
+
+    #[test]
+    fn self_toss_timing_handles_markers_at_window_tail() {
+        let mut payload = vec![0u8; 128];
+        payload[0..7].copy_from_slice(&[0x8e, 0xf8, 4, 0x8d, 0xee, 0, 2]);
+        payload[120..122].copy_from_slice(&[0x83, 0x35]);
+        let exe = executable(&payload);
+        assert_eq!(self_toss_timing(&exe, 0x1000).unwrap(), None);
+
+        let mut payload = vec![0u8; 128];
+        payload[126..128].copy_from_slice(&[0x8e, 0xf8]);
+        let exe = executable(&payload);
+        assert_eq!(self_toss_timing(&exe, 0x1000).unwrap(), None);
     }
 }

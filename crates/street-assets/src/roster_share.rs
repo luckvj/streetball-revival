@@ -770,6 +770,9 @@ impl Reader<'_> {
         let mut v = 0u64;
         for shift in (0..64).step_by(7) {
             let byte = self.u8()?;
+            if shift == 63 && byte > 1 {
+                return Err("roster: number too long".into());
+            }
             v |= u64::from(byte & 0x7f) << shift;
             if byte & 0x80 == 0 {
                 return Ok(v);
@@ -1017,5 +1020,17 @@ mod tests {
             ..Default::default()
         };
         assert!(teams.rebuild_teams(&dt).is_err());
+    }
+
+    #[test]
+    fn varint_rejects_overflow_bits_on_tenth_byte() {
+        let mut bad = [0x80u8; 10];
+        bad[9] = 0x02;
+        assert!(Reader(&bad).uv().is_err());
+        bad[9] = 0x7f;
+        assert!(Reader(&bad).uv().is_err());
+        let mut max_ok = [0x80u8; 10];
+        max_ok[9] = 0x01;
+        assert_eq!(Reader(&max_ok).uv().unwrap(), 1u64 << 63);
     }
 }

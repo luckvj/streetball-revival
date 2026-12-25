@@ -137,12 +137,13 @@ impl GcDisc {
     /// The entry table of the BIG archive at `path`, read without loading
     /// the whole archive (V3's `/xf/player.viv` is 106 MB).
     pub fn big_index(&mut self, path: &str) -> Result<Vec<crate::big::BigEntry>> {
-        let len = self
+        let size = self
             .stat(path)
             .ok_or_else(|| Error::NotFound(path.to_owned()))?
-            .size as usize;
+            .size;
+        let len = usize::try_from(size).map_err(|_| Error::format("BIG archive too large"))?;
         let head = self.read_range(path, 0, 16.min(len))?;
-        let header_len = (crate::bytes::u32_be(&head, 12)? as usize).min(len);
+        let header_len = crate::big::header_len(&head, len)?;
         crate::big::parse_table(&self.read_range(path, 0, header_len)?, len)
     }
 

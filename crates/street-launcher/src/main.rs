@@ -351,6 +351,28 @@ fn initial_disc_and_stage(
     }
 }
 
+fn build_game_command(
+    game: &Path,
+    disc: &Path,
+    display: DisplayChoice,
+    portable: Option<&Path>,
+) -> std::process::Command {
+    let disc = std::path::absolute(disc).unwrap_or_else(|_| disc.to_path_buf());
+    let mut command = std::process::Command::new(game);
+    command.arg("--iso").arg(&disc);
+    if let Some(flag) = display.flag() {
+        command.arg(flag);
+    }
+    if let Some(dir) = portable {
+        command.arg("--portable");
+        command.arg("--save").arg(dir.join(SAVE_FILE));
+    }
+    if let Some(dir) = game.parent() {
+        command.current_dir(dir);
+    }
+    command
+}
+
 impl Launcher {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install_fonts(&cc.egui_ctx);
@@ -439,18 +461,7 @@ impl Launcher {
             ));
             return;
         };
-        let mut command = std::process::Command::new(&game);
-        command.arg("--iso").arg(&disc);
-        if let Some(flag) = self.display.flag() {
-            command.arg(flag);
-        }
-        if let Some(dir) = &self.portable {
-            command.arg("--portable");
-            command.arg("--save").arg(dir.join(SAVE_FILE));
-        }
-        if let Some(dir) = game.parent() {
-            command.current_dir(dir);
-        }
+        let mut command = build_game_command(&game, &disc, self.display, self.portable.as_deref());
         match command.spawn() {
             Ok(_) => {
                 self.message = Some(("Starting the game…".into(), OK));
@@ -1201,5 +1212,23 @@ mod tests {
         assert!(disc_ok.is_some());
         assert!(matches!(stage_ok, Stage::Ready));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_game_command_resolves_relative_disc_path() {
+        let cmd = build_game_command(
+            Path::new("bin/street-game.exe"),
+            Path::new("discs/game.iso"),
+            DisplayChoice::Auto,
+            None,
+        );
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args[0], "--iso");
+        let passed = Path::new(args[1]);
+        assert!(
+            passed.is_absolute(),
+            "expected absolute path, got {passed:?}"
+        );
+        assert!(passed.ends_with(Path::new("discs").join("game.iso")));
     }
 }

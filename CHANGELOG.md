@@ -5,6 +5,21 @@ its version's part.
 
 ## Unreleased
 
+- **Preserve created-baller fields in `roster_edits::apply_edits`, harden `.e3b`/BIG/script/DOL/hires/varint/headshot parsing, copy created-baller portraits in `check-roster`, and resolve relative launcher disc paths (`roster_edits.rs`, `crowd.rs`, `big.rs`, `gcdisc.rs`, `scripts.rs`, `gc_v1.rs`, `hires.rs`, `roster_share.rs`, `street-export/src/{check.rs,headshot.rs}`, `street-launcher/src/main.rs`).**
+  Initialized `roster_edits::apply_edits` from `roster_share::fields_of` so
+  saved `CreatedBaller` struct fields are no longer wiped back to template
+  defaults; bounded `crowd::decode` vertex/part/animation/delta/index
+  calculations and `program` MPG lengths; shared `big::header_len`'s
+  `16..=16 MiB` validation with `GcDisc::big_index` and checked `u64 -> usize`
+  conversion; guarded window-tail reads in `scripts::self_toss_timing`; added
+  checked math in `gc_v1::dol_offset` and a frame cap plus checked offsets in
+  `V1Animations::root`; guarded integer overflow in `hires::{gx_size,sheets_in,build_table}`;
+  rejected overflow bits on the 10th byte of `roster_share::Reader::uv`;
+  copied `b.icon.min(6)` into `p.portrait` and synced `p.fields` in
+  `street_export::check::created_player`; guarded `size == 0`, checked buffer
+  sizing, and truncated texture reads in `street_export::headshot::render`; and
+  resolved relative disc paths before switching `current_dir` in the launcher.
+
 - **Fix transition early-end hangs, Gamebreaker meter drain/pulse resets, `eye == focus` camera singularity, HUD/ambience stale camera reads, online replay draw rewinds, portrait bounds/aspect scaling, and redundant material mutations (`transition.rs`, `movie.rs`, `hud.rs`, `game.rs`, `view.rs`, `ambience.rs`, `portraits.rs`).**
   Handled `clip.ended()` while unshown in `transition::Phase::Holding`; cleared
   stale `m.drain` in `Event::Pocket`/`Event::GamebreakerReady` and restored

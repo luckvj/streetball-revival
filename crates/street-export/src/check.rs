@@ -82,6 +82,7 @@ pub fn created_player(template: &Player, b: &CreatedBaller) -> Player {
     p.facial_hair_color = i16::from(b.facial_hair_color);
     p.clothing = i16::from(b.clothing) | (i16::from(b.clothing_variant) << 14);
     p.shoes = i16::from(b.shoes);
+    p.portrait = i16::from(b.icon.min(6));
     for (k, &rating) in SKILLS.iter().enumerate() {
         p.ratings[rating] = i16::from(b.skills[k]);
     }
@@ -91,7 +92,8 @@ pub fn created_player(template: &Player, b: &CreatedBaller) -> Player {
         .unwrap_or(6);
     p.ratings[1] = [0, 10, 20, 40, 60, 80, 90][bar];
     p.ratings[8] = [85, 75, 65, 55, 80, 70][usize::from(b.build.min(5))];
-    p
+    let f = street_assets::roster_share::fields_of(&p);
+    street_assets::roster_share::with_fields(p, f)
 }
 
 /// Check the roster: the report, or an error.
@@ -227,5 +229,20 @@ mod tests {
             assert!(p.ratings[k] <= cap, "rating {k}");
         }
         assert_eq!(roster_rules::total(&p), CAB_TOTAL_CAP);
+    }
+
+    #[test]
+    fn created_player_copies_portrait_and_syncs_fields() {
+        let b = CreatedBaller {
+            icon: 5,
+            shoes: 7,
+            height_in: 79,
+            ..Default::default()
+        };
+        let p = created_player(&street_assets::roster_share::blank(234), &b);
+        assert_eq!(p.portrait, 5);
+        assert_eq!(p.fields[14], 5);
+        assert_eq!(p.fields[38], 7);
+        assert_eq!(p.fields[8], 79);
     }
 }

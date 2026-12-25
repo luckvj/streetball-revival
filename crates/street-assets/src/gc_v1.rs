@@ -569,9 +569,15 @@ impl V1Animations {
             .entries
             .get(index)
             .ok_or_else(|| Error::NotFound(format!("animation {index}")))?;
+        if frames > 10_000 {
+            return Err(Error::format("implausible animation entry"));
+        }
         (0..frames as usize)
             .map(|k| {
-                let at = offset as usize + 16 * k;
+                let at = k
+                    .checked_mul(16)
+                    .and_then(|o| (offset as usize).checked_add(o))
+                    .ok_or_else(|| Error::format("animation offset overflow"))?;
                 let f = |o: usize| crate::bytes::f32_be(&self.data, at + o);
                 let x = f(0)?;
                 Ok([if flags & 1 != 0 { -x } else { x }, f(4)?, f(8)?])
@@ -611,7 +617,11 @@ fn dol_offset(dol: &[u8], va: u32) -> Option<usize> {
     let be = |at: usize| crate::bytes::u32_be(dol, at).ok();
     (0..18).find_map(|i| {
         let (off, addr, size) = (be(4 * i)?, be(0x48 + 4 * i)?, be(0x90 + 4 * i)?);
-        (size > 0 && (addr..addr + size).contains(&va)).then(|| (off + va - addr) as usize)
+        let end = addr.checked_add(size)?;
+        if size == 0 || va < addr || va >= end {
+            return None;
+        }
+        usize::try_from(off.checked_add(va.checked_sub(addr)?)?).ok()
     })
 }
 
@@ -676,5 +686,23 @@ mod tests {
         dol.extend(section);
         let kits = read_kits(&dol).unwrap();
         assert_eq!(kits[2], ("cp00".into(), 2, "1mw1".into()));
+    }
+
+    #[test]
+    fn dol_offset_and_root_reject_overflow_and_huge_frames() {
+        let mut dol = vec![0u8; 0x100];
+        dol[0..4].copy_from_slice(&0xffff_ff00u32.to_be_bytes());
+        dol[0x48..0x4c].copy_from_slice(&0xffff_f000u32.to_be_bytes());
+        dol[0x90..0x94].copy_from_slice(&0x2000u32.to_be_bytes());
+        assert_eq!(dol_offset(&dol, 0xffff_f200), None);
+
+        let anims = V1Animations {
+            data: Vec::new(),
+            entries: vec![[10_001, 0, 0, 0]],
+            deltas: Vec::new(),
+            names: Vec::new(),
+            mirror: Vec::new(),
+        };
+        assert!(anims.root(0).is_err());
     }
 }

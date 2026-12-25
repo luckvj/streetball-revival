@@ -108,8 +108,14 @@ fn f32_at(d: &[u8], at: usize) -> Result<f32> {
 /// Gathers the microprogram a part uploads (its `MPG` VIF codes).
 fn program(d: &[u8], tag: usize) -> Result<Vec<(u32, u32)>> {
     let qwc = bytes::u16_le(d, tag)? as usize;
-    let end = (tag + 16 + qwc * 16).min(d.len());
-    let mut pos = tag + 8;
+    let end = tag
+        .checked_add(16)
+        .and_then(|x| x.checked_add(qwc.checked_mul(16)?))
+        .ok_or_else(|| Error::format("crowd microprogram overflows"))?
+        .min(d.len());
+    let mut pos = tag
+        .checked_add(8)
+        .ok_or_else(|| Error::format("crowd microprogram overflows"))?;
     let mut code: Vec<(u32, u32)> = Vec::new();
     while pos + 4 <= end {
         let w = bytes::u32_le(d, pos)?;
@@ -118,6 +124,13 @@ fn program(d: &[u8], tag: usize) -> Result<Vec<(u32, u32)>> {
         match cmd {
             0x4a => {
                 let n = if num == 0 { 256 } else { num as usize };
+                let need = n
+                    .checked_mul(8)
+                    .and_then(|b| pos.checked_add(b))
+                    .ok_or_else(|| Error::format("crowd microprogram MPG overflows"))?;
+                if need > end {
+                    return Err(Error::format("crowd microprogram MPG truncated"));
+                }
                 if code.len() < imm + n {
                     code.resize(imm + n, (0, 0x2ff));
                 }
@@ -127,7 +140,7 @@ fn program(d: &[u8], tag: usize) -> Result<Vec<(u32, u32)>> {
                         bytes::u32_le(d, pos + 8 * i + 4)?,
                     );
                 }
-                pos += 8 * n;
+                pos = need;
             }
             0x20 => pos += 4,
             0x30 | 0x31 => pos += 16,
@@ -220,6 +233,27 @@ pub fn decode(d: &[u8]) -> Result<Model> {
     let vertices = u32_at(d, 8)?;
     let parts = u32_at(d, 0x10)?;
     let animation_count = u32_at(d, 0x14)?;
+    if vertices > usize::from(u16::MAX) + 1 {
+        return Err(Error::Format(format!(
+            "crowd model vertex count {vertices} out of range"
+        )));
+    }
+    let parts_bytes = parts
+        .checked_mul(0x20)
+        .and_then(|b| 0x44usize.checked_add(b))
+        .ok_or_else(|| Error::format("crowd model part table overflows"))?;
+    if parts_bytes > d.len() {
+        return Err(Error::format("crowd model part table runs past the file"));
+    }
+    let anim_bytes = animation_count
+        .checked_mul(0x40)
+        .and_then(|b| parts_bytes.checked_add(b))
+        .ok_or_else(|| Error::format("crowd model animation table overflows"))?;
+    if anim_bytes > d.len() {
+        return Err(Error::format(
+            "crowd model animation table runs past the file",
+        ));
+    }
     let name = bytes::cstr(d, 0x34)?;
     let mut rest = vec![[0f32; 3]; vertices];
     let mut triangles = Vec::new();
@@ -233,19 +267,40 @@ pub fn decode(d: &[u8]) -> Result<Model> {
             u32_at(d, rec + 16)?,
         );
         let qwords = bytes::u16_le(d, data)? as usize + 1;
-        let image = data + 0x20;
-        let q = |i: usize| image + 16 * i;
+        let image = data
+            .checked_add(0x20)
+            .ok_or_else(|| Error::format("crowd model data offset overflows"))?;
+        let q = |i: usize| -> Result<usize> {
+            i.checked_mul(16)
+                .and_then(|o| image.checked_add(o))
+                .ok_or_else(|| Error::format("crowd model quadword offset overflows"))
+        };
         for k in 0..count {
-            if let Some(slot) = rest.get_mut(start + k) {
-                *slot = [
-                    f32_at(d, q(first + k))?,
-                    f32_at(d, q(first + k) + 4)?,
-                    f32_at(d, q(first + k) + 8)?,
-                ];
+            let src = first
+                .checked_add(k)
+                .ok_or_else(|| Error::format("crowd model vertex offset overflows"))?;
+            let at = q(src)?;
+            if let Some(slot) = rest.get_mut(
+                start
+                    .checked_add(k)
+                    .ok_or_else(|| Error::format("crowd model vertex index overflows"))?,
+            ) {
+                *slot = [f32_at(d, at)?, f32_at(d, at + 4)?, f32_at(d, at + 8)?];
             }
         }
         let code = program(d, tag)?;
-        let inputs = first as i32..=(first + count) as i32 - 1;
+        let inputs = if count == 0 {
+            std::ops::RangeInclusive::new(1, 0)
+        } else {
+            let last = first
+                .checked_add(count - 1)
+                .ok_or_else(|| Error::format("crowd model input range overflows"))?;
+            let first_i = i32::try_from(first)
+                .map_err(|_| Error::format("crowd model input range overflows"))?;
+            let last_i = i32::try_from(last)
+                .map_err(|_| Error::format("crowd model input range overflows"))?;
+            first_i..=last_i
+        };
         let flow: std::collections::HashMap<i32, i32> = {
             let mut m = std::collections::HashMap::new();
             for (slot, src) in data_flow(&code, inputs) {
@@ -256,24 +311,37 @@ pub fn decode(d: &[u8]) -> Result<Model> {
         // The strips: GIF tags with registers UV, XYZ2.
         let mut i = 0;
         while i < qwords {
-            let lo = bytes::u32_le(d, q(i))? as u64 | (bytes::u32_le(d, q(i) + 4)? as u64) << 32;
-            let regs = bytes::u32_le(d, q(i) + 8)?;
+            let hdr = q(i)?;
+            let lo = bytes::u32_le(d, hdr)? as u64 | (bytes::u32_le(d, hdr + 4)? as u64) << 32;
+            let regs = bytes::u32_le(d, hdr + 8)?;
             let nloop = (lo & 0x7fff) as usize;
             let nreg = (lo >> 60) & 15;
             if nreg == 2 && regs == 0x43 && nloop > 0 && i + 2 * nloop < qwords {
                 let mut strip: Vec<Option<(Corner, bool)>> = Vec::with_capacity(nloop);
                 for k in 0..nloop {
-                    let (uvq, xyzq) = (q(i + 1 + 2 * k), q(i + 2 + 2 * k));
+                    let (uvq, xyzq) = (q(i + 1 + 2 * k)?, q(i + 2 + 2 * k)?);
                     let texel = [
                         bytes::u32_le(d, uvq)? as i32 as f32 / 16.0,
                         bytes::u32_le(d, uvq + 4)? as i32 as f32 / 16.0,
                     ];
                     let adc = bytes::u32_le(d, xyzq + 12)? & 0x8000 != 0;
                     let src = flow.get(&((i + 2 + 2 * k) as i32)).copied().unwrap_or(-1);
-                    strip.push((src >= first as i32).then(|| {
-                        let vertex = (start + (src as usize - first)) as u16;
-                        (Corner { vertex, texel }, adc)
-                    }));
+                    let corner = if src >= 0 && (src as usize) >= first {
+                        let v = start
+                            .checked_add(src as usize - first)
+                            .ok_or_else(|| Error::format("crowd model vertex index overflows"))?;
+                        if v >= vertices {
+                            return Err(Error::Format(format!(
+                                "crowd model {name}: vertex index {v} out of bounds ({vertices})"
+                            )));
+                        }
+                        let vertex = u16::try_from(v)
+                            .map_err(|_| Error::format("crowd model vertex index exceeds u16"))?;
+                        Some((Corner { vertex, texel }, adc))
+                    } else {
+                        None
+                    };
+                    strip.push(corner);
                 }
                 for k in 2..strip.len() {
                     let (Some(a), Some(b), Some(c)) = (strip[k - 2], strip[k - 1], strip[k]) else {
@@ -323,11 +391,20 @@ pub fn decode(d: &[u8]) -> Result<Model> {
             });
             continue;
         }
-        if delta_at + frames * vertices * 3 > d.len() {
+        let delta_len = frames
+            .checked_mul(vertices)
+            .and_then(|n| n.checked_mul(3))
+            .ok_or_else(|| {
+                Error::Format(format!("crowd model {name}: animation {a} size overflows"))
+            })?;
+        let Some(delta_slice) = delta_at
+            .checked_add(delta_len)
+            .and_then(|end| d.get(delta_at..end))
+        else {
             return Err(Error::Format(format!(
                 "crowd model {name}: animation {a}'s deltas run past the file"
             )));
-        }
+        };
         let scale = [
             f32_at(d, rec + 20)?,
             f32_at(d, rec + 24)?,
@@ -335,14 +412,14 @@ pub fn decode(d: &[u8]) -> Result<Model> {
         ];
         let key = (0..vertices)
             .map(|v| {
-                Ok([
-                    f32_at(d, key_at + 12 * v)?,
-                    f32_at(d, key_at + 12 * v + 4)?,
-                    f32_at(d, key_at + 12 * v + 8)?,
-                ])
+                let at = v
+                    .checked_mul(12)
+                    .and_then(|o| key_at.checked_add(o))
+                    .ok_or_else(|| Error::format("crowd model key offset overflows"))?;
+                Ok([f32_at(d, at)?, f32_at(d, at + 4)?, f32_at(d, at + 8)?])
             })
             .collect::<Result<Vec<_>>>()?;
-        let deltas = d[delta_at..delta_at + frames * vertices * 3].to_vec();
+        let deltas = delta_slice.to_vec();
         animations.push(Animation {
             rate: rate as u32,
             key,
@@ -570,5 +647,21 @@ mod tests {
         assert_eq!(pose, [[1.0, 2.0 + 32.0, 3.0 + 200.0 * 0.1]]);
         a.pose(1, &mut pose);
         assert_eq!(pose, [[1.0 + 127.5, 2.25, 3.0 + 2.0 * 0.1]]);
+    }
+
+    #[test]
+    fn decode_rejects_huge_vertex_count_and_overflowing_deltas() {
+        let mut huge_verts = vec![0u8; 0x80];
+        huge_verts[..4].copy_from_slice(&[1, 4, 4, 0x20]);
+        huge_verts[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode(&huge_verts).is_err());
+
+        let mut overflow = vec![0u8; 0x44 + 0x40];
+        overflow[..4].copy_from_slice(&[1, 4, 4, 0x20]);
+        overflow[8..12].copy_from_slice(&1u32.to_le_bytes()); // vertices = 1
+        overflow[0x14..0x18].copy_from_slice(&1u32.to_le_bytes()); // animation_count = 1
+        overflow[0x44 + 4..0x44 + 8].copy_from_slice(&u32::MAX.to_le_bytes()); // frames
+        overflow[0x44 + 16..0x44 + 20].copy_from_slice(&u32::MAX.to_le_bytes()); // delta_at
+        assert!(decode(&overflow).is_err());
     }
 }

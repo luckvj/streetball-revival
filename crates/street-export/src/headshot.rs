@@ -8,14 +8,22 @@ use street_assets::character::Character;
 /// to the crown, centred on the head. `neck` and `head` are the bones'
 /// positions in model space; the character faces +z.
 pub fn render(c: &Character, neck: [f32; 3], head: [f32; 3], size: u32) -> Option<Vec<u8>> {
+    if size == 0 {
+        return None;
+    }
     let (_, hi) = c.bounds()?;
     let top = hi[1];
     let bottom = neck[1] - (top - neck[1]) * 0.25;
     let span = (top - bottom).max(1e-3) * 1.08;
     let centre = [head[0], (top + bottom) / 2.0];
     let s = size as usize;
-    let mut rgba = vec![0u8; s * s * 4];
-    let mut depth = vec![f32::NEG_INFINITY; s * s];
+    let pixels = s.checked_mul(s)?;
+    let byte_len = pixels.checked_mul(4)?;
+    if pixels > 4096 * 4096 {
+        return None;
+    }
+    let mut rgba = vec![0u8; byte_len];
+    let mut depth = vec![f32::NEG_INFINITY; pixels];
     let project = |p: [f32; 3]| -> [f32; 3] {
         [
             ((p[0] - centre[0]) / span + 0.5) * size as f32,
@@ -71,11 +79,16 @@ pub fn render(c: &Character, neck: [f32; 3], head: [f32; 3], size: u32) -> Optio
                             % tex.width as usize;
                         let ty = (uv[1].rem_euclid(1.0) * tex.height as f32) as usize
                             % tex.height as usize;
-                        let o = (ty * tex.width as usize + tx) * 4;
-                        if tex.rgba[o + 3] < 128 {
-                            continue;
+                        let o = ty
+                            .checked_mul(tex.width as usize)
+                            .and_then(|r| r.checked_add(tx))
+                            .and_then(|p| p.checked_mul(4));
+                        if let Some(px) = o.and_then(|o| tex.rgba.get(o..o + 4)) {
+                            if px[3] < 128 {
+                                continue;
+                            }
+                            colour = [0, 1, 2].map(|k| f32::from(px[k]));
                         }
-                        colour = [0, 1, 2].map(|k| f32::from(tex.rgba[o + k]));
                     }
                     let n = m.normals.get(v[0]).copied().unwrap_or([0.0, 0.0, 1.0]);
                     let light = 0.6 + 0.4 * n[2].abs().clamp(0.0, 1.0);
@@ -121,5 +134,35 @@ mod tests {
         // The centre column is drawn, the top corners are not.
         assert_eq!(px[(8 * 16 + 8) * 4 + 3], 255);
         assert_eq!(px[3], 0);
+    }
+
+    #[test]
+    fn zero_size_and_truncated_texture_do_not_panic() {
+        let c = Character {
+            id: "t:a".into(),
+            name: "A".into(),
+            height_in: None,
+            skeleton: Skeleton::default(),
+            meshes: vec![Mesh {
+                name: "m".into(),
+                positions: vec![[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 2.0, 0.0]],
+                normals: vec![[0.0, 0.0, 1.0]; 3],
+                uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]],
+                indices: vec![0, 1, 2],
+                texture: Some(0),
+                ..Mesh::default()
+            }],
+            textures: vec![street_assets::character::Texture {
+                name: "empty".into(),
+                width: 1,
+                height: 1,
+                rgba: Vec::new(),
+                alpha: false,
+            }],
+            notes: Vec::new(),
+        };
+        assert!(super::render(&c, [0.0, 0.5, 0.0], [0.0, 1.0, 0.0], 0).is_none());
+        let px = super::render(&c, [0.0, 0.5, 0.0], [0.0, 1.0, 0.0], 16).unwrap();
+        assert_eq!(px[(8 * 16 + 8) * 4 + 3], 255);
     }
 }

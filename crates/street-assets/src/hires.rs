@@ -72,7 +72,9 @@ pub fn gx_size(width: u32, height: u32, format: u8) -> Option<usize> {
         gx::RGBA8 => (4, 4, 64),
         _ => return None,
     };
-    Some(width.div_ceil(tw) as usize * height.div_ceil(th) as usize * tb)
+    (width.div_ceil(tw) as usize)
+        .checked_mul(height.div_ceil(th) as usize)?
+        .checked_mul(tb)
 }
 
 /// The name Dolphin gives a custom texture, without the `tex1_` prefix and
@@ -265,7 +267,7 @@ pub fn sheets_in(data: &[u8]) -> Vec<SheetAt> {
         .into_iter()
         .enumerate()
         .filter_map(|(i, (name, at, len))| {
-            let raw = data.get(at..at + len)?;
+            let raw = data.get(at..at.checked_add(len)?)?;
             let d = crate::refpack::unpack(raw).ok()?;
             is_sheet(&d).then_some(SheetAt {
                 entry: Some(i),
@@ -573,7 +575,9 @@ pub fn build_table<R: Read + Seek>(
                     miss("no PS2 image there".into());
                     continue;
                 };
-                if p.width * g.height != p.height * g.width {
+                if u64::from(p.width) * u64::from(g.height)
+                    != u64::from(p.height) * u64::from(g.width)
+                {
                     miss(format!(
                         "PS2 image {} is {}x{}, GameCube {}x{}",
                         p.name, p.width, p.height, g.width, g.height
@@ -1079,5 +1083,16 @@ mod tests {
             indices: None,
         });
         assert!(compose_strips(&[wide, tall]).is_none());
+    }
+
+    #[test]
+    fn gx_size_rejects_overflow() {
+        assert_eq!(gx_size(u32::MAX, u32::MAX, gx::RGBA8), None);
+        if usize::BITS == 64 {
+            assert_eq!(
+                gx_size(1 << 20, 1 << 20, gx::RGBA8),
+                Some((1usize << 18) * (1usize << 18) * 64)
+            );
+        }
     }
 }

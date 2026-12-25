@@ -64,6 +64,18 @@ fn table(header: &[u8], archive_len: usize) -> Result<Vec<BigEntry>> {
     Ok(entries)
 }
 
+pub(crate) fn header_len(head: &[u8], file_len: usize) -> Result<usize> {
+    if head.len() < 16 {
+        return Err(Error::format("BIG header truncated"));
+    }
+    const MAX_HEADER: usize = 16 << 20;
+    let declared = bytes::u32_be(head, 12)? as usize;
+    if !(16..=MAX_HEADER).contains(&declared) {
+        return Err(Error::format(format!("BIG header size {declared} invalid")));
+    }
+    Ok(declared.min(file_len))
+}
+
 /// The entry table of the BIG archive at `path` on the disc, read without
 /// loading the whole archive (the player archives are 78 and 134 MB).
 pub fn read_index<R: Read + Seek>(iso: &mut Iso<R>, path: &str) -> Result<Vec<BigEntry>> {
@@ -72,15 +84,7 @@ pub fn read_index<R: Read + Seek>(iso: &mut Iso<R>, path: &str) -> Result<Vec<Bi
         .ok_or_else(|| Error::NotFound(path.to_owned()))?
         .size as usize;
     let head = iso.read_range(path, 0, 16.min(len))?;
-    if head.len() < 16 {
-        return Err(Error::format("BIG header truncated"));
-    }
-    const MAX_HEADER: usize = 16 << 20;
-    let declared = bytes::u32_be(&head, 12)? as usize;
-    if !(16..=MAX_HEADER).contains(&declared) {
-        return Err(Error::format(format!("BIG header size {declared} invalid")));
-    }
-    let header_len = declared.min(len);
+    let header_len = header_len(&head, len)?;
     table(&iso.read_range(path, 0, header_len)?, len)
 }
 
@@ -171,5 +175,18 @@ mod tests {
         wrap[16..20].copy_from_slice(&0xffff_ff00u32.to_be_bytes());
         wrap[20..24].copy_from_slice(&0x0000_0200u32.to_be_bytes());
         assert!(Big::parse(&wrap).is_err());
+    }
+
+    #[test]
+    fn header_len_rejects_truncated_and_out_of_range_sizes() {
+        assert!(header_len(&[0; 12], 12).is_err());
+        let mut head = [0u8; 16];
+        for bad in [0u32, 15, (16 << 20) + 1, u32::MAX] {
+            head[12..16].copy_from_slice(&bad.to_be_bytes());
+            assert!(header_len(&head, 1 << 30).is_err(), "{bad}");
+        }
+        head[12..16].copy_from_slice(&64u32.to_be_bytes());
+        assert_eq!(header_len(&head, 100).unwrap(), 64);
+        assert_eq!(header_len(&head, 32).unwrap(), 32);
     }
 }

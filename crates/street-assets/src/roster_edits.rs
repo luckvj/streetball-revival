@@ -560,8 +560,7 @@ fn small(v: &Value) -> Option<i16> {
 /// a record; returns notes for keys it does not know.
 pub fn apply_edits(p: &mut Player, edits: &Map<String, Value>) -> Result<Vec<String>, String> {
     let mut notes = Vec::new();
-    let mut f = p.fields.clone();
-    f.resize(f.len().max(101), -1);
+    let mut f = crate::roster_share::fields_of(p);
     let (old_height, old_weight) = (f[8], f[9]);
     let mut set = |field: usize, v: &Value, key: &str| -> Result<(), String> {
         let v = small(v).ok_or_else(|| format!("{key}: {v} is not a small number"))?;
@@ -1102,5 +1101,30 @@ mod tests {
             }
         );
         assert_eq!(applied.anims[&10].moves_record, 236);
+    }
+
+    #[test]
+    fn apply_edits_preserves_struct_fields_on_created_ballers() {
+        let (mut players, _) = table();
+        let mut created_player = player(236, "Made", 37);
+        created_player.ratings[0] = 90;
+        created_player.height_in = 80;
+        created_player.model_height_in = 80;
+        created_player.portrait = 5;
+        let mut created = BTreeMap::new();
+        created.insert(
+            0,
+            Created {
+                player: created_player,
+                moves: Default::default(),
+            },
+        );
+        let file =
+            RosterFile::parse(r#"{"players": [{"slot": 10, "character": "created:0"}]}"#).unwrap();
+        apply(&file, &mut players, &created).unwrap();
+        assert_eq!(players[10].ratings[0], 90);
+        assert_eq!(players[10].height_in, 80);
+        assert_eq!(players[10].model_height_in, 80);
+        assert_eq!(players[10].portrait, 5);
     }
 }
