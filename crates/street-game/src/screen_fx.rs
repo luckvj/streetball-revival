@@ -298,6 +298,15 @@ impl ScreenFx {
         intro: Option<&crate::intro::MatchIntro>,
         clips: &crate::setup::GameClips,
     ) {
+        self.stage_scripts(w, intro, &clips.timeline.scripts);
+    }
+
+    fn stage_scripts(
+        &mut self,
+        w: &World,
+        intro: Option<&crate::intro::MatchIntro>,
+        scripts: &[street_assets::timeline::Timeline],
+    ) {
         let active = if let Some(seq) = w.sequence.as_ref() {
             let hold = w
                 .staged
@@ -316,14 +325,14 @@ impl ScreenFx {
         let Some((script, clock)) = active else {
             if self.script.take().is_some() {
                 self.staged = [None; EFFECT_PLAYERS];
-                if std::mem::take(&mut self.flash_at_script_end) {
-                    self.flash();
-                }
+            }
+            if std::mem::take(&mut self.flash_at_script_end) {
+                self.flash();
             }
             return;
         };
         self.script = Some(script);
-        if let Some(timeline) = clips.timeline.scripts.get(script) {
+        if let Some(timeline) = scripts.get(script) {
             self.staged = timeline.effect_layers(clock);
         }
     }
@@ -451,6 +460,17 @@ pub fn show(
         } else if layers.is_some() {
             camera.remove::<ScreenLayers>();
         }
+    }
+}
+
+#[cfg(test)]
+impl ScreenFx {
+    pub(crate) fn test_blur_on(&self) -> bool {
+        self.blur_on
+    }
+
+    pub(crate) fn set_test_blur_on(&mut self) {
+        self.blur_on = true;
     }
 }
 
@@ -631,5 +651,37 @@ mod tests {
         assert_eq!(intro.effect_clock(), Some((29, 27.0)));
         intro.phase = crate::intro::Phase::Replay(12.0);
         assert_eq!(intro.effect_clock(), Some((29, 12.0)));
+    }
+
+    #[test]
+    fn level_two_flash_clears_even_without_active_script() {
+        let hoops = [
+            street_sim::Hoop {
+                rim: [36.95, 11.75, 0.0],
+                rim_radius: 0.75,
+            },
+            street_sim::Hoop {
+                rim: [-36.96, 11.75, 0.0],
+                rim_radius: 0.75,
+            },
+        ];
+        let w = street_sim::World::new(hoops, Vec::new(), street_sim::Rules::default(), 7);
+        let mut fx = ScreenFx::default();
+        fx.hear(
+            &w,
+            &[Event::Score {
+                team: 0,
+                player: 0,
+                points: 2,
+                basket: Basket::Gamebreaker {
+                    level: 2,
+                    long: false,
+                    dunk: false,
+                },
+            }],
+        );
+        assert!(fx.flash_at_script_end);
+        fx.stage_scripts(&w, None, &[]);
+        assert!(!fx.flash_at_script_end);
     }
 }

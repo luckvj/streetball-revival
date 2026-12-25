@@ -453,7 +453,7 @@ impl MatchIntro {
             Phase::Replay(f) => {
                 let speed = c.rerun.map_or(1.0, |r| f32::from(r.speed) / 100.0);
                 let f = f + frames * speed;
-                if c.rerun.is_none_or(|r| f >= r.to as f32) {
+                if c.rerun.is_none_or(|r| speed <= 0.0 || f >= r.to as f32) {
                     self.replayed = true;
                     self.phase = Phase::Play;
                 } else {
@@ -869,5 +869,42 @@ mod tests {
         intro.skipped = false;
         assert!(!skip_active(&mut intro, false));
         assert!(!intro.skipped);
+    }
+
+    #[test]
+    fn zero_speed_rerun_terminates_without_hanging() {
+        let part = Part {
+            script: 29,
+            plan: street_sim::gamebreaker::SequencePlan {
+                script: 29,
+                kind: 0,
+                frame_count: 40,
+                actors: Vec::new(),
+                curves: Vec::new(),
+                ball_cues: Vec::new(),
+                controls: street_sim::gamebreaker::Controls {
+                    stop: None,
+                    hold: None,
+                    rerun: Some(street_sim::gamebreaker::Rerun {
+                        from: 10,
+                        to: 30,
+                        speed: 0,
+                        camera: 2,
+                    }),
+                },
+                finishes: Vec::new(),
+            },
+            actors: [None; 7],
+            mirrored: false,
+            hoop: 0,
+            cast_only: true,
+            draws: Vec::new(),
+        };
+        let mut intro = MatchIntro::showing(part);
+        intro.frame = 20.0;
+        intro.phase = Phase::Replay(10.0);
+        intro.advance(1.0);
+        assert!(intro.replayed);
+        assert_eq!(intro.phase, Phase::Play);
     }
 }

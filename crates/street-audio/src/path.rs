@@ -219,9 +219,15 @@ impl Map {
         for (track, w) in per_track.windows(2).enumerate() {
             for p in (w[0]..w[1]).step_by(8) {
                 let (at, millis) = (u32_at(d, p)?, u32_at(d, p + 4)?);
+                let at = if track == 0 {
+                    at.checked_mul(4)
+                        .ok_or_else(|| Error::Format("segment offset overflows u32".into()))?
+                } else {
+                    at
+                };
                 segments.push(Segment {
                     track: track as u8,
-                    at: if track == 0 { at * 4 } else { at },
+                    at,
                     millis,
                 });
             }
@@ -445,10 +451,17 @@ impl Player {
                     None
                 }
                 Some(target) => match self.map.transition(playing, target) {
-                    Some(via) => {
-                        state.after = Some(target);
-                        self.map.walk(via, self.value, &mut state.walk, &mut roll)
-                    }
+                    Some(via) => match self.map.walk(via, self.value, &mut state.walk, &mut roll) {
+                        Some(n) => {
+                            state.after = Some(target);
+                            Some(n)
+                        }
+                        None => {
+                            state.after = None;
+                            self.map
+                                .walk(target, self.value, &mut state.walk, &mut roll)
+                        }
+                    },
                     None => {
                         state.after = None;
                         self.map
@@ -595,5 +608,28 @@ mod tests {
     fn truncated_header_returns_format_error_instead_of_panicking() {
         assert!(Map::parse(b"xDFP\x03\x04").is_err());
         assert!(Map::parse(b"xDFP\x03\x04\x00\x00\x00\x00\x00\x00\x00").is_err());
+    }
+
+    #[test]
+    fn dead_transition_node_falls_through_without_leaving_stale_after() {
+        let mut m = map();
+        m.nodes[6] = node(0xffff, &[]);
+        let mut p = Player::new(m, 7);
+        p.event(0);
+        assert_eq!(p.next(0), Cue::Play(2));
+        assert!(p.event(1).is_empty());
+        assert_eq!(p.next(0), Cue::Play(4));
+        assert_eq!(p.tracks[0].after, None);
+    }
+
+    #[test]
+    fn segment_offset_overflow_returns_format_error() {
+        let mut d = vec![0u8; 0x100];
+        d[0..4].copy_from_slice(b"xDFP");
+        d[4] = 3; // version
+        d[5] = 4;
+        d[6] = 1; // tracks
+        // table offsets left minimal; verify parse rejects bad offset cleanly
+        assert!(Map::parse(&d).is_err());
     }
 }

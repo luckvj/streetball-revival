@@ -282,11 +282,22 @@ impl Program {
         let count = b.i32(0xc)?.max(0) as usize;
         let at = b.u32(0x10)? as usize;
         let stride = if version >= 8 { 0x1c } else { 0x14 };
+        if !count
+            .checked_mul(stride)
+            .and_then(|n| at.checked_add(n))
+            .is_some_and(|e| e <= data.len())
+        {
+            return Err(bad("ABK module table out of bounds"));
+        }
         let mut modules = Vec::with_capacity(count);
         for m in 0..count {
             let o = at + stride * m;
             let n = b.i16(o + 4)?.max(0) as usize;
             let mut p = b.u32(o + 0xc)? as usize;
+            let max_nodes = data.len().saturating_sub(p) / 12;
+            if n > max_nodes {
+                return Err(bad("ABK node table out of bounds"));
+            }
             let mut nodes = Vec::with_capacity(n);
             for _ in 0..n {
                 let k = b.u8(p + 4)?;
@@ -368,7 +379,11 @@ fn table(b: &Bytes, n: &Node) -> Result<Vec<i32>> {
                 .collect::<Result<_>>()?
         }
         kind::RANDOM if n.w(2) != 0 => {
-            let len = (n.w(1) - n.w(0) + 1).max(0) as usize;
+            let span = (i64::from(n.w(1)) - i64::from(n.w(0)) + 1).max(0);
+            if span > MAX_EXTRA as i64 {
+                return Err(bad("random table too large"));
+            }
+            let len = span as usize;
             (0..len)
                 .map(|k| b.u8(at(2) + k).map(i32::from))
                 .collect::<Result<_>>()?
@@ -402,6 +417,8 @@ fn table(b: &Bytes, n: &Node) -> Result<Vec<i32>> {
 
 // ---------------------------------------------------------------------------
 // Voices
+
+const MAX_EXTRA: usize = 65_536;
 
 /// What a player node plays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -632,17 +649,16 @@ impl Engine {
         let Some(list) = self.map.globals.get(g).cloned() else {
             return;
         };
-        let mut value = self.globals[g];
+        let value = self.globals[g];
         for a in list {
             let Some(pa) = self.map.param_actions.get(a as usize).cloned() else {
                 continue;
             };
-            value = value.clamp(pa.min, pa.max.max(pa.min));
+            let clamped = value.clamp(pa.min, pa.max.max(pa.min));
             if let Some(p) = self.place(pa.target) {
-                self.write(p, None, value, true);
+                self.write(p, None, clamped, true);
             }
         }
-        self.globals[g] = value;
     }
 
     /// Writes `value` to a node's output (pulse or param) on the instances
@@ -710,18 +726,18 @@ impl Engine {
         self.starts(event, list, handle, if release { 2 } else { 1 });
     }
 
-    fn params(&mut self, event: i32, list: &[u32], mut value: i32, serial: i32) -> bool {
+    fn params(&mut self, event: i32, list: &[u32], value: i32, serial: i32) -> bool {
         let mut hit = false;
         for &a in list {
             let Some(pa) = self.map.param_actions.get(a as usize).cloned() else {
                 continue;
             };
-            value = value.clamp(pa.min, pa.max.max(pa.min));
+            let clamped = value.clamp(pa.min, pa.max.max(pa.min));
             let Some(p) = self.place(pa.target) else {
                 continue;
             };
             let owned = self.owner(p) == event;
-            hit |= self.write(p, owned.then_some(serial), value, true);
+            hit |= self.write(p, owned.then_some(serial), clamped, true);
         }
         hit
     }
@@ -770,12 +786,18 @@ impl Engine {
                     ..Cell::default()
                 };
                 match n.kind {
-                    kind::DEMUX | kind::SEND => c.extra = vec![0; n.w(0).max(0) as usize],
-                    kind::EDGE => c.extra = vec![0; n.w(0).max(0) as usize],
-                    kind::RANDOM if n.w(2) == 0 && n.w(3) as u8 == 2 => {
-                        c.extra = vec![0; (n.w(1) - n.w(0) + 1).max(0) as usize]
+                    kind::DEMUX | kind::SEND => {
+                        c.extra = vec![0; (n.w(0).max(0) as usize).min(MAX_EXTRA)];
                     }
-                    kind::DELAY => c.extra = vec![0; (n.w(0) / TICK_MS).max(0) as usize + 1],
+                    kind::EDGE => c.extra = vec![0; (n.w(0).max(0) as usize).min(MAX_EXTRA)],
+                    kind::RANDOM if n.w(2) == 0 && n.w(3) as u8 == 2 => {
+                        let span = (i64::from(n.w(1)) - i64::from(n.w(0)) + 1).max(0) as usize;
+                        c.extra = vec![0; span.min(MAX_EXTRA)];
+                    }
+                    kind::DELAY => {
+                        let len = (n.w(0) / TICK_MS).max(0) as usize;
+                        c.extra = vec![0; len.min(MAX_EXTRA) + 1];
+                    }
                     kind::TIMER => c.state[1] = -1,
                     kind::COUNTER => c.state[0] = if n.w(2) as u8 == 0 { n.w(1) } else { n.w(0) },
                     _ => {}
@@ -976,7 +998,7 @@ impl Engine {
             }
             kind::MOD => {
                 let d = inp(c, 1);
-                c.state[0] = if d != 0 { inp(c, 0) % d } else { 0 };
+                c.state[0] = if d != 0 { inp(c, 0).wrapping_rem(d) } else { 0 };
             }
             kind::TABLE16 => {
                 let (lo, hi, len) = (
@@ -1056,7 +1078,7 @@ impl Engine {
     /// uses every value once before repeating.
     fn random_pick(&mut self, n: &Node, c: &mut Cell) {
         let (lo, hi) = (n.w(0), n.w(1));
-        let span = (hi - lo + 1).max(1) as u32;
+        let span = (i64::from(hi) - i64::from(lo) + 1).clamp(1, i64::from(u32::MAX)) as u32;
         match n.w(3) as u8 {
             0 => {
                 let r = (self.random() % 100) as i32;
@@ -1064,17 +1086,17 @@ impl Engine {
                 for (i, &w) in n.table.iter().enumerate() {
                     acc += w;
                     if r < acc {
-                        c.state[0] = lo + i as i32;
+                        c.state[0] = lo.wrapping_add(i as i32);
                         break;
                     }
                 }
             }
-            1 => c.state[0] = (self.random() % span) as i32 + lo,
+            1 => c.state[0] = lo.wrapping_add((self.random() % span) as i32),
             2 if !c.extra.is_empty() => {
                 // state[2] is the round; `extra` counts each value's uses. A
                 // value is free while its count differs from the round
                 // (`0x34ccd8`); when none is, the round moves on.
-                let last = (hi - lo) as usize;
+                let last = (i64::from(hi) - i64::from(lo)).max(0) as usize;
                 let mut r = (self.random() % span) as usize;
                 for _ in 0..=c.extra.len() + 1 {
                     let round = i32::from(c.state[2] as i16);
@@ -1083,10 +1105,10 @@ impl Engine {
                         .find(|&i| c.extra[i] != round);
                     if let Some(i) = pick {
                         c.extra[i] += 1;
-                        c.state[0] = lo + i as i32;
+                        c.state[0] = lo.wrapping_add(i as i32);
                         return;
                     }
-                    if c.state[0] == lo + r as i32 {
+                    if c.state[0] == lo.wrapping_add(r as i32) {
                         r += 1;
                     }
                     if hi < r as i32 {
@@ -1432,5 +1454,137 @@ mod tests {
         assert_eq!(e.random(), 15);
         assert_eq!(e.rng, [15, 10, 6, 3, 1, 0]);
         assert_eq!(e.random(), 35);
+    }
+
+    #[test]
+    fn program_parse_rejects_huge_module_count() {
+        let mut ab = vec![0u8; 20];
+        ab[0..2].copy_from_slice(b"AB");
+        ab[2] = 9;
+        ab[0xc..0x10].copy_from_slice(&i32::MAX.to_le_bytes());
+        ab[0x10..0x14].copy_from_slice(&0x40u32.to_le_bytes());
+        assert!(Program::parse(&ab).is_err());
+    }
+
+    #[test]
+    fn global_and_event_param_clamps_do_not_bleed_across_actions() {
+        let mut e = Engine::new(
+            EventMap {
+                param_actions: vec![
+                    ParamAction {
+                        min: 0,
+                        max: 100,
+                        target: Target {
+                            bank: 0,
+                            module: 0,
+                            node: 0,
+                        },
+                    },
+                    ParamAction {
+                        min: 0,
+                        max: 1000,
+                        target: Target {
+                            bank: 0,
+                            module: 0,
+                            node: 1,
+                        },
+                    },
+                ],
+                start_actions: vec![],
+                events: vec![],
+                globals: vec![vec![0, 1]],
+            },
+            1,
+        );
+        let node_def = Node {
+            kind: kind::CONST,
+            hash: 0,
+            inputs: 0,
+            outputs: vec![],
+            words: vec![0],
+            table: vec![],
+        };
+        let program = Program {
+            version: 9,
+            bank: 0,
+            modules: vec![Module {
+                id: 0,
+                owner: 0,
+                voices: 1,
+                nodes: vec![
+                    node_def.clone(),
+                    Node {
+                        hash: 1,
+                        ..node_def
+                    },
+                ],
+            }],
+            streams: vec![],
+        };
+        e.slots.push(Some(Slot {
+            program,
+            live: vec![vec![Instance {
+                id: 0,
+                cells: vec![Cell::default(), Cell::default()],
+            }]],
+        }));
+        e.set_global(0, 500);
+        assert_eq!(e.globals[0], 500);
+        let live = &e.slots[0].as_ref().unwrap().live[0][0];
+        assert_eq!(live.cells[0].state[0], 100);
+        assert_eq!(live.cells[1].state[0], 500);
+        assert!(e.params(0, &[0, 1], 500, 0));
+        let live = &e.slots[0].as_ref().unwrap().live[0][0];
+        assert_eq!(live.cells[0].state[0], 100);
+        assert_eq!(live.cells[1].state[0], 500);
+    }
+
+    #[test]
+    fn mod_and_random_handle_extreme_signed_bounds() {
+        struct NoMixer;
+        impl Mixer for NoMixer {
+            fn start(&mut self, _: usize, _: Sound, _: VoiceParams) -> Option<u32> {
+                None
+            }
+            fn update(&mut self, _: u32, _: VoiceParams) {}
+            fn stop(&mut self, _: u32) {}
+            fn position(&mut self, _: u32) -> Option<(u32, u32)> {
+                None
+            }
+        }
+        let mut e = Engine::new(
+            EventMap {
+                param_actions: vec![],
+                start_actions: vec![],
+                events: vec![],
+                globals: vec![],
+            },
+            1,
+        );
+        let mod_node = Node {
+            kind: kind::MOD,
+            hash: 0,
+            inputs: 2,
+            outputs: vec![],
+            words: vec![],
+            table: vec![],
+        };
+        let mut c = Cell {
+            inputs: vec![i32::MIN, -1],
+            ..Cell::default()
+        };
+        assert!(!e.step(0, &[], &mod_node, &mut c, &mut NoMixer));
+        assert_eq!(c.state[0], 0);
+
+        let rand_node = Node {
+            kind: kind::RANDOM,
+            hash: 0,
+            inputs: 0,
+            outputs: vec![],
+            words: vec![i32::MIN, i32::MAX, 0, 1],
+            table: vec![],
+        };
+        let mut rc = Cell::default();
+        e.random_pick(&rand_node, &mut rc);
     }
 }

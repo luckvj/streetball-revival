@@ -28,14 +28,42 @@ pub struct SqueakPlugin;
 
 impl Plugin for SqueakPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            FixedUpdate,
-            squeak_system
-                .after(crate::game::SimStep)
-                .run_if(in_state(Screen::Playing))
-                .run_if(|p: Res<crate::game::Paused>| !p.on),
-        );
+        app.init_resource::<SqueakState>()
+            .add_systems(OnEnter(Screen::Playing), |mut s: ResMut<SqueakState>| {
+                *s = SqueakState::default()
+            })
+            .add_systems(
+                FixedUpdate,
+                squeak_system
+                    .after(crate::game::SimStep)
+                    .after(crate::tape::step)
+                    .run_if(in_state(Screen::Playing))
+                    .run_if(|p: Res<crate::game::Paused>| !p.on),
+            );
     }
+}
+
+#[derive(Resource, Default)]
+struct SqueakState {
+    states: Vec<CutState>,
+    cuts: u32,
+    squeaks: u32,
+    last_tick: u64,
+}
+
+fn advance_squeak_tick(state: &mut SqueakState, world_tick: u64, skip: bool) -> bool {
+    if skip {
+        return false;
+    }
+    if world_tick < state.last_tick {
+        state.states.clear();
+        state.cuts = 0;
+        state.squeaks = 0;
+    } else if world_tick == state.last_tick {
+        return false;
+    }
+    state.last_tick = world_tick;
+    true
 }
 
 /// A player's recent headings and speeds, and ticks until it may cut again.
@@ -102,37 +130,33 @@ fn squeak_system(
     tick: Res<TickEvents>,
     intro: Option<Res<crate::intro::MatchIntro>>,
     camera: Query<&GlobalTransform, With<SidelineCamera>>,
-    mut states: Local<Vec<CutState>>,
-    mut cuts: Local<u32>,
-    mut squeaks: Local<u32>,
-    mut last_tick: Local<u64>,
+    mut state: ResMut<SqueakState>,
 ) {
     let Some(mut fx) = fx else { return };
-    if sim.world.tick < *last_tick {
-        states.clear();
-        *cuts = 0;
-        *squeaks = 0;
-    } else if sim.world.tick == *last_tick {
-        return;
-    }
-    *last_tick = sim.world.tick;
-    if tick.replay
+    let skip = tick.replay
         || sim.world.sequence.is_some()
         || !crate::intro::finished(intro)
-        || matches!(sim.world.phase, street_sim::Phase::Over { .. })
-    {
+        || matches!(sim.world.phase, street_sim::Phase::Over { .. });
+    if !advance_squeak_tick(&mut state, sim.world.tick, skip) {
         return;
     }
     let Ok(cam) = camera.single() else { return };
-    if states.len() != sim.world.players.len() {
-        states.resize_with(sim.world.players.len(), CutState::default);
+    if state.states.len() != sim.world.players.len() {
+        state
+            .states
+            .resize_with(sim.world.players.len(), CutState::default);
     }
     for (i, player) in sim.world.players.iter().enumerate() {
-        if !detect_grounded_cut(&mut states[i], player.heading, player.speed, player.height) {
+        if !detect_grounded_cut(
+            &mut state.states[i],
+            player.heading,
+            player.speed,
+            player.height,
+        ) {
             continue;
         }
-        *cuts += 1;
-        if !cuts.is_multiple_of(5) && player.action == street_sim::Action::None {
+        state.cuts += 1;
+        if !state.cuts.is_multiple_of(5) && player.action == street_sim::Action::None {
             continue;
         }
         let at = Vec3::new(player.position[0], player.height + 0.2, player.position[1]);
@@ -140,7 +164,7 @@ fn squeak_system(
         let loud = sfx::intensity(player.speed);
         let shoe = i32::from(fx.heavy_shoes.get(i).copied().unwrap_or(false));
         fx.fire(&[sfx::ev::SQUEAK, angle, distance, loud, shoe]);
-        if court_step_due(&mut squeaks) {
+        if court_step_due(&mut state.squeaks) {
             fx.fire(&[sfx::ev::COURT_STEP, angle, distance, loud, shoe]);
         }
     }
@@ -207,5 +231,32 @@ mod tests {
         assert!(!detect_grounded_cut(&mut state, 1.5, 1.0, 2.0));
         // Landing immediately after does not compare against pre-jump samples.
         assert!(!detect_grounded_cut(&mut state, 1.5, 1.0, 0.0));
+    }
+
+    #[test]
+    fn replay_rewind_preserves_cut_history_and_counters() {
+        let mut state = SqueakState::default();
+        for t in 1..=20 {
+            assert!(advance_squeak_tick(&mut state, t, false));
+        }
+        state.states.push(CutState {
+            past: vec![(0.0, 8.0)],
+            cooldown: 3,
+        });
+        state.cuts = 4;
+        state.squeaks = 2;
+
+        // Replay shows an earlier tick: must not clear state or rewind last_tick.
+        assert!(!advance_squeak_tick(&mut state, 5, true));
+        assert_eq!(state.last_tick, 20);
+        assert_eq!(state.cuts, 4);
+        assert_eq!(state.squeaks, 2);
+        assert_eq!(state.states.len(), 1);
+        assert_eq!(state.states[0].cooldown, 3);
+
+        // Resuming live play continues cleanly.
+        assert!(advance_squeak_tick(&mut state, 21, false));
+        assert_eq!(state.cuts, 4);
+        assert_eq!(state.squeaks, 2);
     }
 }

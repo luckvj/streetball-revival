@@ -5,6 +5,22 @@ its version's part.
 
 ## Unreleased
 
+- **Fix audio channel truncation loop, stream/ABK/AEMS bounds and parameter clamping, path transition fallback, squeak replay rewind wipe, School relaunch resets, zero-speed intro hang, and unscripted Level 2 flash latch (`patch.rs`, `schl.rs`, `aems.rs`, `path.rs`, `squeak.rs`, `game.rs`, `street-sim/src/lib.rs`, `intro.rs`, `screen_fx.rs`).**
+  Rejected `0` and `> 8` channel counts before narrowing `u32` in
+  `patch::Patch::parse`; guarded `ch == 0`, checked offsets, and bounded
+  allocations by decodable frame size in `schl::{Stream::decode,Reader::fill}`;
+  validated ABK module/node table lengths before allocating in
+  `aems::Program::parse`, stopped per-action clamping from bleeding across
+  sibling actions or clobbering `globals` in `aems::Engine::{apply_global,params}`,
+  and hardened `MOD`, `RANDOM`, and `extra` sizing in `aems.rs`; checked
+  `track == 0` segment offset scaling and fell through dead transition nodes
+  without leaving stale `state.after` in `path.rs`; moved `squeak_system` state
+  to a match-scoped resource ordered after `tape::step` and skipped replays
+  before comparing `last_tick`; cleared `gamebreaker_task`, `ScreenFx`, `Replay`,
+  `Tape`, `GamebreakerTask`, and `Director` when launching a Street School
+  lesson; exited `MatchIntro::advance` on non-positive `Rerun` speed; and
+  cleared `ScreenFx::flash_at_script_end` when no script is active.
+
 - **Preserve created-baller fields in `roster_edits::apply_edits`, harden `.e3b`/BIG/script/DOL/hires/varint/headshot parsing, copy created-baller portraits in `check-roster`, and resolve relative launcher disc paths (`roster_edits.rs`, `crowd.rs`, `big.rs`, `gcdisc.rs`, `scripts.rs`, `gc_v1.rs`, `hires.rs`, `roster_share.rs`, `street-export/src/{check.rs,headshot.rs}`, `street-launcher/src/main.rs`).**
   Initialized `roster_edits::apply_edits` from `roster_share::fields_of` so
   saved `CreatedBaller` struct fields are no longer wiped back to template

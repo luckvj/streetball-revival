@@ -4898,6 +4898,7 @@ impl World {
         self.game_phase.hold = 0;
         self.sequence = None;
         self.staged_start = None;
+        self.gamebreaker_task = None;
         self.snap_formation(team);
         self.refill_shot_clock();
         // `FUN_001448e0(50000)` for the filled meter, its hold starting.

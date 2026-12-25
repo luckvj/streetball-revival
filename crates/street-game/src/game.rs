@@ -1834,6 +1834,13 @@ fn school_menu_keys(
     (mut lesson_passed, mut lesson_run): (ResMut<LessonPassed>, ResMut<school::LessonRun>),
     mut prompt: ResMut<crate::school_prompt::Prompt>,
     mut narration: Option<ResMut<crate::audio::Narration>>,
+    (mut fx, mut replay, mut tape, mut gamebreaker_task, mut director): (
+        Option<ResMut<crate::screen_fx::ScreenFx>>,
+        Option<ResMut<Replay>>,
+        Option<ResMut<crate::tape::Tape>>,
+        Option<ResMut<crate::tape::GamebreakerTask>>,
+        Option<ResMut<crate::tape::Director>>,
+    ),
 ) {
     use crate::school_menu::Key;
     if !menu.open || paused.open() {
@@ -1880,6 +1887,21 @@ fn school_menu_keys(
         sim.world.settle_presses(&held);
         lesson_passed.0 = None;
         *lesson_run = school::LessonRun::default();
+        if let Some(fx) = fx.as_mut() {
+            **fx = default();
+        }
+        if let Some(replay) = replay.as_mut() {
+            **replay = default();
+        }
+        if let Some(tape) = tape.as_mut() {
+            **tape = default();
+        }
+        if let Some(task) = gamebreaker_task.as_mut() {
+            **task = default();
+        }
+        if let Some(director) = director.as_mut() {
+            **director = default();
+        }
         prompt.launch(lesson);
         menu.open = false;
     }
@@ -3950,5 +3972,70 @@ mod tests {
             changed,
             false
         ));
+    }
+
+    #[test]
+    fn school_menu_keys_resets_fx_and_replay_tasks_on_launch() {
+        let mut app = school_app(14);
+        app.world_mut().resource_mut::<Sim>().world.gamebreaker_task =
+            Some(street_sim::street::GamebreakerTask {
+                kind: 1,
+                state: 1,
+                count: 5,
+            });
+        let mut fx = crate::screen_fx::ScreenFx::default();
+        fx.set_test_blur_on();
+        let mut tape = crate::tape::Tape::default();
+        tape.control.started = true;
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::Space);
+        app.init_resource::<Paused>()
+            .insert_resource(keys)
+            .init_resource::<crate::pads::PadNav>()
+            .init_resource::<crate::school_prompt::Prompt>()
+            .insert_resource(crate::school_menu::LessonMenu {
+                open: true,
+                category: 0,
+                row: 0,
+                top: 0,
+                state: crate::school_menu::State::Play,
+                ticks: 10,
+            })
+            .insert_resource(fx)
+            .insert_resource(Replay {
+                playing: Some(Playing {
+                    mode: crate::tape::mode::SHOT,
+                }),
+            })
+            .insert_resource(tape)
+            .insert_resource(crate::tape::GamebreakerTask(
+                street_sim::replay::GamebreakerTask {
+                    ended: true,
+                    ..default()
+                },
+            ))
+            .insert_resource(crate::tape::Director(street_sim::replay::Director {
+                kind: Some(1),
+                ..default()
+            }))
+            .add_systems(Update, school_menu_keys);
+        app.update();
+
+        let sim = app.world().resource::<Sim>();
+        assert!(sim.world.gamebreaker_task.is_none());
+        assert!(
+            !app.world()
+                .resource::<crate::screen_fx::ScreenFx>()
+                .test_blur_on()
+        );
+        assert!(app.world().resource::<Replay>().playing.is_none());
+        assert!(!app.world().resource::<crate::tape::Tape>().control.started);
+        assert!(!app.world().resource::<crate::tape::GamebreakerTask>().ended);
+        assert!(
+            app.world()
+                .resource::<crate::tape::Director>()
+                .kind
+                .is_none()
+        );
     }
 }

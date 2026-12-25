@@ -83,8 +83,14 @@ impl Patch {
             (None, Some(&e)) if e > 0 => Some((0, e)),
             _ => None,
         };
+        let raw_channels = tags.get(&0x82).copied().unwrap_or(1);
+        if raw_channels == 0 || raw_channels > 8 {
+            return Err(Error::Format(format!(
+                "PT header has invalid channel count {raw_channels}"
+            )));
+        }
         let patch = Patch {
-            channels: tags.get(&0x82).copied().unwrap_or(1).max(1) as u16,
+            channels: raw_channels as u16,
             rate: tags.get(&0x84).copied().unwrap_or(DEFAULT_RATE),
             samples,
             codec: match tags.get(&0xa0) {
@@ -129,5 +135,15 @@ mod tests {
         let h = [b'P', b'T', 5, 0, 0x85, 1, 0x54, 0xff];
         let (p, _) = Patch::parse(&h).unwrap();
         assert_eq!((p.codec, p.rate, p.channels), (Codec::Vag, DEFAULT_RATE, 1));
+    }
+
+    #[test]
+    fn rejects_zero_truncating_and_excessive_channel_counts() {
+        for bad in [0u32, 0x0001_0000, 9] {
+            let mut h = vec![b'P', b'T', 5, 0, 0x85, 1, 0x54, 0x82, 4];
+            h.extend(bad.to_be_bytes());
+            h.push(0xff);
+            assert!(Patch::parse(&h).is_err(), "channels={bad:#x}");
+        }
     }
 }
