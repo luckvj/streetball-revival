@@ -1546,7 +1546,8 @@ impl World {
         let spin = u * 0.075 + 0.075;
         let native = self.native_ball_state();
         let shooting = holder.is_some_and(|h| holder_bits(&self.players[h].action) != 0);
-        let blocked = self.players[i].team != self.possession
+        let blocked = self.game_phase.live()
+            && self.players[i].team != self.possession
             && (native == game_phase::ball::SHOT || shooting);
         let rim = native == game_phase::ball::RIM || native == game_phase::ball::REBOUND;
         self.ball.drop_loose();
@@ -1871,5 +1872,50 @@ mod tests {
         // 7 and 1 there).
         assert!(!Jump { tick: 66, ..j }.done());
         assert!(Jump { tick: 67, ..j }.done());
+    }
+
+    #[test]
+    fn block_knock_does_not_credit_block_in_non_live_phases() {
+        for phase in [
+            game_phase::phase::RESTART,
+            game_phase::phase::WON,
+            game_phase::phase::TIP,
+        ] {
+            let mut w = World::new(
+                crate::tests::hoops(),
+                vec![
+                    crate::Player::new(0, [20.0, 0.0], 0.0),
+                    crate::Player::new(1, [22.0, 0.0], 0.0),
+                ],
+                crate::Rules::default(),
+                7,
+            );
+            w.phase = crate::Phase::Live;
+            w.game_phase.phase = phase;
+            w.possession = 0;
+            w.teams[0].meter = 10_000;
+            w.ball.state = BallState::Shot;
+            w.ball.shot = Some(crate::Shot {
+                shooter: 0,
+                hoop: 0,
+                made: false,
+                points: 2,
+                gamebreaker: 0,
+                layup: false,
+                tried: 0,
+                slam: None,
+            });
+            w.block_knock(1, 0, None, Some(0));
+            assert!(
+                !w.events.iter().any(|e| matches!(e, Event::Block { .. })),
+                "phase {phase}"
+            );
+            assert!(
+                w.events
+                    .iter()
+                    .any(|e| matches!(e, Event::Deflection { player: 1 }))
+            );
+            assert_eq!(w.teams[0].meter, 10_000);
+        }
     }
 }

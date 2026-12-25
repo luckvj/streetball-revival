@@ -2533,6 +2533,8 @@ impl World {
         });
         let mut run = Run::new(left, 0);
         run.asked = left_nearer;
+        self.release_box_out(b);
+        self.players[b].stand = None;
         self.players[b].reaction_held = None;
         self.players[b].action = Action::Stumbling {
             elapsed: 0.0,
@@ -3094,5 +3096,29 @@ mod tests {
         w.reaction_tick(1);
         assert_eq!(w.players[1].height, 2.0);
         assert_eq!(w.players[1].position, [5.0, 0.0]);
+    }
+
+    #[test]
+    fn begin_reaction_by_clears_stand_and_releases_box_out() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [5.0, 0.0], 0.0),
+                crate::Player::new(1, [6.0, 0.0], 0.0),
+            ],
+            crate::Rules::default(),
+            1,
+        );
+        w.players[0].boxing = true;
+        w.players[0].partner = Some(1);
+        w.players[1].boxed = true;
+        w.players[1].boxer = Some(0);
+        w.start_stand(1, crate::stand::BOXED_BEHIND[0]);
+        assert!(w.players[1].stand.is_some());
+        w.begin_reaction_by(1, CLEAROUT_STUMBLE[0], false);
+        assert!(w.players[1].stand.is_none());
+        assert!(!w.players[1].boxed);
+        assert!(w.players[1].boxer.is_none());
+        assert!(w.players[0].partner.is_none());
     }
 }

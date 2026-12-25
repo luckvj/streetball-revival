@@ -5,6 +5,17 @@ its version's part.
 
 ## Unreleased
 
+- **Guard `block_knock` on live phase, `lay_in` on stand-in mode, `check_goaltend` against gamebreakers, `begin_reaction_by` stand/box-out cleanup, `jump::aim` `asinf` clamp, `stand_path_with` double-start, `box_out_contact` pointer reset, and `Ball::fly_on` bank leak (`block.rs`, `shooting.rs`, `trick.rs`, `jump.rs`, `stand.rs`, `ball.rs`).**
+  Required `self.game_phase.live()` before `block_knock` credits a block;
+  gated `World::lay_in`'s random swat check on `self.poses.get().is_none()`;
+  disallowed stand-in goaltending on Level 1/2 gamebreaker shots in
+  `check_goaltend`; cleared `stand` and released box-out pairings in
+  `begin_reaction_by`; clamped `inner / r_base` before `libm::asinf` in
+  `jump::aim`; prevented `stand_path_with` from double-starting `POST_STANCE`
+  (or letting restart flair overwrite it); cleared `boxer.partner`/`boxed.boxer`
+  instead of hardcoded `a`/`b` in `box_out_contact`; and cleared `Ball::bank`
+  on both `Shot -> Loose` transitions in `Ball::fly_on`.
+
 - **Fix Edit Baller free/owned/cheaper equips, `exit_to_main` online leak, lobby `SidePick` authority/validation, premade career slot isolation, typing cancel, Create Team save rollback, created-team deletion shifts, Watch A Game back, and attract lineup staleness (`ballers.rs`, `menu.rs`, `lobby.rs`, `online.rs`, `typing.rs`, `attract.rs`).**
   Added `ballers::edit_equip` for `<= 0` DP outfit/shoe selections (special
   outfits, owned/free shoes, colour variants, and cheaper-outfit refunds) in

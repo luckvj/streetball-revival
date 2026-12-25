@@ -434,7 +434,8 @@ pub fn aim(
         if aim.side == 0 {
             radius = inner;
         } else {
-            let c = units(std::f32::consts::FRAC_PI_2 - libm::asinf(inner / r_base));
+            let c =
+                units(std::f32::consts::FRAC_PI_2 - libm::asinf((inner / r_base).clamp(-1.0, 1.0)));
             s3 += i32::from(aim.side) * c;
             radius = r_base;
         }
@@ -1540,5 +1541,41 @@ impl Hands for PosedHands<'_> {
             [j(19), j(15), j(18), j(14)],
             poses.state(record, i32::from(frame)),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct StubHands;
+    impl Hands for StubHands {
+        fn bones(&self, _: u16, _: u8, _: i32) -> ([[f32; 3]; 4], u32) {
+            (
+                [
+                    [0.0, 5.0, 0.0],
+                    [0.0, 5.0, 0.5],
+                    [0.0, 5.0, 0.0],
+                    [0.0, 5.0, 0.5],
+                ],
+                8,
+            )
+        }
+    }
+
+    #[test]
+    fn aim_clamps_asinf_ratio_for_layup_radius() {
+        let a = Aim {
+            second: false,
+            mid: false,
+            side: 1,
+            direction: 0,
+            updates: 45,
+            frame: 10,
+            records: [CURRENT, CURRENT],
+        };
+        let out = aim(&StubHands, a, 0, 0, 10.0, 36.95, 0x2000, 0.47);
+        assert!(out.0.iter().all(|v| v.is_finite()));
+        assert!(out.2.iter().all(|v| v.is_finite()));
     }
 }

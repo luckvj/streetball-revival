@@ -339,7 +339,9 @@ impl World {
         // Slot 11: the lay-up is tried (base 2).
         let team = self.players[i].team;
         self.stats.shot(i, team, false);
-        if let Some(blocker) = self.blocker(i, 3.5, 1.2) {
+        if self.poses.get().is_none()
+            && let Some(blocker) = self.blocker(i, 3.5, 1.2)
+        {
             let b = self.players[blocker].ratings.blocks;
             if self.rng.chance(0.1 + 0.3 * b) {
                 self.swat(blocker, i, from, rim);
@@ -386,7 +388,7 @@ impl World {
         };
         let b = self.ball.position;
         let rim = self.hoops[shot.hoop].rim;
-        if self.ball.velocity[1] >= 0.0 || b[1] < rim[1] - 0.5 {
+        if shot.gamebreaker > 0 || self.ball.velocity[1] >= 0.0 || b[1] < rim[1] - 0.5 {
             return false;
         }
         let team = self.players[shot.shooter].team;
@@ -1989,5 +1991,41 @@ mod tests {
         }
         let w = launch(crate::pose::Bank::StandIns, normal, DunkStyle::Normal, 0.3);
         assert!(close(w.ball.velocity, flight(&w, DUNK_PACE[1])));
+    }
+
+    #[test]
+    fn stand_in_goaltend_ignores_gamebreaker_shots() {
+        for level in [1u8, 2] {
+            let mut defender = crate::Player::new(1, [36.0, 0.0], 0.0);
+            defender.ratings.blocks = 1.0;
+            defender.ratings.reach = 10.0;
+            defender.height = 4.0;
+            defender.action = Action::Jumping {
+                high: true,
+                elapsed: 0.1,
+                block: None,
+            };
+            let mut w = World::new(
+                crate::tests::hoops(),
+                vec![crate::Player::new(0, [20.0, 0.0], 0.0), defender],
+                crate::Rules::default(),
+                7,
+            );
+            w.ball.state = BallState::Shot;
+            w.ball.position = [36.5, 12.5, 0.0];
+            w.ball.velocity = [0.0, -4.0, 0.0];
+            w.ball.shot = Some(Shot {
+                shooter: 0,
+                hoop: 0,
+                made: true,
+                points: 2,
+                gamebreaker: level,
+                layup: false,
+                tried: 0,
+                slam: None,
+            });
+            assert!(!w.check_goaltend());
+            assert_eq!(w.ball.state, BallState::Shot);
+        }
     }
 }

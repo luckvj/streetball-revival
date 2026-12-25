@@ -1448,6 +1448,7 @@ impl Ball {
         if contact.scored && self.shot.is_some_and(|s| s.made) {
             let shot = self.shot.take()?;
             self.state = BallState::Loose;
+            self.bank = false;
             self.touched = false;
             return Some(shot);
         }
@@ -1459,6 +1460,7 @@ impl Ball {
         let mut shot = self.shot.take()?;
         shot.made &= shot.gamebreaker >= 2;
         self.state = BallState::Loose;
+        self.bank = false;
         self.rebound = self.touched && !shot.made;
         self.touched = false;
         if shot.made {
@@ -1746,5 +1748,28 @@ mod radius_tests {
         assert!(!ball.bank);
         assert!(!ball.dunked);
         assert!(ball.through);
+    }
+
+    #[test]
+    fn fly_on_clears_bank_flag_on_shot_to_loose() {
+        let mut ball = Ball::loose_at([36.95, 11.75, 0.0]);
+        ball.state = BallState::Shot;
+        ball.bank = true;
+        ball.dunked = true;
+        ball.flight_left = TICK_SECONDS * 0.5;
+        ball.shot = Some(Shot {
+            shooter: 0,
+            hoop: 0,
+            made: false,
+            points: 2,
+            gamebreaker: 0,
+            layup: false,
+            tried: 0,
+            slam: None,
+        });
+        assert!(ball.fly_on(Contact::default()).is_some());
+        assert_eq!(ball.state, BallState::Loose);
+        assert!(!ball.bank);
+        assert!(ball.dunked);
     }
 }

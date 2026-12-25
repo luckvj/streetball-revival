@@ -447,9 +447,11 @@ impl World {
         // facing his nearest opponent and the count starts again
         // (`0x1683d4..0x168448`).
         let post = matches!(row, 718 | 719);
+        let mut started_post = false;
         if self.post_stance(i) {
             if !post {
                 self.start_stand(i, POST_STANCE);
+                started_post = true;
                 pick = 2;
                 if let Some(o) = self.nearest_opponent(i) {
                     let to = self.pair_word(i, o, start);
@@ -466,7 +468,7 @@ impl World {
             };
         }
         let p = &self.players[i];
-        let started = p.stand_count >= POST_HOLD || !DEFENCE_ROWS.contains(&row);
+        let started = !started_post && (p.stand_count >= POST_HOLD || !DEFENCE_ROWS.contains(&row));
         if started {
             self.start_stand(i, DEFENCE_STANDS[pick]);
         }
@@ -621,8 +623,8 @@ impl World {
         } else {
             return false;
         };
-        self.players[a].partner = None;
-        self.players[b].boxer = None;
+        self.players[boxer].partner = None;
+        self.players[boxed].boxer = None;
         self.start_stand(boxer, clips.0);
         self.start_stand(boxed, clips.1);
         // `FUN_0019c2f8` runs the script's opening `Stop` and `Bits` right
@@ -1145,5 +1147,33 @@ impl World {
         // step (the hand switch's `83 01`: the third attract match's faker
         // at update 866 picks his run again).
         s.run.done && ran.locomotion
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn box_out_contact_clears_boxer_and_boxed_back_pointers() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [20.0, 0.0], 0.0),
+                crate::Player::new(1, [22.0, 0.0], 0.0),
+            ],
+            crate::Rules::default(),
+            7,
+        );
+        // Set b (1) as boxing and a (0) behind b in quarter 0.
+        w.players[1].set_heading(std::f32::consts::FRAC_PI_2);
+        w.players[1].boxing = true;
+        w.players[1].partner = Some(9);
+        w.players[0].boxer = Some(9);
+        let engaged = w.box_out_contact(0, 1);
+        if engaged {
+            assert_eq!(w.players[1].partner, Some(0));
+            assert_eq!(w.players[0].boxer, Some(1));
+        }
     }
 }
