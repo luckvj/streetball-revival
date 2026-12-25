@@ -606,7 +606,7 @@ impl CutMove {
         if 22.0 <= r {
             let rr = r.min(25.5);
             if 0x1b4 < (ang - 0x126) as u32 {
-                r = rr / native_sin_1024(ang).abs();
+                r = rr / native_sin_1024(ang).abs().max(1e-4);
             }
         }
         let mut t = [r * native_cos_1024(ang) + 36.75, r * native_sin_1024(ang)];
@@ -1059,3 +1059,44 @@ const KINDS: [u8; 64] = [
     0x80, 0x80, 0x80, 0x80, 0x80, 0x10, 0x80, 0x10, 0x80, 0x20, 0x80, 0x20, 0x80, 0x20, 0x10, 0x10,
     0x80, 0x40, 0x80, 0x40, 0x80, 0x40, 0x10, 0x10, 0x80, 0x40, 0x20, 0x80, 0x80, 0x40, 0x20, 0x10,
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cut_move_round_guards_zero_sine_at_axis_angles() {
+        let p0 = [
+            36.75 + 25.0 * native_cos_1024(14),
+            25.0 * native_sin_1024(14),
+        ];
+        let mut w = crate::World::new(
+            crate::tests::hoops(),
+            vec![crate::Player::new(0, p0, 0.0)],
+            crate::Rules::default(),
+            1,
+        );
+        w.tick = 100;
+        let spot = [
+            36.75 + 25.0 * native_cos_1024(10),
+            25.0 * native_sin_1024(10),
+        ];
+        let mut c = CutMove {
+            kind: CutKind::Out,
+            zone: 0,
+            long: false,
+            again: false,
+            spot,
+            there: false,
+            stage: false,
+            dir: -1,
+            radius: 25.0,
+            mid: [0.0; 2],
+            start: 0,
+            last: 0,
+        };
+        let mut b = Brain::default();
+        super::super::with_ctx(&w, |ctx| c.round(ctx, &mut b, 0));
+        assert_ne!(b.pad.angle, 0);
+    }
+}

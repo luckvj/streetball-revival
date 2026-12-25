@@ -6827,3 +6827,68 @@ fn block_jump_clears_active_stand_and_box_out() {
     assert!(!w.players[1].boxing);
     assert!(!w.players[1].boxed);
 }
+
+#[test]
+fn rebound_jump_releases_box_out_partner() {
+    let mut w = live(vec![
+        Player::new(0, [20.0, 0.0], 0.0),
+        Player::new(1, [22.0, 0.0], 0.0),
+    ]);
+    w.ball.drop_loose();
+    w.players[0].boxing = true;
+    w.players[0].partner = Some(1);
+    w.players[1].boxed = true;
+    w.players[1].boxer = Some(0);
+
+    w.jump_press(0, 0);
+    assert!(!w.players[0].boxing);
+    assert!(w.players[0].partner.is_none());
+    assert!(!w.players[1].boxed);
+    assert!(w.players[1].boxer.is_none());
+
+    w.players[0].action = Action::None;
+    w.players[1].action = Action::None;
+    w.players[0].boxing = true;
+    w.players[0].partner = Some(1);
+    w.players[1].boxed = true;
+    w.players[1].boxer = Some(0);
+
+    w.jump_press(1, 0);
+    assert!(!w.players[0].boxing);
+    assert!(w.players[0].partner.is_none());
+    assert!(!w.players[1].boxed);
+    assert!(w.players[1].boxer.is_none());
+}
+
+#[test]
+fn resets_release_rim_hang_before_moving_players() {
+    let six = || {
+        let mut w = live(
+            (0..6)
+                .map(|k| Player::new(k / 3, [0.0, k as f32], 0.0))
+                .collect(),
+        );
+        w.players[0].position = [36.75, 0.0];
+        w.rim_hands(0, true);
+        assert!(w.rims[1].held);
+        assert!(w.players[0].on_rim);
+        w
+    };
+
+    let mut toss = six();
+    toss.start_opening_toss();
+    assert!(!toss.rims[1].held);
+    assert!(!toss.players[0].on_rim);
+
+    let mut inb = six();
+    inb.players[1].position = [38.0, 0.0];
+    inb.players[2].position = [38.0, 0.0];
+    inb.inbound(0);
+    assert!(!inb.rims[1].held);
+    assert!(!inb.players[0].on_rim);
+
+    let mut snap = six();
+    snap.snap_formation(0);
+    assert!(!snap.rims[1].held);
+    assert!(!snap.players[0].on_rim);
+}

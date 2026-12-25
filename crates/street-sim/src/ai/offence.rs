@@ -2354,8 +2354,13 @@ fn board_point(ctx: &mut Ctx, i: usize, to: i32) -> [f32; 3] {
         .map_or(p, |t| ctx.pos(t));
     if ((ctx.rand() % 0x50) as i32) < rating(ctx.w.players[i].ratings.handles) {
         let mirrored = crate::ball::bank_mirror(q[0], side, r);
-        let f = (x - p[0]) / (mirrored - p[0]);
-        let z = (f * q[1] + (1.0 - f) * p[1]).clamp(-3.0, 3.0);
+        let denom = mirrored - p[0];
+        let z = if side * denom > 1e-4 {
+            let f = (x - p[0]) / denom;
+            (f * q[1] + (1.0 - f) * p[1]).clamp(-3.0, 3.0)
+        } else {
+            q[1].clamp(-3.0, 3.0)
+        };
         let y = 15.0 - unit(ctx.rand()) * 0.4 * 3.5;
         [x, y, z]
     } else {
@@ -2454,6 +2459,26 @@ mod tests {
         w.take_ball(0);
         let (out, _) = super::super::with_ctx(&w, |ctx| keep_clear(ctx, 1, ctx.heading_for(0)));
         assert!(out[0].is_finite() && out[1].is_finite(), "{out:?}");
+    }
+
+    #[test]
+    fn board_point_guards_degenerate_and_negative_mirror_denominators() {
+        for qx in [40.179_688_f32, 41.0_f32] {
+            let mut w = World::new(
+                crate::tests::hoops(),
+                vec![
+                    Player::new(0, [34.0, 2.0], 0.0),
+                    Player::new(0, [qx, 2.0], 0.0),
+                ],
+                Rules::default(),
+                1,
+            );
+            w.players[0].ratings.handles = 1.0;
+            w.ball.radius = 0.46875;
+            let (pt, _) = super::super::with_ctx(&w, |ctx| board_point(ctx, 0, 1));
+            assert!(pt.iter().all(|v| v.is_finite()), "{qx}: {pt:?}");
+            assert!(pt[2].abs() <= 3.0, "{qx}: {pt:?}");
+        }
     }
 
     #[test]

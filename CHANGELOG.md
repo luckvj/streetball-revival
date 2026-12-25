@@ -5,6 +5,16 @@ its version's part.
 
 ## Unreleased
 
+- **Fix rim-push and `board_point`/`CutMove::round` singularities, block-jump press-tick validation, rebound box-out release, and rim-hang resets (`contact.rs`, `validation.rs`, `ai/offence.rs`, `lib.rs`, `ai/spots.rs`, `ai/loose.rs`).**
+  Guarded `n == 0` in `contact::rim_push`; allowed `block::Jump`'s press-tick
+  `tick == u16::MAX` sentinel in `World::validate` while `!up && flown == 0 && landing == 0`;
+  matched `passing.rs::glass_point`'s `side * denom > 1e-4` guard in
+  `ai::offence::board_point`; called `release_box_out` on the rebound branch of
+  `World::jump_press`; called `rim_hands(..., false)` before moving players in
+  `inbound`, `snap_formation`, and `start_opening_toss` (plus `release_box_out`
+  and clearing `stand`/`barred` in `start_opening_toss`); floored
+  `native_sin_1024(ang).abs()` in `CutMove::round`; and clamped
+  `((apex - top) * 2.0 / g)` with `.max(0.0)` before `.sqrt()` in `ai::loose`.
 - **Fix unstarted-lobby timeout server panic, `street-render` strip join/shadow bugs, resync `latest` eviction, late-join budget explosion, match tick bounds, rematch `Closed` wrapping, join validation order, `Round` datagram sizing, and varint overflow (`server.rs`, `client.rs`, `session.rs`, `game.rs`, `wire.rs`, `street-render/src/{hires.rs,shadow.rs}`).**
   Returned whether `Server::drop_remote` closed the match so `Server::run`
   returns cleanly instead of panicking on `.expect("listed")` when an unstarted

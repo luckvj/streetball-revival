@@ -3877,6 +3877,7 @@ impl World {
             // `FUN_0019c2f8` replaces the stand's script: its step this
             // update is the jump's (the third attract match's rebounder
             // at update 1272 takes no stand root step).
+            self.release_box_out(i);
             let p = &mut self.players[i];
             p.stand = None;
             p.boxing = false;
@@ -4955,6 +4956,7 @@ impl World {
         else {
             return;
         };
+        self.rim_hands(i, false);
         let p = &mut self.players[i];
         p.position = inbound_spot(rim);
         p.set_heading(if rim[0] < 0.0 {
@@ -5055,6 +5057,7 @@ impl World {
             for (slot, &actor) in actors[team].iter().enumerate() {
                 let spot = restart::spot(&plan, possessing_team, team, slot, &heights);
                 let heading = restart::heading_radians(spot.heading);
+                self.rim_hands(actor, false);
                 let p = &mut self.players[actor];
                 p.position = [spot.position[0], spot.position[2]];
                 p.set_heading(heading);
@@ -5098,6 +5101,10 @@ impl World {
     /// away. Play is live but nothing moves until the toss
     /// ([`World::step`]); an inbound or a formation restart cancels it.
     pub fn start_opening_toss(&mut self) {
+        for i in 0..self.players.len() {
+            self.rim_hands(i, false);
+            self.release_box_out(i);
+        }
         let mut slots = [0_usize; 2];
         for p in &mut self.players {
             let team = p.team.min(1);
@@ -5116,6 +5123,8 @@ impl World {
             p.speed = 0.0;
             p.height = 0.0;
             p.action = Action::None;
+            p.stand = None;
+            p.barred = 0;
         }
         let radius = self.ball.radius;
         let ceiling = self.ball.ceiling;

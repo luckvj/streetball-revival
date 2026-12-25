@@ -478,7 +478,7 @@ impl Rebound {
         } else {
             let apex_t = vel[1] / g;
             let apex = at(apex_t);
-            let fall = ((apex - top) * 2.0 / g).sqrt();
+            let fall = ((apex - top) * 2.0 / g).max(0.0).sqrt();
             time = (apex_t + fall).max(t);
             s.wait = time as i32 - lead;
         }

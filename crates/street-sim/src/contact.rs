@@ -123,7 +123,11 @@ fn rim_push(feet: f32, top: f32, at: [f32; 2], side: f32, rise: f32) -> Option<[
     let z = at[1];
     let push = if dx * dx + z * z < f32::from_bits(0x4005_4e35) && at[0].abs() <= 36.75 {
         let n = libm::sqrtf(dx * dx + z * z);
-        [dx / n * RIM_ROOM - dx, z / n * RIM_ROOM - z]
+        if n > 1e-6 {
+            [dx / n * RIM_ROOM - dx, z / n * RIM_ROOM - z]
+        } else {
+            [-side * RIM_ROOM, 0.0]
+        }
     } else if (36.75..=38.0).contains(&at[0].abs()) && z.abs() <= RIM_ROOM {
         [
             0.0,
@@ -1100,5 +1104,12 @@ mod hoop_tests {
             r > RADIUS,
             "pre-step pair_word is inside LIMB_ARC so limbs must widen radius (got {r})"
         );
+    }
+
+    #[test]
+    fn rim_push_directly_under_rim_center_is_finite() {
+        let push = rim_push(9.0, 12.5, [36.75, 0.0], 1.0, 0.0).unwrap();
+        assert!(push[0].is_finite() && push[1].is_finite(), "{push:?}");
+        assert!((push[0] + RIM_ROOM).abs() < 1e-5, "{push:?}");
     }
 }

@@ -786,7 +786,8 @@ impl World {
                         "block jump script",
                     )?;
                     require(
-                        j.tick <= 1024
+                        (j.tick <= 1024
+                            || (j.tick == u16::MAX && !j.up && j.flown == 0 && j.landing == 0))
                             && j.airtime <= 1024
                             && j.flown <= 1024
                             && j.landing <= 1024
@@ -1770,6 +1771,37 @@ mod tests {
             1,
         ));
         assert!(bad_start.validate().is_err());
+    }
+
+    #[test]
+    fn block_jump_press_tick_sentinel_validates_only_before_takeoff() {
+        let w = world();
+        let make = |up: bool| {
+            let mut copy = w.clone();
+            copy.players[0].action = Action::Jumping {
+                elapsed: 0.0,
+                high: false,
+                block: Some(crate::block::Jump {
+                    script: 0,
+                    branch: false,
+                    from: None,
+                    tick: u16::MAX,
+                    up,
+                    vy: 0.0,
+                    drift: [0.0; 2],
+                    word: 0,
+                    meet: 15,
+                    airtime: 0,
+                    flown: 0,
+                    landing: 0,
+                    turbo: false,
+                    last: [0; 2],
+                }),
+            };
+            copy
+        };
+        assert!(make(false).validate().is_ok());
+        assert!(make(true).validate().is_err());
     }
 
     #[test]
