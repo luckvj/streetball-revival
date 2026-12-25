@@ -629,6 +629,8 @@ impl Ball {
         self.state = BallState::Loose;
         self.shot = None;
         self.pass = None;
+        self.bank = false;
+        self.dunked = false;
         self.rebound = false;
         self.touched = false;
     }
@@ -1732,5 +1734,17 @@ mod radius_tests {
         ball_z.roll();
         assert_eq!(ball_z.position[2], -26.5);
         assert_eq!(ball_z.velocity[2], 0.0);
+    }
+
+    #[test]
+    fn drop_loose_clears_bank_and_dunked_flags() {
+        let mut ball = Ball::loose_at([0.0, 8.0, 0.0]);
+        ball.bank = true;
+        ball.dunked = true;
+        ball.through = true;
+        ball.drop_loose();
+        assert!(!ball.bank);
+        assert!(!ball.dunked);
+        assert!(ball.through);
     }
 }

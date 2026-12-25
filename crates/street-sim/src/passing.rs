@@ -1213,8 +1213,13 @@ impl World {
             // `FUN_0014fa60(receiver x, ball)`: his x mirrored behind the
             // board for its restitution ([`crate::ball::bank_mirror`]).
             let mirrored = crate::ball::bank_mirror(q[0], side, r);
-            let t = (x - p[0]) / (mirrored - p[0]);
-            z = (t * q[1] + (1.0 - t) * p[1]).clamp(-3.0, 3.0);
+            let denom = mirrored - p[0];
+            z = if side * denom > 1e-4 {
+                let t = (x - p[0]) / denom;
+                (t * q[1] + (1.0 - t) * p[1]).clamp(-3.0, 3.0)
+            } else {
+                q[1].clamp(-3.0, 3.0)
+            };
             y = 15.0 - unit(self.rng.next_u32()) * 0.4 * 3.5;
         } else {
             z = (-3.0 - r) + (unit(self.rng.next_u32()) * 2.0) * (r + 3.0);
@@ -2106,5 +2111,23 @@ mod tests {
         far.carry_pass(pass);
         assert_eq!(far.ball.state, BallState::Loose);
         assert!(far.passout.as_ref().unwrap().back.is_none());
+    }
+
+    #[test]
+    fn glass_point_guards_zero_mirror_denominator() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [35.0625, 0.5], 0.0),
+                crate::Player::new(1, [40.0, 1.25], 0.0),
+            ],
+            crate::Rules::default(),
+            1,
+        );
+        w.ball.radius = 0.46875;
+        w.players[0].ratings.handles = 1.0;
+        let pt = w.glass_point(0, 1, 1.0);
+        assert!(pt.iter().all(|v| v.is_finite()), "{pt:?}");
+        assert!((pt[2] - 1.25).abs() < 1e-6, "{pt:?}");
     }
 }

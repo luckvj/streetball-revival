@@ -5,6 +5,17 @@ its version's part.
 
 ## Unreleased
 
+- **Fix passout zero-tick launch, glass pass NaN, freestyle/clearout state, elsewhere reaction double-stepping, caught-root sync, loose-ball flags, scripted celebrate re-fire, bank-miss angle clobber, and zero-rating star weights (`passout.rs`, `passing.rs`, `trick.rs`, `held.rs`, `ball.rs`, `game_phase.rs`, `shooting.rs`, `stats.rs`).**
+  Clamped `board_release`'s first leg to at least 1 tick to prevent division by
+  zero; guarded degenerate `mirrored - p[0]` denominators in `glass_point`;
+  updated `wanted` for both actors in `freestyle`, cleared `stand` in
+  `freestyle` and `start_clearout`, and gated `reaction_tick` gravity/drift on
+  `shown_start.6.is_none_or(|k| k == i)`; matched `caught_root`'s
+  `(flight - k + 1)` clip step to `catch_tail`/`channel_zero`; cleared `bank`
+  and `dunked` in `Ball::drop_loose`; moved `CELEBRATE_AT` firing inside
+  `if !v.scripted` in `GamePhase::update`; avoided mutating `call.angle` in the
+  bank-miss trial loop in `launch_shot`; and guarded `total == 0` in
+  `Stats::star_weights`.
 - **Fix straight-alpha compositing, catalog export paths, BIG/SHPS/NFX/DB parser bounds, empty glTF tracks, invalid-disc launcher back bypass, minimized window NaN, and camera comparison counts (`gc_character.rs`, `street-export/src/{export.rs,glb.rs}`, `big.rs`, `ssh.rs`, `db.rs`, `street-video/src/nfx.rs`, `street-launcher/src/{main.rs,court.rs}`, `tools/compare_camera_*.py`).**
   Fixed straight-alpha Porter-Duff compositing in `gc_character::compose`;
   tracked succeeded character exports explicitly and gated `model`/`portrait`

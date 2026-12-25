@@ -261,7 +261,11 @@ impl Stats {
                     let points = self.player(j, POINTS) as f32;
                     (tried + points + points) / seconds as f32
                 };
-                let share = r as f32 / total as f32;
+                let share = if total == 0 {
+                    0.0
+                } else {
+                    r as f32 / total as f32
+                };
                 if own != 0.0 && side_rate != 0.0 {
                     side_rate * share / own
                 } else {
@@ -269,5 +273,18 @@ impl Stats {
                 }
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn star_weights_handles_zero_rating_sum_without_nan() {
+        let stats = Stats::new(6);
+        let weights = stats.star_weights(0, &[0, 1, 2], &[0, 0, 0]);
+        assert_eq!(weights, vec![0.0, 0.0, 0.0]);
+        assert!(weights.iter().all(|w| w.is_finite()));
     }
 }

@@ -1700,7 +1700,10 @@ impl World {
         // Each faces the other (`FUN_0016f508`, +0xb0).
         let (pp, qp) = (p.position, q.position);
         let word = crate::contact::angle(pp, qp);
+        self.players[i].wanted = crate::restart::heading_radians(word);
         self.players[d].heading = crate::restart::heading_radians(crate::contact::angle(qp, pp));
+        self.players[d].wanted = self.players[d].heading;
+        self.players[i].stand = None;
         let (from, held) = self.trick_outgoing(i);
         self.players[i].trick_held = held;
         let left = self.players[i].gait_channel.hand == 2;
@@ -1764,6 +1767,7 @@ impl World {
         let left = p.gait_channel.hand == 2;
         let (from, held) = self.trick_outgoing(i);
         self.players[i].trick_held = held;
+        self.players[i].stand = None;
         self.players[i].gait_channel.trick_side = u8::from(left);
         self.players[i].action = Action::Trick {
             id: crate::TrickIdentity {
@@ -2777,7 +2781,7 @@ impl World {
         // reaction the contact manager starts after it moves him from his
         // next update (the knocked blocker's vy 0.0614 stands through
         // update 970).
-        if r.up && !self.contact_phase {
+        if r.up && !self.contact_phase && self.shown_start.6.is_none_or(|k| k == i) {
             let g = crate::toss::JUMP_GRAVITY;
             p.height += r.vy - 0.5 * g;
             r.vy -= g;
@@ -2790,7 +2794,7 @@ impl World {
         // `FUN_00156f48`'s position += velocity: VU0's chopping `vadd`
         // (`0x1573e0`; the third attract match's knocked man from update
         // 356 drifted a unit in the last place an update).
-        if !self.contact_phase {
+        if !self.contact_phase && self.shown_start.6.is_none_or(|k| k == i) {
             p.position[0] = crate::math::vu_add(p.position[0], r.drift[0]);
             p.position[1] = crate::math::vu_add(p.position[1], r.drift[1]);
         }
@@ -3031,5 +3035,64 @@ pub fn fumble_chance(handles: i32, class: i32) -> u32 {
         -1 => lerp(60.0, 30.0),
         0 => ((1.0 - f) * 30.0) as u32,
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_clearout_clears_stand_state() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![crate::Player::new(0, [0.0, 0.0], 0.0)],
+            crate::Rules::default(),
+            1,
+        );
+        w.players[0].stand = Some(crate::stand::Standing {
+            script: 0,
+            run: Run::new(false, 0),
+            from: None,
+            plant: None,
+            coast: [0.0; 2],
+            held: None,
+            base: None,
+        });
+        w.start_clearout(0);
+        assert!(w.players[0].stand.is_none());
+    }
+
+    #[test]
+    fn reaction_tick_skips_gravity_and_drift_when_triggered_by_another_actor() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [0.0, 0.0], 0.0),
+                crate::Player::new(1, [5.0, 0.0], 0.0),
+            ],
+            crate::Rules::default(),
+            1,
+        );
+        w.players[1].height = 2.0;
+        w.players[1].action = Action::Stumbling {
+            elapsed: 0.0,
+            duration: 1.0,
+            reaction: Some(Reacting {
+                script: 0,
+                run: Run::new(false, 0),
+                from: None,
+                drift: [0.5, 0.25],
+                vy: 0.25,
+                up: true,
+                window: 0,
+                resync: false,
+                turn: 0,
+            }),
+        };
+        w.shown_start.6 = Some(0);
+        w.reaction_tick(1);
+        assert_eq!(w.players[1].height, 2.0);
+        assert_eq!(w.players[1].position, [5.0, 0.0]);
     }
 }

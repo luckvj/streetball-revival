@@ -571,7 +571,7 @@ impl World {
         let flight = i32::from(c.flight);
         let run = |n: i32| {
             replay(steps, n, left, false, side, -1, None, |k| {
-                (flight - k).clamp(1, 255) as u8
+                (flight - k + 1).clamp(1, 255) as u8
             })
             .0
         };

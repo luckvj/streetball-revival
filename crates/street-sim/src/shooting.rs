@@ -1334,7 +1334,7 @@ impl World {
         };
         let straight = call.kind == 0 || (call.kind == 1 && call.made);
         let mut chosen: Option<(Ball, crate::ball::Forecast, f32)> = None;
-        let mut angle = call.angle;
+        let angle = call.angle;
         if !straight {
             let take_first = dunk.is_some() || unit(&mut self.rng) < 0.5;
             let mut best = -1.0;
@@ -1385,10 +1385,12 @@ impl World {
                     off
                 };
                 let aim = toward([target[0] + off[0], target[1] + off[1], target[2] + off[2]]);
-                if call.kind == 1 {
-                    angle = crate::ball::steepen_entry(0.0, from, aim, r, true);
-                }
-                let (ball, forecast, updates) = trial(&self.ball, aim, angle, call.kind == 1);
+                let trial_angle = if call.kind == 1 {
+                    crate::ball::steepen_entry(0.0, from, aim, r, true)
+                } else {
+                    angle
+                };
+                let (ball, forecast, updates) = trial(&self.ball, aim, trial_angle, call.kind == 1);
                 if take_first && forecast.score >= 0.0 && !call.made && !forecast.scored {
                     chosen = Some((ball, forecast, updates));
                     break;

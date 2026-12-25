@@ -286,11 +286,9 @@ impl GamePhase {
         // game+0x104 counts down outside the script manager's states and
         // game+0x464 up (`0x13d9a0..0x13d9f0`); still holding at
         // [`CELEBRATE_AT`] updates in, the scorer is told to celebrate.
-        if 0 < self.hold {
-            if !v.scripted {
-                self.since += 1;
-                self.hold -= 1;
-            }
+        if 0 < self.hold && !v.scripted {
+            self.since += 1;
+            self.hold -= 1;
             if self.hold != 0 && self.since == CELEBRATE_AT {
                 changes.celebrate = true;
             }
@@ -657,5 +655,21 @@ mod tests {
         for p in 0..=9 {
             assert_eq!(at(p, 0).live(), (2..=5).contains(&p), "{p}");
         }
+    }
+
+    #[test]
+    fn celebrate_does_not_refire_while_scripted() {
+        let mut g = at(phase::FRONT_COURT, 0);
+        g.hold = CELEBRATE_AT + 10;
+        g.since = CELEBRATE_AT - 1;
+        let first = g.update(&view(ball::LOOSE));
+        assert!(first.celebrate);
+        assert_eq!(g.since, CELEBRATE_AT);
+        let scripted = g.update(&View {
+            scripted: true,
+            ..view(ball::LOOSE)
+        });
+        assert!(!scripted.celebrate);
+        assert_eq!(g.since, CELEBRATE_AT);
     }
 }

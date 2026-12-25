@@ -352,7 +352,8 @@ impl World {
         let d1 = len(point, from);
         let d2 = len(target, point);
         let whole = (d1 / PASS_SPEED + d2 / (PASS_SPEED * 0.75)).max(PASS_MIN_FLIGHT);
-        let first = (total as f32 * (d1 / PASS_SPEED * ratio).max(2.0) / (whole * ratio)) as i32;
+        let first = ((total as f32 * (d1 / PASS_SPEED * ratio).max(2.0) / (whole * ratio)) as i32)
+            .clamp(1, total.max(1));
         po.point = point;
         po.back = Some((target, total));
         po.flight = total.clamp(1, 255) as u8;
@@ -894,5 +895,39 @@ mod tests {
             still[2] - native[2],
         );
         assert!(off > 1.0);
+    }
+
+    #[test]
+    fn board_release_clamps_first_leg_to_at_least_one_tick() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [36.9, 0.0], 0.0),
+                crate::Player::new(1, [-20.0, 0.0], 0.0),
+            ],
+            crate::Rules::default(),
+            3,
+        );
+        w.passout = Some(Passout {
+            passer: 0,
+            kind: Kind::Board,
+            defender: None,
+            point: [37.0, 12.0, 0.0],
+            back: None,
+            tossed: false,
+            tail: None,
+            flight: 0,
+        });
+        let pass = Pass {
+            from: 0,
+            to: 1,
+            tried: 0,
+            via: Via::Direct,
+            catch: 0,
+            since: 0,
+        };
+        w.board_release([36.9, 12.0, 0.0], [-20.0, 4.0, 0.0], 17, pass);
+        assert!(w.ball.velocity.iter().all(|v| v.is_finite()));
+        assert!(w.ball.flight_left > 0.0);
     }
 }
