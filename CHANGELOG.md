@@ -5,6 +5,19 @@ its version's part.
 
 ## Unreleased
 
+- **Stop Level 1 Gamebreaker pocket/cancel double-dip, reject zero-speed and short replay snapshots, guard small-squad AI switches and interleaved fast breaks, harden snapshot/validation checks, and clamp `CarrierPause` at the rim (`street.rs`, `replay.rs`, `ai/{defence.rs,strategy.rs,team.rs,plays.rs,offence.rs}`, `snapshot.rs`, `validation.rs`).**
+  Required idle live possession without an active gamebreaker in
+  `World::pocket`; rejected `<= 0` replay speeds and short `newest`/`heights`
+  arrays in `Replays::{decode,validate}`; restricted `Manager::set_option`
+  leaving Manual to active offers; bounded `DefenseCoach::switch` to
+  `squad.len().min(3)`; matched `self.holder` by player ID instead of `% 3` in
+  `FastBreakCoach::deal`; stopped `Play::named` from masking `< -1` values
+  so `Coach::valid` rejects `< -1` sentinels; guarded `d <= 1e-4` in
+  `CarrierPause::enter`; replaced truncating `as u16`/`as i16` casts in
+  `snapshot.rs` with checked conversions; and validated held poses, gait
+  channel share/root/motion fields, `stand.{coast,plant,held}`,
+  `catching.{facing,lower}`, and `passout.back` bounds in `validation.rs`.
+
 - **Guard `block_knock` on live phase, `lay_in` on stand-in mode, `check_goaltend` against gamebreakers, `begin_reaction_by` stand/box-out cleanup, `jump::aim` `asinf` clamp, `stand_path_with` double-start, `box_out_contact` pointer reset, and `Ball::fly_on` bank leak (`block.rs`, `shooting.rs`, `trick.rs`, `jump.rs`, `stand.rs`, `ball.rs`).**
   Required `self.game_phase.live()` before `block_knock` credits a block;
   gated `World::lay_in`'s random swat check on `self.poses.get().is_none()`;

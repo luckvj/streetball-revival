@@ -454,7 +454,11 @@ impl FastBreakCoach {
     /// The lanes and roles (`0x125c98..0x125ec8`).
     fn deal(&mut self, ctx: &Ctx, brains: &mut [Brain], team: usize) {
         let squad = ctx.squad(team);
-        let Some(&h) = squad.get((self.holder.max(0) as usize) % 3) else {
+        let Some(&h) = squad
+            .iter()
+            .find(|&&j| j as i32 == self.holder)
+            .or_else(|| squad.first())
+        else {
             return;
         };
         let k = ctx.slot(h).min(2);

@@ -167,15 +167,7 @@ impl Play {
     }
 
     pub fn named(&self) -> [i32; 4] {
-        let mut out = [self.star, self.handler, self.post, self.perim];
-        // The words that name players (the cutter, the partners, the pass
-        // targets) are checked where they are read.
-        for v in &mut out {
-            if *v < -1 {
-                *v = -1;
-            }
-        }
-        out
+        [self.star, self.handler, self.post, self.perim]
     }
 
     fn get(&self, k: usize) -> i32 {

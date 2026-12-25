@@ -702,7 +702,14 @@ impl World {
     /// with one turbo held, spend it to cancel the other team's pocketed one.
     pub(crate) fn pocket(&mut self, i: usize, turbos: u32) {
         let team = self.players[i].team;
-        if !self.rules.gamebreakers || !self.teams[team].meter_full() {
+        if !self.rules.gamebreakers
+            || !self.teams[team].meter_full()
+            || self.gamebreaker_ball() != 0
+            || self.gamebreaker_task.is_some()
+            || self.teams[team].meter_gamebreaker
+            || self.possession != team
+            || self.ball.state != BallState::Held(i)
+        {
             return;
         }
         let other = 1 - team;
@@ -1451,4 +1458,40 @@ impl World {
 /// True when `p` is in the middle of a trick move.
 pub fn tricking(p: &Player) -> bool {
     p.action.juking()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pocket_and_cancel_reject_active_level_one_gamebreaker() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                Player::new(0, [20.0, 0.0], 0.0),
+                Player::new(1, [-20.0, 0.0], 0.0),
+            ],
+            crate::Rules {
+                gamebreakers: true,
+                ..crate::Rules::default()
+            },
+            7,
+        );
+        w.possession = 0;
+        w.ball.hold(0);
+        w.teams[0].meter = METER_FULL;
+        w.teams[1].pocketed = true;
+        w.start_gamebreaker(0, 0);
+        assert!(w.teams[0].meter_gamebreaker);
+        w.pocket(0, 0);
+        w.pocket(0, 1);
+        assert!(!w.teams[0].pocketed);
+        assert!(w.teams[1].pocketed);
+        assert!(
+            !w.events
+                .iter()
+                .any(|e| matches!(e, Event::Pocket { .. } | Event::Cancel { .. }))
+        );
+    }
 }

@@ -461,7 +461,7 @@ impl Manager {
     /// withdraws its offer.
     pub fn set_option(&mut self, option: u8) {
         let was = std::mem::replace(&mut self.option, option);
-        if was == 2 && option != 2 {
+        if was == 2 && option != 2 && self.offer {
             self.withdraw();
         }
     }
@@ -1591,9 +1591,9 @@ impl Replays {
             || prompt.is_some_and(|t| t > 1)
             || option > 2
             || delay.is_some_and(|(left, frames)| left > 1024 || frames > 4096)
-            || !(0.0..=4.0).contains(&speed)
-            || !(0.0..=4.0).contains(&target)
-            || !(0.0..=4.0).contains(&ramp_from)
+            || !(speed > 0.0 && speed <= 4.0)
+            || !(target > 0.0 && target <= 4.0)
+            || !(ramp_from > 0.0 && ramp_from <= 4.0)
         {
             return bad("manager");
         }
@@ -1706,19 +1706,26 @@ impl Replays {
 
     /// The players any of the three name are the match's `players`.
     pub fn validate(&self, players: usize) -> Result<(), String> {
+        if let Some(o) = self.manager.newest.as_ref()
+            && o.players.len() != players
+        {
+            return Err(format!(
+                "replays: newest has {} of {players}",
+                o.players.len()
+            ));
+        }
+        if !self.director.heights.is_empty() && self.director.heights.len() != players {
+            return Err(format!(
+                "replays: heights has {} of {players}",
+                self.director.heights.len()
+            ));
+        }
         let named = self
             .manager
             .slots
             .iter()
             .filter_map(|s| s.note.actor)
-            .chain(self.director.subject)
-            .chain(
-                self.manager
-                    .newest
-                    .as_ref()
-                    .map(|o| o.players.len().saturating_sub(1)),
-            )
-            .chain((!self.director.heights.is_empty()).then(|| self.director.heights.len() - 1));
+            .chain(self.director.subject);
         for k in named {
             if k >= players {
                 return Err(format!("replays: player {k} of {players}"));
@@ -2085,7 +2092,15 @@ mod tests {
             f.note.actor = Some((t % 6) as usize);
             f.note.release = t % 7 == 0;
             f.scripted = t % 11 == 0;
-            r.manager.update(f, &objects, &d, Gates::default());
+            r.manager.update(
+                f,
+                &|| Objects {
+                    players: vec![([0.0; 2], 0.0, 0.0); 6],
+                    ball: [0.0; 3],
+                },
+                &d,
+                Gates::default(),
+            );
         }
         r.manager.request(
             INSTANT_SPEED,
@@ -2113,11 +2128,39 @@ mod tests {
         bytes.push(0);
         assert!(Replays::decode(&bytes).is_err());
 
-        let mut bad_ramp = r;
+        let mut bad_ramp = r.clone();
         bad_ramp.manager.speed = 0.5;
         bad_ramp.manager.target = 1.0;
         bad_ramp.manager.ramp = 0;
         bad_ramp.manager.ramp_step = 0;
         assert!(Replays::decode(&bad_ramp.encode()).is_err());
+
+        let mut zero_speed = r.clone();
+        zero_speed.manager.speed = 0.0;
+        zero_speed.manager.target = 0.0;
+        zero_speed.manager.ramp_from = 0.0;
+        assert!(Replays::decode(&zero_speed.encode()).is_err());
+
+        let mut short_newest = r;
+        short_newest.manager.newest = Some(Objects {
+            players: vec![([0.0; 2], 0.0, 0.0)],
+            ball: [0.0; 3],
+        });
+        assert!(short_newest.validate(6).is_err());
+    }
+
+    #[test]
+    fn set_option_leaving_manual_keeps_active_non_offer_replay() {
+        let mut m = Manager {
+            state: State::Playing,
+            option: 2,
+            offer: false,
+            remaining: 10.0,
+            mode: mode::STAGED,
+            ..Default::default()
+        };
+        m.set_option(0);
+        assert!(m.pending.is_none());
+        assert_eq!(m.state, State::Playing);
     }
 }

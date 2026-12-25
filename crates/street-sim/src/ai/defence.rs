@@ -1093,7 +1093,8 @@ impl DefenseCoach {
             return;
         }
         // Who guards him now (none: no switch).
-        let Some(j) = (0..3).find(|&j| j != k && self.man[j] == owner as i32) else {
+        let Some(j) = (0..squad.len().min(3)).find(|&j| j != k && self.man[j] == owner as i32)
+        else {
             return;
         };
         let e = squad[j];

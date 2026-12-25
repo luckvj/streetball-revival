@@ -393,6 +393,15 @@ impl World {
             *last_trick == u8::MAX || usize::from(*last_trick) < crate::trick::SCRIPTS.len(),
             "last trick script",
         )?;
+        let check_held = |h: &Option<crate::pose::Held>, label: &str| -> Result {
+            if let Some(h) = h {
+                floats(&h.root, label)?;
+                for q in &h.rotations {
+                    floats(q, label)?;
+                }
+            }
+            Ok(())
+        };
         if let Some(c) = catching {
             require(c.player < players.len(), "catching player")?;
             require(
@@ -401,8 +410,15 @@ impl World {
             )?;
             script_clock(&c.run, c.steps().len())?;
             floats(&c.drift, "catching drift")?;
+            require(
+                c.facing.is_none_or(|w| (0..0x400).contains(&w)),
+                "catching facing",
+            )?;
             if let Some((_, time)) = c.from {
                 floats(&[time], "catching clip frame")?;
+            }
+            if let Some((_, time, rate)) = c.lower {
+                floats(&[time, rate], "catching lower")?;
             }
         }
         if let Some(a) = advanced {
@@ -425,8 +441,12 @@ impl World {
         {
             require(*passer < players.len(), "passout passer")?;
             floats(point, "passout point")?;
-            if let Some((hand, _)) = back {
+            if let Some((hand, total)) = back {
                 floats(hand, "passout hand")?;
+                require(
+                    (1..=i32::from(u16::MAX)).contains(total),
+                    "passout back total",
+                )?;
             }
             match kind {
                 crate::passout::Kind::Board => {
@@ -569,8 +589,8 @@ impl World {
                 speed,
                 step,
                 moved: _,
-                reaction_held: _,
-                trick_held: _,
+                reaction_held,
+                trick_held,
                 course,
                 wanted,
                 guard: _,
@@ -622,10 +642,13 @@ impl World {
             floats(&flight.moved, "player flight")?;
             floats(&flight.point, "player flight")?;
             floats(&[flight.slide], "player flight")?;
-            if let Some(s) = channel_start
-                && let Some((_, time)) = s.from
-            {
-                floats(&[time], "channel start frame")?;
+            check_held(reaction_held, "player reaction held")?;
+            check_held(trick_held, "player trick held")?;
+            if let Some(s) = channel_start {
+                if let Some((_, time)) = s.from {
+                    floats(&[time], "channel start frame")?;
+                }
+                check_held(&s.held, "channel start held")?;
             }
             floats(&[*course, *wanted], "player course")?;
             require(*face_wait >= 0, "face time")?;
@@ -644,6 +667,11 @@ impl World {
                 let script = crate::stand::STAND_SCRIPTS.get(usize::from(s.script));
                 require(script.is_some(), "stand script")?;
                 script_clock(&s.run, script.map_or(0, |c| c.steps.len()))?;
+                floats(&s.coast, "stand coast")?;
+                if let Some((_, at)) = s.plant {
+                    floats(&at, "stand plant")?;
+                }
+                check_held(&s.held, "stand held")?;
             }
             require(*weight > 0, "player weight")?;
             if let Some(b) = body {
@@ -731,9 +759,20 @@ impl World {
                     gait_channel.phase,
                     gait_channel.frame_step,
                     gait_channel.rate_store,
+                    gait_channel.root_distance,
                 ],
                 "player gait channel",
             )?;
+            floats(&gait_channel.motion, "player gait channel motion")?;
+            check_held(&gait_channel.blend_held, "player gait blend held")?;
+            if let Some(share) = gait_channel.share {
+                floats(&[share.frame], "player gait share frame")?;
+                require(share.frame >= 0.0, "player gait share frame")?;
+                if let Some(rate) = share.rate {
+                    floats(&[rate], "player gait share rate")?;
+                    require(rate >= 0.0, "player gait share rate")?;
+                }
+            }
             require(gait_channel.phase >= 0.0, "player gait channel phase")?;
             require(
                 gait_channel.frame_step > 0.0,
@@ -1802,6 +1841,80 @@ mod tests {
         };
         assert!(make(false).validate().is_ok());
         assert!(make(true).validate().is_err());
+    }
+
+    #[test]
+    fn validation_rejects_bad_passout_share_catching_stand_and_held_fields() {
+        let mut w = world();
+        w.passout = Some(crate::passout::Passout {
+            passer: 0,
+            kind: crate::passout::Kind::Board,
+            defender: None,
+            point: [0.0; 3],
+            back: Some(([0.0; 3], i32::MIN)),
+            tossed: true,
+            tail: None,
+            flight: 0,
+        });
+        assert!(w.validate().is_err());
+
+        let mut w = world();
+        w.players[0].gait_channel.share = Some(crate::ordinary::Share {
+            frame: f32::NAN,
+            rate: None,
+            frames: [0, 0],
+        });
+        assert!(w.validate().is_err());
+
+        let mut w = world();
+        w.players[0].gait_channel.share = Some(crate::ordinary::Share {
+            frame: 0.0,
+            rate: Some(-10.0),
+            frames: [0, 0],
+        });
+        assert!(w.validate().is_err());
+
+        let mut w = world();
+        w.players[0].reaction_held = Some(crate::pose::Held {
+            rotations: [[0.0, 0.0, 0.0, 1.0]; crate::pose::BONES],
+            root: [f32::NAN, 0.0, 0.0],
+        });
+        assert!(w.validate().is_err());
+
+        let mut w = world();
+        w.catching = Some(crate::touch::Catching {
+            player: 0,
+            row: 0,
+            run: crate::trick::Run::new(false, 0),
+            from: None,
+            catching: false,
+            drift: [0.0; 2],
+            facing: Some(-2),
+            parked: false,
+            floor: false,
+            lower: None,
+        });
+        assert!(w.validate().is_err());
+
+        let mut w = world();
+        w.players[0].stand = Some(crate::stand::Standing {
+            script: 0,
+            run: crate::trick::Run::new(false, 0),
+            from: None,
+            plant: None,
+            coast: [f32::NAN, 0.0],
+            held: None,
+            base: None,
+        });
+        assert!(w.validate().is_err());
+
+        let mut w = world();
+        w.ai.coaches[0].playbook.play.star = -2;
+        assert!(w.validate().is_err());
+
+        let mut w = world();
+        w.ai.coaches[0].holder = 6;
+        assert!(w.validate().is_err());
     }
 
     #[test]

@@ -949,7 +949,7 @@ impl CarrierPause {
         let p = ctx.pos(i);
         let rim = ctx.goal(ctx.team(i));
         let d = ctx.hoop_dist(i);
-        self.spot = if d <= self.reach {
+        self.spot = if d <= self.reach || d <= 1e-4 {
             rim
         } else {
             let k = self.reach / d;
@@ -2459,6 +2459,20 @@ mod tests {
         w.take_ball(0);
         let (out, _) = super::super::with_ctx(&w, |ctx| keep_clear(ctx, 1, ctx.heading_for(0)));
         assert!(out[0].is_finite() && out[1].is_finite(), "{out:?}");
+    }
+
+    #[test]
+    fn carrier_pause_negative_reach_at_rim_is_finite() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![Player::new(0, [36.95, 0.0], 0.0)],
+            Rules::default(),
+            7,
+        );
+        w.players[0].position = [36.95, 0.0];
+        let mut pause = CarrierPause::new(-3.0, 9.0, true);
+        super::super::with_ctx(&w, |ctx| pause.enter(ctx, 0));
+        assert!(pause.spot[0].is_finite() && pause.spot[1].is_finite());
     }
 
     #[test]

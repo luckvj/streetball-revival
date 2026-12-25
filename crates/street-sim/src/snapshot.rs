@@ -884,7 +884,10 @@ impl World {
             1 => Some(r.f()?),
             k => return Err(format!("bad scenario flag {k}")),
         };
-        let side_teams = [r.iv()? as i16 as u16, r.iv()? as i16 as u16];
+        let side_teams = [
+            i16::try_from(r.iv()?).map_err(|_| "side team out of range")? as u16,
+            i16::try_from(r.iv()?).map_err(|_| "side team out of range")? as u16,
+        ];
         let opening_toss = match r.u8()? {
             0 => OpeningToss::None,
             1 => OpeningToss::Waiting(
@@ -2579,7 +2582,7 @@ fn action_in(r: &mut Reader) -> Result<Action, String> {
             elapsed: r.f()?,
             gamebreaker: r.u8()?,
             fade: r.bool()?,
-            tick: r.uv()? as u16,
+            tick: u16::try_from(r.uv()?).map_err(|_| "shooting tick out of range")?,
             script: r.u8()?,
             release: r.u8()?,
             check: r.u8()?,
@@ -2587,7 +2590,7 @@ fn action_in(r: &mut Reader) -> Result<Action, String> {
             gate: r.u8()?,
             latest: r.u8()?,
             stall: r.u8()?,
-            landed: r.uv()? as u16,
+            landed: u16::try_from(r.uv()?).map_err(|_| "shooting landed out of range")?,
         },
         2 => Action::Dunking {
             hoop: r.us()?,
@@ -2596,7 +2599,7 @@ fn action_in(r: &mut Reader) -> Result<Action, String> {
             to: r.f2()?,
             style: dunk_style_in(r.u8()?)?,
             layup: r.bool()?,
-            tick: r.uv()? as u16,
+            tick: u16::try_from(r.uv()?).map_err(|_| "dunking tick out of range")?,
             release: r.u8()?,
             end: r.u8()?,
             row: r.u8()?,
@@ -2612,7 +2615,7 @@ fn action_in(r: &mut Reader) -> Result<Action, String> {
             elapsed: r.f()?,
             from: r.f2()?,
             to: r.f2()?,
-            tick: r.uv()? as u16,
+            tick: u16::try_from(r.uv()?).map_err(|_| "layup tick out of range")?,
             release: r.u8()?,
             end: r.u8()?,
             row: r.u8()?,
@@ -2620,12 +2623,12 @@ fn action_in(r: &mut Reader) -> Result<Action, String> {
         4 => Action::PumpFake {
             elapsed: r.f()?,
             script: r.u8()?,
-            tick: r.uv()? as u16,
+            tick: u16::try_from(r.uv()?).map_err(|_| "pump fake tick out of range")?,
         },
         5 => Action::Passing {
             elapsed: r.f()?,
             row: r.u8()?,
-            tick: r.uv()? as u16,
+            tick: u16::try_from(r.uv()?).map_err(|_| "passing tick out of range")?,
         },
         6 => Action::Stealing {
             elapsed: r.f()?,
@@ -2747,12 +2750,12 @@ fn action_in(r: &mut Reader) -> Result<Action, String> {
         },
         13 => Action::ReboundJump {
             script: r.u8()?,
-            tick: r.uv()? as u16,
+            tick: u16::try_from(r.uv()?).map_err(|_| "rebound tick out of range")?,
             vy: r.f()?,
             drift: r.f2()?,
             up: r.bool()?,
             meet: r.u8()?,
-            end: r.uv()? as u16,
+            end: u16::try_from(r.uv()?).map_err(|_| "rebound end out of range")?,
             barred: r.bool()?,
             branch: r.bool()?,
             from: match r.u8()? {
