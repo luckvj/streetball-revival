@@ -264,7 +264,12 @@ impl PlayerAssets {
 
     /// Height of the hips above the feet in the rest pose, scaled.
     pub fn hip_height(&self) -> f32 {
-        self.scale * self.models[0].bbox.map_or(0.0, |(lo, _)| -lo[1])
+        self.scale
+            * self
+                .models
+                .first()
+                .and_then(|m| m.bbox)
+                .map_or(0.0, |(lo, _)| -lo[1])
     }
 
     fn shows(&self, group: &str) -> bool {
@@ -406,6 +411,7 @@ pub fn spawn(
         inverse_bind,
     );
 
+    let mut image_for: HashMap<String, (Handle<Image>, bool)> = HashMap::new();
     let mut material_for: HashMap<(Option<String>, bool), Handle<StandardMaterial>> =
         HashMap::new();
     for model in &assets.models {
@@ -420,20 +426,36 @@ pub fn spawn(
             let material = material_for
                 .entry((mesh.texture.clone(), unlit))
                 .or_insert_with(|| {
-                    let texture = mesh
-                        .texture
-                        .as_deref()
-                        .and_then(|t| texture_for(t, &assets.textures));
-                    if let (Some(slot), None) = (&mesh.texture, texture) {
+                    let texture = mesh.texture.as_deref().and_then(|slot| {
+                        let t = texture_for(slot, &assets.textures)?;
+                        Some(
+                            image_for
+                                .entry(slot.to_owned())
+                                .or_insert_with(|| {
+                                    let (img, alpha) = convert::display_image_with_alpha(t);
+                                    (images.add(img), alpha)
+                                })
+                                .clone(),
+                        )
+                    });
+                    if let (Some(slot), None) = (&mesh.texture, texture.as_ref()) {
                         warn!("{}: no image for texture slot {slot}", assets.name);
                     }
+                    let (base_color, base_color_texture, alpha_mode) = match texture {
+                        Some((handle, has_alpha)) => (
+                            Color::WHITE,
+                            Some(handle),
+                            if has_alpha {
+                                AlphaMode::Mask(0.5)
+                            } else {
+                                AlphaMode::Opaque
+                            },
+                        ),
+                        None => (Color::linear_rgb(0.35, 0.35, 0.38), None, AlphaMode::Opaque),
+                    };
                     materials.add(StandardMaterial {
-                        base_color: if texture.is_some() {
-                            Color::WHITE
-                        } else {
-                            Color::linear_rgb(0.35, 0.35, 0.38)
-                        },
-                        base_color_texture: texture.map(|t| images.add(convert::display_image(t))),
+                        base_color,
+                        base_color_texture,
                         unlit,
                         perceptual_roughness: 0.85,
                         // Models from elsewhere are lit, with no specular term. Bevy's
@@ -445,10 +467,7 @@ pub fn spawn(
                         // Bevy's double-sided mode flips the normal on true back faces.
                         double_sided: true,
                         cull_mode: None,
-                        alpha_mode: match texture {
-                            Some(t) if t.has_alpha() => AlphaMode::Mask(0.5),
-                            _ => AlphaMode::Opaque,
-                        },
+                        alpha_mode,
                         ..default()
                     })
                 })

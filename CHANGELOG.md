@@ -5,6 +5,17 @@ its version's part.
 
 ## Unreleased
 
+- **Fix `street-render` gloss cache leak, shadow bounds/projection math, texture reuse, `hires::swap` alpha checks, `props` material key, `end_tail`, and minor guards (`gloss.rs`, `shadow.rs`, `convert.rs`, `court.rs`, `crowd.rs`, `player.rs`, `props.rs`, `animation.rs`, `app.rs`).**
+  Pruned unreferenced `GlossMaterial` cache entries in `gloss::apply` without
+  waiting for `SpecularMaps` changes; bounds-checked `ShadowSource` indices and
+  `weights`, guarded empty `joints`/`weights` and non-finite/`direction.y == 0`
+  sun vectors, and clamped shadow ray parameter `t >= 0` in `shadow::project`;
+  added `convert::display_image_with_alpha` so court and player `AlphaMode`
+  reflect the swapped HD texture; cached shared `Handle<Image>` instances
+  across court depth-bias layers, crowd tints, player slots, and lit/unlit
+  props; keyed `props::spawn` materials by `(texture, lit)`; cleared `lower` in
+  `Animator::end_tail`; guarded `Track::advance` for zero-frame tracks; used
+  `first()` in `hip_height`; and guarded `sync_court_sun` with `try_normalize`.
 - **Harden `street-assets` and `street-video` parsers against OOM, overflow, cycles, and corrupt headers (`anim.rs`, `hires.rs`, `font.rs`, `iso.rs`, `refpack.rs`, `locale.rs`, `street-video/src/mpeg2.rs`).**
   Rejected zero-stride `FnRawPoseChannel` headers before allocating frames,
   switched HD loading-strip composition in `hires::compose_strips` to checked

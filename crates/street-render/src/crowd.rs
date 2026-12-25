@@ -269,7 +269,7 @@ impl Track {
             return false;
         }
         self.timer += self.period;
-        if self.remaining == 0 {
+        if self.remaining <= 0 {
             return true;
         }
         self.remaining -= 1;
@@ -607,6 +607,7 @@ pub fn spawn(
         );
     }
 
+    let mut image_for: HashMap<(usize, usize), Handle<Image>> = HashMap::new();
     let mut material_for: HashMap<(usize, usize, [u8; 4]), Handle<StandardMaterial>> =
         HashMap::new();
     let mut material = |sheet: usize, image: usize, tint: [u8; 4]| -> Handle<StandardMaterial> {
@@ -618,10 +619,16 @@ pub fn spawn(
                 } else {
                     &crowd.head_sheets[sheet - 1]
                 };
-                let texture = (!list.is_empty()).then(|| &list[image % list.len()].1);
+                let base_color_texture = (!list.is_empty()).then(|| {
+                    let slot = image % list.len();
+                    image_for
+                        .entry((sheet, slot))
+                        .or_insert_with(|| images.add(convert::display_image(&list[slot].1)))
+                        .clone()
+                });
                 materials.add(StandardMaterial {
                     base_color: tint_colour(tint),
-                    base_color_texture: texture.map(|t| images.add(convert::display_image(t))),
+                    base_color_texture,
                     unlit: true,
                     double_sided: true,
                     cull_mode: None,
@@ -886,6 +893,46 @@ mod tests {
         // The alpha byte 0x7f (0xff halved) as well: 127/128.
         let want = Color::linear_rgba(91.0 / 128.0, 77.0 / 128.0, 45.0 / 128.0, 127.0 / 128.0);
         assert_eq!(parts, [want, want], "body then head");
+    }
+
+    #[test]
+    fn spawn_shares_images_across_tints_and_zero_frame_track_ends() {
+        let mut t = Track::new();
+        t.start(1.0, 0, 0);
+        assert!(t.advance(1.0));
+
+        let tex = street_assets::ssh::Texture {
+            name: "body".into(),
+            width: 1,
+            height: 1,
+            rgba: vec![255, 255, 255, 255],
+            indices: None,
+        };
+        let mut a = seat("a", 0);
+        a.colour = [64, 64, 64, 127];
+        let mut b = seat("b", 0);
+        b.colour = [128, 32, 32, 127];
+        let crowd = Crowd {
+            seats: vec![a, b],
+            body: little_model("spec"),
+            heads: [None, None, None, None],
+            body_sheet: vec![("body".into(), tex)],
+            head_sheets: Default::default(),
+        };
+        let mut world = World::new();
+        let mut materials = Assets::<StandardMaterial>::default();
+        let mut images = Assets::<Image>::default();
+        spawn(
+            &mut world.commands(),
+            &crowd,
+            &[],
+            &mut Assets::<Mesh>::default(),
+            &mut materials,
+            &mut images,
+        );
+        world.flush();
+        assert_eq!(images.len(), 1);
+        assert_eq!(materials.len(), 2);
     }
 
     /// The category of the node a group is on.

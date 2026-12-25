@@ -103,11 +103,14 @@ impl ShadowSource {
             mesh: None,
         };
         for m in meshes {
-            if m.joints.len() != m.positions.len() {
+            if m.joints.len() != m.positions.len() || m.weights.len() != m.positions.len() {
                 continue;
             }
             for &i in &m.indices {
                 let i = i as usize;
+                if i >= m.positions.len() {
+                    continue;
+                }
                 s.positions.push(Vec3::from_array(m.positions[i]));
                 s.joints.push(m.joints[i]);
                 s.weights.push(m.weights[i]);
@@ -131,7 +134,7 @@ impl ShadowSource {
             s.positions.extend(
                 m.indices
                     .iter()
-                    .map(|&i| Vec3::from_array(m.positions[i as usize])),
+                    .filter_map(|&i| m.positions.get(i as usize).copied().map(Vec3::from_array)),
             );
         }
         s
@@ -244,6 +247,11 @@ fn project(
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let d = style.direction;
+    if !d.is_finite() {
+        return;
+    }
+    let denom = (-d.y).max(0.2);
+    let base_y = style.floor + LIFT;
     for (source, rig, root, visible) in &sources {
         let Some(handle) = &source.mesh else { continue };
         if !visible.get() {
@@ -279,8 +287,16 @@ fn project(
             (&source.joints, &source.weights)
         };
         for (k, p) in source.positions.iter().enumerate() {
-            let j = joints_of[k.min(joints_of.len() - 1)];
-            let w = weights_of[k.min(weights_of.len() - 1)];
+            let j = joints_of
+                .get(k)
+                .or_else(|| joints_of.last())
+                .copied()
+                .unwrap_or([0; 4]);
+            let w = weights_of
+                .get(k)
+                .or_else(|| weights_of.last())
+                .copied()
+                .unwrap_or([0.0; 4]);
             let mut world = Vec3::ZERO;
             if source.rigid {
                 world = root_matrix.transform_point3(*p);
@@ -294,8 +310,8 @@ fn project(
                 }
             }
             // Along the light to the floor; earlier triangles a hair higher.
-            let height = style.floor + LIFT + (tris - k / 3) as f32 * LAYER;
-            let t = (world.y - height) / -d.y;
+            let height = base_y + (tris - k / 3) as f32 * LAYER;
+            let t = ((world.y - base_y) / denom).max(0.0);
             let flat = Vec3::new(world.x + d.x * t, height, world.z + d.z * t);
             out.push(to_local.transform_point3(flat).to_array());
         }
@@ -371,5 +387,94 @@ mod tests {
         app.update();
         assert_eq!(app.world().get::<Children>(kept).map(|c| c.len()), Some(1));
         assert!(app.world().get::<Children>(stripped).is_none());
+    }
+
+    #[test]
+    fn shadow_source_and_projection_handle_empty_weights_oob_and_flat_sun() {
+        let bad_skinned = street_assets::eagl::Mesh {
+            group: None,
+            texture: None,
+            positions: vec![[0.0; 3]],
+            uvs: Vec::new(),
+            colors: Vec::new(),
+            normals: Vec::new(),
+            joints: vec![[0; 4]],
+            weights: Vec::new(),
+            sources: Vec::new(),
+            indices: vec![0, 99],
+            specular: 0,
+        };
+        assert!(
+            ShadowSource::new([&bad_skinned], Vec::new())
+                .positions
+                .is_empty()
+        );
+        assert_eq!(ShadowSource::rigid([&bad_skinned]).positions.len(), 1);
+
+        let mut app = App::new();
+        app.add_plugins(AssetPlugin::default())
+            .init_asset::<Mesh>()
+            .init_asset::<ShadowMaterial>()
+            .insert_resource(ShadowStyle {
+                direction: Vec3::new(0.98, -0.2, 0.0).normalize(),
+                colour: [0.1, 0.1, 0.1, 0.5],
+                floor: 0.0,
+            })
+            .add_systems(Update, (attach, project).chain());
+        let entity = app
+            .world_mut()
+            .spawn((
+                ShadowSource {
+                    positions: vec![Vec3::ZERO; 3],
+                    joints: Vec::new(),
+                    weights: Vec::new(),
+                    inverse_bind: Vec::new(),
+                    rigid: false,
+                    mesh: None,
+                },
+                GlobalTransform::IDENTITY,
+                InheritedVisibility::VISIBLE,
+            ))
+            .id();
+        app.update();
+        let mesh_h = app
+            .world()
+            .get::<ShadowSource>(entity)
+            .unwrap()
+            .mesh
+            .clone()
+            .unwrap();
+        let verts = app
+            .world()
+            .resource::<Assets<Mesh>>()
+            .get(&mesh_h)
+            .unwrap()
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap();
+        assert!(
+            verts
+                .iter()
+                .all(|v| v[0] >= 0.0 && v.iter().all(|c| c.is_finite()))
+        );
+
+        // Zero vertical sun component stays finite instead of dividing by zero.
+        app.insert_resource(ShadowStyle {
+            direction: Vec3::new(1.0, 0.0, 0.0),
+            colour: [0.1, 0.1, 0.1, 0.5],
+            floor: 0.0,
+        });
+        app.update();
+        let verts = app
+            .world()
+            .resource::<Assets<Mesh>>()
+            .get(&mesh_h)
+            .unwrap()
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap();
+        assert!(verts.iter().all(|v| v.iter().all(|c| c.is_finite())));
     }
 }

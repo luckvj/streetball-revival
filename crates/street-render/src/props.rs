@@ -28,15 +28,25 @@ pub fn spawn(
             Visibility::default(),
         ))
         .id();
-    let mut material_for: HashMap<Option<String>, Handle<StandardMaterial>> = HashMap::new();
+    let mut image_for: HashMap<String, Handle<Image>> = HashMap::new();
+    let mut material_for: HashMap<(Option<String>, bool), Handle<StandardMaterial>> =
+        HashMap::new();
     for mesh in &model.meshes {
         let lit = mesh.specular == 0 && mesh.normals.len() == mesh.positions.len();
         let material = material_for
-            .entry(mesh.texture.clone())
+            .entry((mesh.texture.clone(), lit))
             .or_insert_with(|| {
-                let texture = mesh.texture.as_ref().and_then(|t| textures.get(t));
+                let base_color_texture = mesh.texture.as_ref().and_then(|name| {
+                    let t = textures.get(name)?;
+                    Some(
+                        image_for
+                            .entry(name.clone())
+                            .or_insert_with(|| images.add(convert::display_image(t)))
+                            .clone(),
+                    )
+                });
                 materials.add(StandardMaterial {
-                    base_color_texture: texture.map(|t| images.add(convert::display_image(t))),
+                    base_color_texture,
                     unlit: !lit,
                     perceptual_roughness: 0.7,
                     cull_mode: None,
@@ -55,4 +65,73 @@ pub fn spawn(
         commands.entity(root).add_child(child);
     }
     root
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spawn_separates_lit_and_unlit_materials_and_shares_image() {
+        let spec_mesh = eagl::Mesh {
+            group: None,
+            texture: Some("t".into()),
+            positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            uvs: vec![[0.0; 2]; 3],
+            colors: vec![[128; 4]; 3],
+            normals: Vec::new(),
+            joints: Vec::new(),
+            weights: Vec::new(),
+            sources: Vec::new(),
+            indices: vec![0, 1, 2],
+            specular: 1,
+        };
+        let lit_mesh = eagl::Mesh {
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            specular: 0,
+            ..spec_mesh.clone()
+        };
+        let model = eagl::Model {
+            name: "ball".into(),
+            meshes: vec![spec_mesh, lit_mesh],
+            ..Default::default()
+        };
+        let tex = ssh::Texture {
+            name: "t".into(),
+            width: 1,
+            height: 1,
+            rgba: vec![255, 255, 255, 255],
+            indices: None,
+        };
+        let textures = BTreeMap::from([("t".into(), tex)]);
+        let mut world = World::new();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut materials = Assets::<StandardMaterial>::default();
+        let mut images = Assets::<Image>::default();
+        let root = spawn(
+            &mut world.commands(),
+            &model,
+            &textures,
+            Transform::IDENTITY,
+            &mut meshes,
+            &mut materials,
+            &mut images,
+        );
+        world.flush();
+        let children = world.get::<Children>(root).unwrap();
+        let m0 = world
+            .get::<MeshMaterial3d<StandardMaterial>>(children[0])
+            .unwrap()
+            .0
+            .clone();
+        let m1 = world
+            .get::<MeshMaterial3d<StandardMaterial>>(children[1])
+            .unwrap()
+            .0
+            .clone();
+        assert_ne!(m0, m1);
+        assert!(materials.get(&m0).unwrap().unlit);
+        assert!(!materials.get(&m1).unwrap().unlit);
+        assert_eq!(images.len(), 1);
+    }
 }

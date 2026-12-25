@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
-use street_assets::{court, ssh};
+use street_assets::court;
 
 use crate::convert;
 
@@ -81,6 +81,7 @@ pub fn spawn(
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
 ) -> Vec<Entity> {
+    let mut image_for: HashMap<String, (Handle<Image>, bool)> = HashMap::new();
     let mut material_for: HashMap<(Option<String>, i32), Handle<StandardMaterial>> = HashMap::new();
     let mut spawned = Vec::with_capacity(court.models.len());
     let id = court.id.to_ascii_lowercase();
@@ -111,8 +112,19 @@ pub fn spawn(
             let material = material_for
                 .entry((mesh.texture.clone(), bias))
                 .or_insert_with(|| {
-                    let texture = mesh.texture.as_ref().and_then(|t| court.textures.get(t));
-                    let mut m = material(texture, images);
+                    let texture = mesh.texture.as_ref().and_then(|name| {
+                        let t = court.textures.get(name)?;
+                        Some(
+                            image_for
+                                .entry(name.clone())
+                                .or_insert_with(|| {
+                                    let (img, alpha) = convert::display_image_with_alpha(t);
+                                    (images.add(img), alpha)
+                                })
+                                .clone(),
+                        )
+                    });
+                    let mut m = material(texture);
                     m.depth_bias = bias as f32;
                     materials.add(m)
                 })
@@ -201,16 +213,23 @@ fn ground_bias(layer: Option<u8>, k: usize) -> i32 {
 }
 
 /// Unlit, double-sided: the PS2 courts carry baked lighting in their vertex colours.
-fn material(texture: Option<&ssh::Texture>, images: &mut Assets<Image>) -> StandardMaterial {
+fn material(texture: Option<(Handle<Image>, bool)>) -> StandardMaterial {
     // The shared court GS packet disables alpha testing (TEST_1=0x50003)
     // and uses source-alpha blending (ALPHA_1=0x44). Binary-alpha textures
     // also blend: filtering creates fractional coverage at their edges.
-    let alpha_mode = match texture {
-        Some(t) if t.has_alpha() => AlphaMode::Blend,
-        _ => AlphaMode::Opaque,
+    let (base_color_texture, alpha_mode) = match texture {
+        Some((handle, has_alpha)) => (
+            Some(handle),
+            if has_alpha {
+                AlphaMode::Blend
+            } else {
+                AlphaMode::Opaque
+            },
+        ),
+        None => (None, AlphaMode::Opaque),
     };
     StandardMaterial {
-        base_color_texture: texture.map(|t| images.add(convert::display_image(t))),
+        base_color_texture,
         unlit: true,
         double_sided: true,
         cull_mode: None,
@@ -234,5 +253,58 @@ mod tests {
         let lines: Vec<i32> = (0..16).map(|k| ground_bias(Some(1), k)).collect();
         assert!(floor.windows(2).all(|w| w[0] < w[1]));
         assert!(floor.iter().max() < lines.iter().min());
+    }
+
+    #[test]
+    fn spawn_shares_images_across_depth_bias_layers() {
+        use std::collections::BTreeMap;
+        use street_assets::{eagl, ssh};
+        let mesh = || eagl::Mesh {
+            group: None,
+            texture: Some("flr".into()),
+            positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            uvs: vec![[0.0; 2]; 3],
+            colors: vec![[128; 4]; 3],
+            normals: Vec::new(),
+            joints: Vec::new(),
+            weights: Vec::new(),
+            sources: Vec::new(),
+            indices: vec![0, 1, 2],
+            specular: 0,
+        };
+        let tex = ssh::Texture {
+            name: "flr".into(),
+            width: 1,
+            height: 1,
+            rgba: vec![255, 255, 255, 255],
+            indices: None,
+        };
+        let court = court::Court {
+            id: "test".into(),
+            models: vec![eagl::Model {
+                name: "testf".into(),
+                meshes: vec![mesh(), mesh()],
+                ..Default::default()
+            }],
+            placements: BTreeMap::new(),
+            skipped_models: Vec::new(),
+            textures: BTreeMap::from([("flr".into(), tex)]),
+            skipped_textures: Vec::new(),
+            skeletons: BTreeMap::new(),
+        };
+        let mut world = World::new();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut materials = Assets::<StandardMaterial>::default();
+        let mut images = Assets::<Image>::default();
+        spawn(
+            &mut world.commands(),
+            &court,
+            &mut meshes,
+            &mut materials,
+            &mut images,
+        );
+        world.flush();
+        assert_eq!(images.len(), 1);
+        assert_eq!(materials.len(), 2);
     }
 }

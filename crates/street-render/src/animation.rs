@@ -271,6 +271,7 @@ impl Animator {
     pub fn end_tail(&mut self) {
         if std::mem::take(&mut self.tail) {
             self.previous = None;
+            self.lower = None;
         }
     }
 
@@ -870,5 +871,28 @@ mod tests {
         assert_eq!(animator.current.frame, 5.0);
         assert_eq!(animator.lower.as_ref().unwrap().frame, 12.0);
         assert_eq!(animator.previous.as_ref().unwrap().0.frame, 5.0);
+    }
+
+    #[test]
+    fn end_tail_clears_fade_and_lower_channel() {
+        let clip = Arc::new(Clip {
+            name: "test".into(),
+            states: vec![0; 60],
+            rotations: anim::Rotations {
+                bones: vec![0],
+                frames: vec![vec![Quat::IDENTITY.to_array()]; 60],
+            },
+            native_interpolation: None,
+            root: None,
+            channel_of: HashMap::from([(0, 0)]),
+        });
+        let mut animator = Animator::new(clip);
+        let from = animator.current.clone();
+        animator.set_tail(from, 0.5);
+        assert!(animator.fading());
+        assert!(animator.lower.is_some());
+        animator.end_tail();
+        assert!(!animator.fading());
+        assert!(animator.lower.is_none());
     }
 }

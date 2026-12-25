@@ -226,8 +226,11 @@ pub fn sync_court_sun(
     mut query: Query<&mut Transform, With<CourtSun>>,
 ) {
     if let Some(style) = style {
+        let Some(dir) = style.direction.try_normalize() else {
+            return;
+        };
         for mut transform in &mut query {
-            let sun_pos = -style.direction.normalize() * 100.0;
+            let sun_pos = -dir * 100.0;
             *transform = Transform::from_translation(sun_pos).looking_at(Vec3::ZERO, Vec3::Y);
         }
     }
@@ -252,5 +255,22 @@ mod tests {
             Some(&ScreenshotClock(Some(4.9)))
         ));
         assert!(screenshot_due(5.0, 0.0, Some(&ScreenshotClock(Some(5.0)))));
+    }
+
+    #[test]
+    fn sync_court_sun_ignores_zero_direction() {
+        let mut app = App::new();
+        app.insert_resource(crate::shadow::ShadowStyle {
+            direction: Vec3::ZERO,
+            colour: [0.1, 0.1, 0.1, 0.5],
+            floor: 0.0,
+        })
+        .add_systems(Update, sync_court_sun);
+        let initial = Transform::from_xyz(10.0, 20.0, 30.0);
+        let sun = app.world_mut().spawn((CourtSun, initial)).id();
+        app.update();
+        let after = *app.world().get::<Transform>(sun).unwrap();
+        assert_eq!(after.translation, initial.translation);
+        assert!(after.translation.is_finite());
     }
 }

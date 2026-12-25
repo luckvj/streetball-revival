@@ -28,7 +28,7 @@ use bevy::{
     asset::{RenderAssetUsages, embedded_asset},
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     pbr::{ExtendedMaterial, MaterialExtension},
-    platform::collections::HashMap,
+    platform::collections::{HashMap, HashSet},
     prelude::*,
     render::render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat},
     shader::ShaderRef,
@@ -115,12 +115,20 @@ fn apply(
     mut commands: Commands,
     maps: Res<SpecularMaps>,
     meshes: Query<(Entity, &GlossKind, &MeshMaterial3d<StandardMaterial>)>,
+    active: Query<&MeshMaterial3d<GlossMaterial>>,
     standard: Res<Assets<StandardMaterial>>,
     mut glossy: ResMut<Assets<GlossMaterial>>,
     mut made: Local<Made>,
 ) {
     if maps.is_changed() {
         made.clear();
+    } else {
+        let in_use: HashSet<AssetId<GlossMaterial>> = active.iter().map(|m| m.0.id()).collect();
+        let pending_bases: HashSet<AssetId<StandardMaterial>> =
+            meshes.iter().map(|(_, _, m)| m.0.id()).collect();
+        made.retain(|&(base_id, _), handle| {
+            in_use.contains(&handle.id()) || pending_bases.contains(&base_id)
+        });
     }
     for (entity, &GlossKind(kind), material) in &meshes {
         let Some(map) = kind.checked_sub(1).and_then(|k| maps.0.get(usize::from(k))) else {
@@ -234,5 +242,35 @@ mod tests {
                 .map,
             map_b
         );
+    }
+
+    #[test]
+    fn despawned_gloss_entities_evict_cached_materials() {
+        let mut app = App::new();
+        app.add_plugins(AssetPlugin::default())
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<GlossMaterial>()
+            .add_systems(Update, (follow_maps, apply).chain());
+
+        let (map, base) = {
+            let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+            let map = images.add(Image::default());
+            let mut std_mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+            let base = std_mats.add(StandardMaterial::default());
+            (map, base)
+        };
+        app.insert_resource(SpecularMaps([map.clone(), map.clone(), map]));
+        let entity = app
+            .world_mut()
+            .spawn((GlossKind(1), MeshMaterial3d(base)))
+            .id();
+        app.update();
+        assert_eq!(app.world().resource::<Assets<GlossMaterial>>().len(), 1);
+
+        app.world_mut().despawn(entity);
+        app.update();
+        app.update();
+        assert_eq!(app.world().resource::<Assets<GlossMaterial>>().len(), 0);
     }
 }

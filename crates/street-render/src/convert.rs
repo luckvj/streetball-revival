@@ -37,10 +37,36 @@ pub fn image(t: &ssh::Texture) -> Image {
 
 /// A texture for the 3D picture, read as the GS reads it: its stored values,
 /// undecoded, which a [`crate::screen_fx::DisplaySpace`] camera works in.
+/// Returns the alpha status of the image actually uploaded (after HD swap).
+pub fn display_image_with_alpha(t: &ssh::Texture) -> (Image, bool) {
+    let t = crate::hires::swap(t);
+    let has_alpha = t.has_alpha();
+    let mut image = Image::new(
+        Extent3d {
+            width: t.width,
+            height: t.height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        t.rgba.clone(),
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::default(),
+    );
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        ..default()
+    });
+    (image, has_alpha)
+}
+
+/// A texture for the 3D picture, read as the GS reads it: its stored values,
+/// undecoded, which a [`crate::screen_fx::DisplaySpace`] camera works in.
 pub fn display_image(t: &ssh::Texture) -> Image {
-    let mut image = image(t);
-    image.texture_descriptor.format = TextureFormat::Rgba8Unorm;
-    image
+    display_image_with_alpha(t).0
 }
 
 /// An EAGL mesh as a Bevy triangle list. `skinned` adds the joint attributes,
@@ -76,4 +102,33 @@ pub fn mesh(m: &eagl::Mesh, skinned: bool) -> Mesh {
         mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, m.weights.clone());
     }
     mesh
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_image_with_alpha_reports_texture_alpha() {
+        let opaque = ssh::Texture {
+            name: "opaque".into(),
+            width: 1,
+            height: 1,
+            rgba: vec![10, 20, 30, 255],
+            indices: None,
+        };
+        let alpha = ssh::Texture {
+            name: "alpha".into(),
+            width: 1,
+            height: 1,
+            rgba: vec![10, 20, 30, 0],
+            indices: None,
+        };
+        let (img_o, has_o) = display_image_with_alpha(&opaque);
+        let (img_a, has_a) = display_image_with_alpha(&alpha);
+        assert_eq!(img_o.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(img_a.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert!(!has_o);
+        assert!(has_a);
+    }
 }
