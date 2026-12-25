@@ -237,9 +237,7 @@ impl Session {
         let floor = self.confirmed.tick();
         self.arrived.retain(|&t, _| t >= floor);
         self.reports.retain(|&(t, _)| t >= floor);
-        if self.latest.is_some_and(|(t, _)| t >= floor) {
-            self.latest = None;
-        }
+        self.latest = self.arrived.last_key_value().map(|(&t, &f)| (t, f));
         if self.local_base > floor
             || floor > self.local_base.saturating_add(self.local.len() as u64)
         {
@@ -791,5 +789,29 @@ mod tests {
         s.resync(back);
         assert_eq!(s.tick(), 110);
         assert_eq!(s.guesses.len(), 10);
+    }
+
+    #[test]
+    fn resync_updates_latest_from_retained_arrived_frames() {
+        let mut s = Session::new(start(), vec![0], SessionConfig::default());
+        let mut remote = Frame::default();
+        remote.seats[1] = Some(pad(1, 0));
+        s.confirm(5, &[remote]);
+        assert_eq!(s.latest, Some((5, remote)));
+
+        // Forward jump past confirmed frames clears stale pre-floor latest.
+        let mut forward = start();
+        forward.tick = 500;
+        forward.world.tick = 500;
+        s.resync(forward);
+        assert_eq!(s.latest, None);
+
+        // Drift resync keeping post-floor arrived frame preserves latest.
+        s.confirm(505, &[remote]);
+        let mut keep = start();
+        keep.tick = 500;
+        keep.world.tick = 500;
+        s.resync(keep);
+        assert_eq!(s.latest, Some((505, remote)));
     }
 }

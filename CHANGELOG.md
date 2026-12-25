@@ -5,6 +5,20 @@ its version's part.
 
 ## Unreleased
 
+- **Fix unstarted-lobby timeout server panic, `street-render` strip join/shadow bugs, resync `latest` eviction, late-join budget explosion, match tick bounds, rematch `Closed` wrapping, join validation order, `Round` datagram sizing, and varint overflow (`server.rs`, `client.rs`, `session.rs`, `game.rs`, `wire.rs`, `street-render/src/{hires.rs,shadow.rs}`).**
+  Returned whether `Server::drop_remote` closed the match so `Server::run`
+  returns cleanly instead of panicking on `.expect("listed")` when an unstarted
+  lobby creator times out; captured `host.round` before removing `addr` from
+  `self.owners` so `Closed { TimedOut }` wraps inside `Message::Round` on
+  rematches; validated `Join` requests before dropping a client from its prior
+  match; accounted for `Message::Round` overhead when sizing `Frames`/`Inputs`
+  datagrams; updated `Session::resync` to derive `latest` from retained
+  `arrived` entries; clamped late-join clock `budget` with `i128` arithmetic
+  and reset `budget`/`lead`/`lead_guard` on `State` jumps; capped `Match::tick`
+  at `u64::MAX - 1024`; rejected overflow bits on the 10th byte of `Reader::uv`;
+  hardened `street_render::hires::join` via checked `join_strips` with a
+  256 MiB cap; and guarded singular root transforms and cached `ShadowMaterial`
+  handles across spawn frames in `shadow.rs`.
 - **Harden sound banks, music end/rotation races, SFX voice loops/lifetime/shot-clock cues, movie failure caching and bounds, ball FX timing, and lesson menu scroll (`bank.rs`, `song.rs`, `audio.rs`, `sfx.rs`, `movie.rs`, `ballfx.rs`, `school_menu.rs`).**
   Used checked arithmetic and header/channel/sample bounds in `Bank::parse` and
   `Bank::clip`; guarded `song::to_stereo` against zero sample rates; prevented

@@ -685,27 +685,28 @@ impl Server {
                 let tick = host.state.tick();
                 self.send(from, &Message::Pong { id, tick });
             }
-            Message::Leave => self.drop_remote(&name, from, false),
+            Message::Leave => {
+                self.drop_remote(&name, from, false);
+            }
             _ => {}
         }
     }
 
     fn join(&mut self, from: SocketAddr, join: Join) {
         // A repeated join: answer it again.
-        if let Some(name) = self.owners.get(&from).cloned() {
-            if name == join.match_name
-                && let Some(host) = self.matches.get(&name)
-                && let Some(r) = host.remotes.iter().find(|r| r.addr == from)
-            {
-                let welcome = Message::Welcome {
-                    seats: r.seats.clone(),
-                    setup: host.setup.clone(),
-                    setup_version: host.setup_version,
-                };
-                self.send(from, &welcome);
-                return;
-            }
-            self.drop_remote(&name, from, false);
+        let mut old_name = self.owners.get(&from).cloned();
+        if let Some(name) = &old_name
+            && *name == join.match_name
+            && let Some(host) = self.matches.get(name)
+            && let Some(r) = host.remotes.iter().find(|r| r.addr == from)
+        {
+            let welcome = Message::Welcome {
+                seats: r.seats.clone(),
+                setup: host.setup.clone(),
+                setup_version: host.setup_version,
+            };
+            self.send(from, &welcome);
+            return;
         }
         let valid = join.players.len() <= MAX_SEATS
             && join.players.iter().all(|p| p.team.is_none_or(|t| t < 2))
@@ -731,13 +732,22 @@ impl Server {
             return;
         }
         let per_side = self.cfg.seats_per_side.clamp(1, 3);
+        let would_close_old = old_name.as_deref().is_some_and(|old| {
+            self.matches
+                .get(old)
+                .is_some_and(|h| h.creator == Some(from) && h.started_at.is_none() && h.round == 0)
+        });
         if !self.matches.contains_key(&join.match_name) {
             // A creator with nobody to seat is a host that only watches.
             let Some(setup) = join.create.clone() else {
                 self.refuse(from, Refusal::NoMatch);
                 return;
             };
-            if self.matches.len() >= self.cfg.max_matches {
+            let active_matches = self
+                .matches
+                .len()
+                .saturating_sub(usize::from(would_close_old));
+            if active_matches >= self.cfg.max_matches {
                 self.refuse(from, Refusal::Busy);
                 return;
             }
@@ -772,9 +782,23 @@ impl Server {
                 self.refuse(from, Refusal::Full);
                 return;
             }
+            if let Some(old) = old_name.take() {
+                self.drop_remote(&old, from, false);
+            }
             host.creator = Some(from);
             self.matches.insert(name.clone(), host);
             self.events.push(ServerEvent::Created { name });
+        } else {
+            let Some(host) = self.matches.get(&join.match_name) else {
+                return;
+            };
+            if host.remotes.len() >= 32 || host.assign(&join, per_side).is_none() {
+                self.refuse(from, Refusal::Full);
+                return;
+            }
+            if let Some(old) = old_name.take() {
+                self.drop_remote(&old, from, false);
+            }
         }
         let host = self.matches.get_mut(&join.match_name).expect("created");
         if host.remotes.len() >= 32 {
@@ -915,20 +939,33 @@ impl Server {
         });
     }
 
-    fn drop_remote(&mut self, name: &str, addr: SocketAddr, timed_out: bool) {
+    fn drop_remote(&mut self, name: &str, addr: SocketAddr, timed_out: bool) -> bool {
+        let Some(host) = self.matches.get_mut(name) else {
+            self.owners.remove(&addr);
+            return true;
+        };
+        let round = host.round;
+        host.remotes.retain(|r| r.addr != addr);
+        host.lobby_dirty = true;
+        let close_unstarted =
+            host.creator == Some(addr) && host.started_at.is_none() && host.round == 0;
         self.owners.remove(&addr);
-        let close_unstarted = self.matches.get_mut(name).is_some_and(|host| {
-            host.remotes.retain(|r| r.addr != addr);
-            host.lobby_dirty = true;
-            host.creator == Some(addr) && host.started_at.is_none() && host.round == 0
-        });
         if timed_out {
-            self.send(
-                addr,
-                &Message::Closed {
-                    reason: CloseReason::TimedOut,
-                },
-            );
+            let closed = Message::Closed {
+                reason: CloseReason::TimedOut,
+            };
+            let m = if round > 0 {
+                Message::Round {
+                    round,
+                    bytes: closed.encode(),
+                }
+            } else {
+                closed
+            };
+            self.part_id = self.part_id.wrapping_add(1);
+            for d in m.datagrams(self.part_id) {
+                self.transport.send(addr, &d);
+            }
         }
         self.events.push(ServerEvent::Left {
             name: name.to_string(),
@@ -937,7 +974,9 @@ impl Server {
         });
         if close_unstarted {
             self.close_with_reason(name, CloseReason::Over);
+            return true;
         }
+        false
     }
 
     /// Timeouts, the lobby, the ticks due, and the frames out, for one match.
@@ -951,10 +990,14 @@ impl Server {
             .map(|r| r.addr)
             .collect();
         for addr in silent {
-            self.drop_remote(name, addr, true);
+            if self.drop_remote(name, addr, true) {
+                return;
+            }
         }
         let history = self.cfg.history;
-        let host = self.matches.get_mut(name).expect("listed");
+        let Some(host) = self.matches.get_mut(name) else {
+            return;
+        };
 
         // Replay only when every seated human machine agrees. Spectators
         // retain their connection but cannot vote or hold up the restart.
@@ -1145,6 +1188,19 @@ impl Server {
             self.send_state(name, addr, false);
             return;
         }
+        let round = host.round;
+        let wire_len = |m: &Message| {
+            if round > 0 {
+                Message::Round {
+                    round,
+                    bytes: m.encode(),
+                }
+                .encode()
+                .len()
+            } else {
+                m.encode().len()
+            }
+        };
         let lead = r.lead_now.min(r.lead_before);
         let first = r.need;
         let offset = (first - host.history_start) as usize;
@@ -1157,7 +1213,7 @@ impl Server {
                 heard: r.heard,
                 lead,
             };
-            if n == 0 || m.encode().len() <= MAX_DATAGRAM {
+            if n == 0 || wire_len(&m) <= MAX_DATAGRAM {
                 break m;
             }
             n /= 2;
@@ -1734,6 +1790,122 @@ mod validation_tests {
             );
         }
         assert!(got_roster);
+    }
+
+    #[test]
+    fn unstarted_creator_timeout_does_not_panic_and_emits_single_left() {
+        let net = MemoryNetwork::new(Conditions::default(), 1);
+        let mut server = Server::new(
+            Box::new(net.endpoint(addr(4000))),
+            ServerConfig::default(),
+            stand_ins(),
+        );
+        let mut creator = net.endpoint(addr(5000));
+        let mut peer = net.endpoint(addr(5001));
+        let base = MatchSetup::standard(Default::default(), 1);
+        server.join(addr(5000), join("m", Some(base)));
+        server.join(addr(5001), join("m", None));
+        while peer.recv().is_some() {}
+        while creator.recv().is_some() {}
+        server.events.clear();
+
+        net.set_time(Duration::from_secs(10));
+        let events = server.update(Duration::from_secs(10));
+        assert!(server.host("m").is_none());
+        let left_count = events
+            .into_iter()
+            .filter(|e| matches!(e, ServerEvent::Left { .. }))
+            .count();
+        assert_eq!(left_count, 1);
+        let mut saw_over = false;
+        while let Some((_, bytes)) = peer.recv() {
+            saw_over |= matches!(
+                Message::decode(&bytes),
+                Ok(Message::Closed {
+                    reason: CloseReason::Over
+                })
+            );
+        }
+        assert!(saw_over);
+    }
+
+    #[test]
+    fn drop_remote_wraps_timed_out_closed_in_round_envelope() {
+        let net = MemoryNetwork::new(Conditions::default(), 1);
+        let mut server = Server::new(
+            Box::new(net.endpoint(addr(4000))),
+            ServerConfig::default(),
+            stand_ins(),
+        );
+        let mut guest = net.endpoint(addr(5001));
+        let base = MatchSetup::standard(Default::default(), 1);
+        server.join(addr(5000), join("m", Some(base)));
+        server.join(addr(5001), join("m", None));
+        while guest.recv().is_some() {}
+        server.matches.get_mut("m").unwrap().round = 1;
+
+        assert!(!server.drop_remote("m", addr(5001), true));
+        let (_, bytes) = guest.recv().expect("wrapped Closed");
+        let Ok(Message::Round { round: 1, bytes }) = Message::decode(&bytes) else {
+            panic!("expected round 1 envelope");
+        };
+        assert!(matches!(
+            Message::decode(&bytes),
+            Ok(Message::Closed {
+                reason: CloseReason::TimedOut
+            })
+        ));
+    }
+
+    #[test]
+    fn invalid_join_for_another_match_keeps_client_in_current_match() {
+        let net = MemoryNetwork::new(Conditions::default(), 1);
+        let mut server = Server::new(
+            Box::new(net.endpoint(addr(4000))),
+            ServerConfig::default(),
+            stand_ins(),
+        );
+        let mut host = net.endpoint(addr(5000));
+        let base = MatchSetup::standard(Default::default(), 1);
+        server.join(addr(5000), join("a", Some(base)));
+        while host.recv().is_some() {}
+
+        server.join(
+            addr(5000),
+            Join {
+                match_name: "b".into(),
+                create: None,
+                disc: [99; 32],
+                players: vec![],
+            },
+        );
+        let (_, bytes) = host.recv().expect("Refused");
+        assert!(matches!(
+            Message::decode(&bytes),
+            Ok(Message::Refused {
+                reason: Refusal::Disc
+            })
+        ));
+        assert_eq!(
+            server.owners.get(&addr(5000)).map(String::as_str),
+            Some("a")
+        );
+        assert!(server.host("a").is_some());
+
+        server.join(
+            addr(5000),
+            Join {
+                match_name: "b".into(),
+                create: None,
+                disc: [0; 32],
+                players: vec![],
+            },
+        );
+        assert_eq!(
+            server.owners.get(&addr(5000)).map(String::as_str),
+            Some("a")
+        );
+        assert!(server.host("a").is_some());
     }
 }
 

@@ -46,6 +46,8 @@ pub fn swap(t: &ssh::Texture) -> Cow<'_, ssh::Texture> {
     }
 }
 
+const MAX_PICTURE_BYTES: usize = 256 << 20;
+
 /// A picture the PS2 cuts into `strips` laid left to right (the front
 /// end's backdrops), `width` × `height` of the PS2's pixels from the top
 /// left, at the pack's resolution; `None` unless the pack has every strip.
@@ -55,32 +57,76 @@ pub fn join(strips: &[&ssh::Texture], width: u32, height: u32) -> Option<ssh::Te
         .iter()
         .map(|t| pack.replace(t))
         .collect::<Option<_>>()?;
+    join_strips(strips, &hd, width, height)
+}
+
+fn join_strips(
+    strips: &[&ssh::Texture],
+    hd: &[ssh::Texture],
+    width: u32,
+    height: u32,
+) -> Option<ssh::Texture> {
+    if strips.is_empty() || strips.len() != hd.len() || width == 0 || height == 0 {
+        return None;
+    }
+    let first_src = strips[0];
+    if first_src.height == 0 {
+        return None;
+    }
     // The pack's texels per PS2 pixel, from the first strip.
-    let scale = hd.first()?.height / strips.first()?.height.max(1);
+    let scale = u64::from(hd[0].height / first_src.height);
     if scale == 0 {
         return None;
     }
-    let (w, h) = (width * scale, height * scale);
-    let mut rgba = vec![0u8; (w * h * 4) as usize];
-    let mut x0 = 0;
+    let w = u64::from(width).checked_mul(scale)?;
+    let h = u64::from(height).checked_mul(scale)?;
+    let (w_u32, h_u32) = (u32::try_from(w).ok()?, u32::try_from(h).ok()?);
+    let byte_len = usize::try_from(w.checked_mul(h)?.checked_mul(4)?).ok()?;
+    if byte_len > MAX_PICTURE_BYTES {
+        return None;
+    }
+    for t in hd {
+        if t.width == 0 || t.height == 0 {
+            return None;
+        }
+        let need = usize::try_from(
+            u64::from(t.width)
+                .checked_mul(u64::from(t.height))?
+                .checked_mul(4)?,
+        )
+        .ok()?;
+        if t.rgba.len() < need {
+            return None;
+        }
+    }
+    let mut rgba = vec![0u8; byte_len];
+    let mut x0 = 0u64;
     for (t, s) in hd.iter().zip(strips) {
+        if s.height == 0 {
+            return None;
+        }
         // Each strip at the same scale (the pack's strips scale alike).
-        let sw = s.width * scale;
-        for y in 0..h.min(s.height * scale) {
+        let sw = u64::from(s.width).checked_mul(scale)?;
+        let sh = u64::from(s.height).checked_mul(scale)?;
+        let tw = u64::from(t.width);
+        let th = u64::from(t.height);
+        for y in 0..h.min(sh) {
+            let sy = (y.checked_mul(th)? / sh) as usize;
+            let row_src = sy * t.width as usize;
+            let row_dst = (y * w + x0) as usize;
             for x in 0..sw.min(w.saturating_sub(x0)) {
-                let sx = (x * t.width / sw.max(1)) as usize;
-                let sy = (y * t.height / (s.height * scale)) as usize;
-                let from = (sy * t.width as usize + sx) * 4;
-                let to = ((y * w + x0 + x) * 4) as usize;
+                let sx = (x.checked_mul(tw)? / sw.max(1)) as usize;
+                let from = (row_src + sx) * 4;
+                let to = (row_dst + x as usize) * 4;
                 rgba[to..to + 4].copy_from_slice(&t.rgba[from..from + 4]);
             }
         }
-        x0 += sw;
+        x0 = x0.checked_add(sw)?;
     }
     Some(ssh::Texture {
-        name: strips.first()?.name.clone(),
-        width: w,
-        height: h,
+        name: first_src.name.clone(),
+        width: w_u32,
+        height: h_u32,
         rgba,
         indices: None,
     })
@@ -91,4 +137,33 @@ pub fn join(strips: &[&ssh::Texture], width: u32, height: u32) -> Option<ssh::Te
 /// the pack's is only a smaller copy of the same picture.
 pub fn picture(entry: usize, original: &ssh::Texture) -> Option<ssh::Texture> {
     pack()?.picture_over(entry, original)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tex(width: u32, height: u32, rgba: Vec<u8>) -> ssh::Texture {
+        ssh::Texture {
+            name: "t".into(),
+            width,
+            height,
+            rgba,
+            indices: None,
+        }
+    }
+
+    #[test]
+    fn join_strips_rejects_truncated_zero_and_oversized_inputs() {
+        let src = tex(4, 4, vec![0; 64]);
+        let truncated = tex(4, 4, vec![0; 4]);
+        assert!(join_strips(&[&src], &[truncated], 4, 4).is_none());
+
+        let zero_w = tex(0, 4, Vec::new());
+        assert!(join_strips(&[&src], &[zero_w], 4, 4).is_none());
+
+        let huge_src = tex(320, 240, Vec::new());
+        let huge_hd = tex(1, 240 * 256, Vec::new());
+        assert!(join_strips(&[&huge_src], &[huge_hd], 320, 240).is_none());
+    }
 }

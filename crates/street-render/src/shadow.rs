@@ -186,21 +186,30 @@ fn attach(
     mut sources: Query<(Entity, &mut ShadowSource), Added<ShadowSource>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ShadowMaterial>>,
+    mut cached: Local<Option<([u32; 4], Handle<ShadowMaterial>)>>,
 ) {
     if sources.is_empty() {
         return;
     }
-    let material = materials.add(ShadowMaterial {
-        base: StandardMaterial {
-            base_color: style.gs_colour(),
-            unlit: true,
-            alpha_mode: AlphaMode::Blend,
-            cull_mode: None,
-            double_sided: true,
-            ..default()
-        },
-        extension: WritesDepth {},
-    });
+    let key = style.colour.map(f32::to_bits);
+    let material = match cached.as_ref() {
+        Some((k, h)) if *k == key && materials.contains(h) => h.clone(),
+        _ => {
+            let h = materials.add(ShadowMaterial {
+                base: StandardMaterial {
+                    base_color: style.gs_colour(),
+                    unlit: true,
+                    alpha_mode: AlphaMode::Blend,
+                    cull_mode: None,
+                    double_sided: true,
+                    ..default()
+                },
+                extension: WritesDepth {},
+            });
+            *cached = Some((key, h.clone()));
+            h
+        }
+    };
     for (entity, mut source) in &mut sources {
         let mesh = meshes.add(
             Mesh::new(
@@ -274,6 +283,9 @@ fn project(
         // The shadow is the root's child offset by `(0, LIFT, 0)`: express
         // projected world vertices in the shadow child's local space.
         let to_local = (root_matrix * Mat4::from_translation(Vec3::Y * LIFT)).inverse();
+        if !to_local.is_finite() {
+            continue;
+        }
         let Some(mut mesh) = meshes.get_mut(handle) else {
             continue;
         };
@@ -476,5 +488,42 @@ mod tests {
             .as_float3()
             .unwrap();
         assert!(verts.iter().all(|v| v.iter().all(|c| c.is_finite())));
+
+        // Singular zero-scale root leaves vertices finite, and a second source
+        // spawned on a later frame reuses the cached ShadowMaterial.
+        let second = app
+            .world_mut()
+            .spawn((
+                ShadowSource {
+                    positions: vec![Vec3::ZERO; 3],
+                    joints: Vec::new(),
+                    weights: Vec::new(),
+                    inverse_bind: Vec::new(),
+                    rigid: true,
+                    mesh: None,
+                },
+                GlobalTransform::from(Transform::from_scale(Vec3::ZERO)),
+                InheritedVisibility::VISIBLE,
+            ))
+            .id();
+        app.update();
+        let second_mesh = app
+            .world()
+            .get::<ShadowSource>(second)
+            .unwrap()
+            .mesh
+            .clone()
+            .unwrap();
+        let verts = app
+            .world()
+            .resource::<Assets<Mesh>>()
+            .get(&second_mesh)
+            .unwrap()
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap();
+        assert!(verts.iter().all(|v| v.iter().all(|c| c.is_finite())));
+        assert_eq!(app.world().resource::<Assets<ShadowMaterial>>().len(), 1);
     }
 }

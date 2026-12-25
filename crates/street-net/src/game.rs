@@ -113,7 +113,7 @@ impl Match {
         self.replays
             .validate(self.world.players.len())
             .map_err(|_| DecodeError::Bad("replays"))?;
-        if self.tick < self.world.tick {
+        if self.tick < self.world.tick || self.tick > u64::MAX - 1024 {
             return Err(DecodeError::Bad("match tick"));
         }
         Ok(())
@@ -452,9 +452,12 @@ mod tests {
         let mut bad = base.clone();
         bad.seats[0].player = Some(4); // opponent, even though in range
         assert!(Match::from_snapshot(&bad.to_snapshot()).is_err());
-        let mut bad = base;
+        let mut bad = base.clone();
         bad.seats[0].player = Some(0);
         bad.seats[2].player = Some(0); // same player driven twice
+        assert!(Match::from_snapshot(&bad.to_snapshot()).is_err());
+        let mut bad = base;
+        bad.tick = u64::MAX;
         assert!(Match::from_snapshot(&bad.to_snapshot()).is_err());
     }
 }

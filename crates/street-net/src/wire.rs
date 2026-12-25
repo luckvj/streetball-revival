@@ -157,6 +157,9 @@ impl<'a> Reader<'a> {
         let mut v = 0u64;
         for shift in (0..64).step_by(7) {
             let byte = self.u8()?;
+            if shift == 63 && byte > 1 {
+                return Err(DecodeError::Bad("varint"));
+            }
             v |= u64::from(byte & 0x7f) << shift;
             if byte & 0x80 == 0 {
                 return Ok(v);
@@ -219,5 +222,17 @@ mod tests {
         }
         assert!(r.done());
         assert_eq!(r.u8(), Err(DecodeError::Short));
+    }
+
+    #[test]
+    fn uv_rejects_overflow_bits_on_tenth_byte() {
+        for bad_last in [0x02u8, 0x7f] {
+            let mut bytes = [0x80u8; 10];
+            bytes[9] = bad_last;
+            assert_eq!(Reader::new(&bytes).uv(), Err(DecodeError::Bad("varint")));
+        }
+        let mut max_hi = [0x80u8; 10];
+        max_hi[9] = 0x01;
+        assert_eq!(Reader::new(&max_hi).uv().unwrap(), 1u64 << 63);
     }
 }

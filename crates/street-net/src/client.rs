@@ -827,7 +827,13 @@ impl Client {
                     Status::Lobby => self.start(tick, Some(state)),
                     Status::Playing => {
                         if let Some(s) = &mut self.session {
+                            let prev_tick = s.tick();
                             s.resync(state);
+                            if tick.abs_diff(prev_tick) > 1 {
+                                self.budget = 0.0;
+                                self.lead = None;
+                                self.lead_guard = tick.saturating_add(self.settle_ticks());
+                            }
                             self.events.push(ClientEvent::Resynced { tick });
                         }
                     }
@@ -868,15 +874,27 @@ impl Client {
         let Some(setup) = &self.setup else {
             return;
         };
+        let from_state = state.is_some();
         let state = state.unwrap_or_else(|| setup.start());
         let mut cfg = self.cfg.session;
         cfg.input_delay = self.input_delay();
         let session = Session::new(state, self.seats.clone(), cfg);
-        let aim = server_tick as i64 + self.rtt_ticks() as i64 + i64::from(self.lead_target)
-            - i64::from(cfg.input_delay);
-        let ahead = (aim - session.tick() as i64).max(0);
+        let ahead = if !from_state
+            && server_tick.saturating_sub(session.tick()) > u64::from(cfg.max_prediction)
+        {
+            0
+        } else {
+            let aim = i128::from(server_tick)
+                + i128::from(self.rtt_ticks())
+                + i128::from(self.lead_target)
+                - i128::from(cfg.input_delay);
+            (aim - i128::from(session.tick())).clamp(0, i128::from(cfg.max_prediction)) as u64
+        };
         self.budget = ahead as f64;
-        self.lead_guard = session.tick() + ahead as u64 + self.settle_ticks();
+        self.lead_guard = session
+            .tick()
+            .saturating_add(ahead)
+            .saturating_add(self.settle_ticks());
         let tick = session.tick();
         self.session = Some(session);
         self.status = Status::Playing;
@@ -891,6 +909,19 @@ impl Client {
         let need = s.need();
         let seats = s.local_seats().to_vec();
         let (start, mut ticks) = s.local_inputs(s.input_ack(), MAX_INPUT_RUN);
+        let round = self.round;
+        let wire_len = |m: &Message| {
+            if round > 0 {
+                Message::Round {
+                    round,
+                    bytes: m.encode(),
+                }
+                .encode()
+                .len()
+            } else {
+                m.encode().len()
+            }
+        };
         loop {
             let m = Message::Inputs {
                 need,
@@ -898,7 +929,7 @@ impl Client {
                 seats: seats.clone(),
                 ticks,
             };
-            if m.encode().len() <= MAX_DATAGRAM {
+            if m.encode().is_empty() || wire_len(&m) <= MAX_DATAGRAM {
                 self.send(&m);
                 break;
             }
@@ -906,6 +937,9 @@ impl Client {
                 unreachable!()
             };
             ticks = t;
+            if ticks.is_empty() {
+                break;
+            }
             ticks.truncate(ticks.len() / 2);
         }
         if !reports.is_empty() {
@@ -1073,5 +1107,96 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, ClientEvent::Refused(Refusal::Invalid)))
         );
+    }
+
+    #[test]
+    fn late_join_clamps_budget_and_state_resync_resets_clock() {
+        let net = MemoryNetwork::new(Conditions::default(), 1);
+        let server: SocketAddr = ([127, 0, 0, 1], 4000).into();
+        let addr: SocketAddr = ([127, 0, 0, 1], 5000).into();
+        let disc = std::sync::Arc::new(crate::Disc::stand_ins());
+        let setup = MatchSetup::standard(Default::default(), 1);
+        let join = Join {
+            match_name: "late".into(),
+            create: Some(setup.clone()),
+            disc: disc.digest(),
+            players: vec![Joiner {
+                name: "p".into(),
+                team: Some(0),
+            }],
+        };
+        let mut c = Client::new(
+            Box::new(net.endpoint(addr)),
+            server,
+            join,
+            ClientConfig::default(),
+            disc,
+        );
+        c.setup = Some(setup.clone());
+        c.seats = vec![0];
+        c.status = Status::Lobby;
+
+        c.handle_current(Message::Start { tick: 5000 });
+        assert!(c.budget <= f64::from(c.cfg.session.max_prediction));
+        assert_eq!(c.budget, 0.0);
+
+        let mut future = setup.start();
+        future.tick = 5000;
+        future.world.tick = 5000;
+        c.budget = 25.0;
+        c.lead = Some(10);
+        c.handle_current(Message::State {
+            tick: 5000,
+            state: future.to_snapshot(),
+        });
+        assert_eq!(c.budget, 0.0);
+        assert_eq!(c.lead, None);
+        assert!(c.lead_guard <= 5000 + c.settle_ticks());
+    }
+
+    #[test]
+    fn send_inputs_accounts_for_round_envelope_overhead() {
+        let net = MemoryNetwork::new(Conditions::default(), 1);
+        let server_addr: SocketAddr = ([127, 0, 0, 1], 4000).into();
+        let addr: SocketAddr = ([127, 0, 0, 1], 5000).into();
+        let mut srv = net.endpoint(server_addr);
+        let disc = std::sync::Arc::new(crate::Disc::stand_ins());
+        let setup = MatchSetup::standard(Default::default(), 1);
+        let join = Join {
+            match_name: "round".into(),
+            create: Some(setup.clone()),
+            disc: disc.digest(),
+            players: vec![Joiner {
+                name: "p".into(),
+                team: Some(0),
+            }],
+        };
+        let mut c = Client::new(
+            Box::new(net.endpoint(addr)),
+            server_addr,
+            join,
+            ClientConfig::default(),
+            disc,
+        );
+        c.round = 1;
+        c.status = Status::Playing;
+        let mut s = Session::new(setup.start(), vec![0], c.cfg.session);
+        // Feed enough distinct local inputs to force sizing near MAX_DATAGRAM.
+        for t in 0..800u64 {
+            let pad = street_sim::Input {
+                buttons: (t as u16) | 1,
+                ..Default::default()
+            };
+            s.add_local_input(0, pad);
+        }
+        c.session = Some(s);
+        c.send_inputs();
+        while let Some((_, bytes)) = srv.recv() {
+            assert!(bytes.len() <= MAX_DATAGRAM);
+            assert!(
+                matches!(Message::decode(&bytes), Ok(Message::Round { round: 1, .. })),
+                "expected single Round envelope without Part fragmentation"
+            );
+        }
     }
 }
