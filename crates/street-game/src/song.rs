@@ -159,6 +159,21 @@ impl MusicLink {
     pub(crate) fn is_over(&self) -> bool {
         self.over
     }
+
+    #[cfg(test)]
+    pub(crate) fn test_with_next() -> Self {
+        Self {
+            inbox: Arc::default(),
+            started: false,
+            last_stinger: 0.0,
+            over: false,
+            since: 0,
+            groove: false,
+            breaking: None,
+            next: true,
+            mixed: false,
+        }
+    }
 }
 
 /// A song ready to play.

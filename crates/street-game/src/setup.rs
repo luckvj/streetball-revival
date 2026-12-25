@@ -467,6 +467,25 @@ pub(crate) fn hoops(court: &court::Court) -> Result<[Hoop; 2], String> {
     }
 }
 
+fn crew_bump(
+    run: Option<crate::story::Run>,
+    team: usize,
+    record: usize,
+    crew: &[u16],
+    gym: [i16; 9],
+) -> [i16; 9] {
+    let crew_side = if matches!(run, Some(crate::story::Run::StoryEvent(_))) {
+        crate::story::CAREER_SIDE
+    } else {
+        0
+    };
+    if team == crew_side && crew.contains(&(record as u16)) {
+        gym
+    } else {
+        [0; 9]
+    }
+}
+
 /// `FUN_00189f70`: which of a side's three (by their place in the
 /// line-up) each actor slot takes. Slot 0 (team+0xa8) goes to the
 /// tallest (field 8, `FUN_00189f20`) of those whose position (field 4) is
@@ -596,11 +615,7 @@ pub fn load_match(world: &mut World) -> Result<(), Box<dyn std::error::Error>> {
                 p
             });
             let handles = std::array::from_fn(|k| {
-                let bump = if team == 0 && crew.contains(&(lineup[k] as u16)) {
-                    gym
-                } else {
-                    [0; 9]
-                };
+                let bump = crew_bump(run, team, lineup[k], &crew, gym);
                 ratings(&records[k], &bump).native(7) as i16
             });
             let slots = actor_slots(
@@ -766,11 +781,7 @@ pub fn load_match(world: &mut World) -> Result<(), Box<dyn std::error::Error>> {
             let x = -12.0 * side;
             let heading = 1.57 * side;
             // The crew carries its Gym development into every match.
-            let bump = if team == 0 && crew.contains(&(record as u16)) {
-                gym
-            } else {
-                [0; 9]
-            };
+            let bump = crew_bump(run, team, record, &crew, gym);
             let mut sim_ratings = ratings(&p, &bump);
             cheats.apply_ratings(&mut sim_ratings);
             // A roster file may borrow another player's walks and runs.
@@ -1014,6 +1025,26 @@ mod tests {
                 &clips.gait,
             )
         }
+    }
+
+    #[test]
+    fn crew_bump_uses_career_side_in_story_events() {
+        let gym = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+        let crew = [234u16, 158, 56];
+        // Be A Legend seats the crew on CAREER_SIDE (1).
+        let story = Some(crate::story::Run::StoryEvent(0));
+        assert_eq!(crew_bump(story, 0, 234, &crew, gym), [0; 9]);
+        assert_eq!(
+            crew_bump(story, crate::story::CAREER_SIDE, 234, &crew, gym),
+            gym
+        );
+        assert_eq!(
+            crew_bump(story, crate::story::CAREER_SIDE, 10, &crew, gym),
+            [0; 9]
+        );
+        // Non-story matches keep side 0.
+        assert_eq!(crew_bump(None, 0, 234, &crew, gym), gym);
+        assert_eq!(crew_bump(None, 1, 234, &crew, gym), [0; 9]);
     }
 
     #[test]

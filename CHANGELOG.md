@@ -5,6 +5,20 @@ its version's part.
 
 ## Unreleased
 
+- **Fix career-side Gym bump, online highscore exclusion, preview/next/School-pause audio, zero-size viewports, remote camera seat check, distinct pad reassignment, and card dialog sizing (`setup.rs`, `highscores.rs`, `online.rs`, `audio.rs`, `song.rs`, `options.rs`, `controls.rs`, `view.rs`, `card.rs`).**
+  Added `setup::crew_bump` so Be A Legend (`Run::StoryEvent`) applies Gym
+  upgrades on `CAREER_SIDE` (`1`) instead of side `0`; excluded online matches
+  in `highscores::record_match` and cleared `setup.users` when entering Online;
+  marked preview `MusicLink`s opened in `preview_menu_song` and
+  `preview_match_song`, checked for an active `MatchSong` before
+  `sounds.rotate_song()` in `next_song`, and paused/silenced Street School
+  narration in `pause_audio` even when Playlist mode is active; guarded
+  `w == 0 || h == 0` in `options::{scene_box,ui_box,letterbox}`; added
+  `Control::is_person` (local + remote, false in demo) for `view::step_camera`
+  and assigned distinct free pads across disconnected seats in one pass via
+  `resolve_seat_devices`; and included `CAUTION_GAP` in `card::box_pieces`
+  height while bounding dialog rows to `ROW_UP.len()`.
+
 - **Harden netcode lead/budget/lobby-ready/session/roster checks and render strip/tail/hoop-skin guards (`client.rs`, `online.rs`, `server.rs`, `roster.rs`, `session.rs`, `protocol.rs`, `game.rs`, `hires.rs`, `animation.rs`, `court.rs`).**
   Clamped `Client::note_lead`'s step calculation in `i32` and clamped
   `Client::due`'s budget and `lead_guard` jump to `max_prediction`; cleared

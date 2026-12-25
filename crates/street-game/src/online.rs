@@ -1049,6 +1049,7 @@ fn start_from_menu(
             commands.insert_resource(online);
             setup.online = true;
             setup.seats.clear();
+            setup.users.clear();
             setup.demo = false;
         }
         Err(why) => message.0 = why,

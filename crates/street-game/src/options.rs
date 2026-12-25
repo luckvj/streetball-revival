@@ -658,6 +658,9 @@ fn apply(
 /// width)`, when it does not fill the window: the middle 4:3 with
 /// Widescreen off.
 pub fn scene_box(w: u32, h: u32, picture: Picture) -> Option<(u32, u32)> {
+    if w == 0 || h == 0 {
+        return None;
+    }
     (picture == Picture::Standard && w * 3 > h * 4).then(|| {
         let width = h * 4 / 3;
         ((w - width) / 2, width)
@@ -671,6 +674,9 @@ pub fn scene_box(w: u32, h: u32, picture: Picture) -> Option<(u32, u32)> {
 /// of stretching it. A window just past 16:9 (a maximized one, 16:10's
 /// cousins) keeps the 2D across it rather than thin bars at its sides.
 pub fn ui_box(w: u32, h: u32, picture: Picture) -> Option<(u32, u32)> {
+    if w == 0 || h == 0 {
+        return None;
+    }
     if picture == Picture::Standard {
         return scene_box(w, h, picture);
     }
@@ -706,6 +712,9 @@ fn letterbox(
         return;
     };
     let (w, h) = (window.physical_width(), window.physical_height());
+    if w == 0 || h == 0 {
+        return;
+    }
     let shown = picture(Some(&o), over.as_deref());
     let viewport = |b: Option<(u32, u32)>| {
         b.map(|(x, width)| Viewport {
@@ -960,5 +969,17 @@ mod tests {
             Picture::Anamorphic
         );
         assert_eq!(picture(Some(&Options(o)), None), Picture::Wide);
+    }
+
+    #[test]
+    fn viewport_boxes_guard_zero_dimensions() {
+        for pic in [Picture::Standard, Picture::Anamorphic, Picture::Wide] {
+            assert_eq!(scene_box(0, 0, pic), None);
+            assert_eq!(scene_box(0, 720, pic), None);
+            assert_eq!(scene_box(1280, 0, pic), None);
+            assert_eq!(ui_box(0, 0, pic), None);
+            assert_eq!(ui_box(0, 720, pic), None);
+            assert_eq!(ui_box(1280, 0, pic), None);
+        }
     }
 }

@@ -817,7 +817,8 @@ fn preview_menu_song(
             let Some(song) = sounds.songs.get(index) else {
                 return;
             };
-            if let Some((path_song, _link)) = crate::song::load(&mut disc.iso, song, 0) {
+            if let Some((path_song, mut link)) = crate::song::load(&mut disc.iso, song, 0) {
+                link.opened(0, true);
                 info!("audio: preview {}", song.title);
                 for entity in &playing {
                     commands.entity(entity).despawn();
@@ -884,6 +885,7 @@ fn preview_match_song(
         ResMut<Assets<crate::song::PathSong>>,
     ),
     settings: Res<AudioSettings>,
+    sim: Option<Res<Sim>>,
     playing: Query<Entity, With<MatchSong>>,
 ) {
     let Some(track) = preview.0.take() else {
@@ -919,7 +921,8 @@ fn preview_match_song(
             };
             sounds.path_song = index as i32 + 1;
             sounds.current = Some(song.clone());
-            if let Some((path_song, link)) = crate::song::load(&mut disc.iso, &song, 0) {
+            if let Some((path_song, mut link)) = crate::song::load(&mut disc.iso, &song, 0) {
+                link.opened(sim.as_deref().map_or(0, |s| s.world.tick), true);
                 info!("audio: preview {}", song.title);
                 for entity in &playing {
                     commands.entity(entity).despawn();
@@ -1343,6 +1346,9 @@ fn next_song(
     if !link.as_ref().is_some_and(|l| l.next) {
         return;
     }
+    let Some(owner) = playing.iter().next() else {
+        return;
+    };
     let previous = sounds.current.clone();
     let (Some(path), Some((song, seed))) = (disc_path, sounds.rotate_song()) else {
         if let Some(link) = link.as_mut() {
@@ -1350,9 +1356,6 @@ fn next_song(
             link.opened(sim.world.tick, true);
         }
         sounds.current = previous;
-        return;
-    };
-    let Some(owner) = playing.iter().next() else {
         return;
     };
     let slot = Loading::default();
@@ -2818,6 +2821,7 @@ fn pause_audio(
         Has<crate::sfx::MenuSfxBus>,
     )>,
     sounds: Res<Sounds>,
+    run: Option<Res<story::Running>>,
     sim: Option<Res<Sim>>,
     mut manager: ResMut<SpeechManager>,
     mut was: Local<bool>,
@@ -2835,7 +2839,8 @@ fn pause_audio(
     let (mut silence, mut stop) = (false, false);
     if manager.initialised() {
         if paused.on {
-            if sounds.interactive {
+            let school = run.is_some_and(|r| matches!(r.0, Some(story::Run::School(_))));
+            if sounds.interactive || school {
                 manager.pause(true);
                 silence = true;
             }
@@ -4338,5 +4343,60 @@ mod rotation_tests {
             ),
             Some(cue::MENU_CHANGE)
         );
+    }
+
+    #[test]
+    fn pause_audio_pauses_school_narration_in_playlist_mode() {
+        let mut app = App::new();
+        app.insert_resource(SpeechManager {
+            initialised: true,
+            up: true,
+            ..Default::default()
+        })
+        .insert_resource(Sounds {
+            interactive: false,
+            ..Default::default()
+        })
+        .insert_resource(story::Running(Some(story::Run::School(0))))
+        .init_resource::<Paused>()
+        .add_systems(Update, pause_audio);
+        app.world_mut().resource_mut::<Paused>().on = true;
+        app.update();
+        assert!(app.world().resource::<SpeechManager>().paused);
+    }
+
+    #[test]
+    fn next_song_without_playing_entity_does_not_rotate_song() {
+        let mut app = App::new();
+        let mut sounds = Sounds {
+            interactive: true,
+            songs: pathsong(4),
+            ..Default::default()
+        };
+        sounds.trax(0, true, false);
+        sounds.path_song = 1;
+        let hoop = |x: f32| street_sim::Hoop {
+            rim: [x, 11.75, 0.0],
+            rim_radius: 0.75,
+        };
+        let world = street_sim::World::new(
+            [hoop(37.0), hoop(-37.0)],
+            vec![street_sim::Player::new(0, [0.0, 0.0], 0.0)],
+            street_sim::Rules::default(),
+            1,
+        );
+        app.insert_resource(sounds)
+            .insert_resource(crate::song::MusicLink::test_with_next())
+            .insert_resource(crate::game::Sim {
+                world,
+                inputs: Vec::new(),
+                call: String::new(),
+                pass_style: Vec::new(),
+            })
+            .init_resource::<AudioSettings>()
+            .init_resource::<Assets<crate::song::PathSong>>()
+            .add_systems(Update, next_song);
+        app.update();
+        assert_eq!(app.world().resource::<Sounds>().path_song, 1);
     }
 }

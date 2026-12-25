@@ -125,7 +125,7 @@ pub fn record_match(
     setup: &MatchSetup,
     winner: usize,
 ) {
-    if setup.demo {
+    if setup.demo || setup.online {
         return;
     }
     let side_of = |i: usize| world.players.get(i).map_or(0, |p| p.team);
@@ -251,6 +251,12 @@ mod tests {
         setup.demo = true;
         record_match(&mut story, &w, &stats, &setup, 0);
         assert_eq!(story.records.users[0].losses, 1);
+        // An online game counts for nothing either.
+        setup.demo = false;
+        setup.online = true;
+        record_match(&mut story, &w, &stats, &setup, 0);
+        assert_eq!(story.records.users[0].losses, 1);
+        setup.online = false;
         // A game won with the rim torn off counts a busted rim for the
         // winners only (`0x1df244..0x1df264`), never shown.
         setup.demo = false;

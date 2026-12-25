@@ -4992,7 +4992,7 @@ pub fn step_camera(
         }
     }
     let seated: Vec<bool> = (0..sim.world.players.len())
-        .map(|i| control.as_ref().is_some_and(|c| c.seat_of(i).is_some()))
+        .map(|i| control.as_ref().is_some_and(|c| c.is_person(i)))
         .collect();
     let tick = CameraTick {
         world: &sim.world,

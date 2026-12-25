@@ -164,6 +164,13 @@ impl Control {
         self.seats.iter().find(|s| s.player == player)
     }
 
+    /// Whether a local or remote person controls `player` (always false in demo).
+    pub fn is_person(&self, player: usize) -> bool {
+        !self.demo
+            && (self.seats.iter().any(|s| s.player == player)
+                || self.remote.iter().any(|r| r.player == player))
+    }
+
     /// Whether more than one person plays: the HUD numbers them then.
     pub fn several(&self) -> bool {
         self.seats.len() + self.remote.len() > 1
@@ -302,24 +309,33 @@ fn sample(
 /// drives him. With several people each keeps his own; a seat whose pad
 /// went away (unplugged, or back under a new id) takes a pad no other
 /// seat holds. `pads`: the connected pads.
-fn seat_device(seats: &[Option<Device>], k: usize, pads: &[Entity]) -> Option<Device> {
+fn resolve_seat_devices(seats: &[Option<Device>], pads: &[Entity]) -> Vec<Option<Device>> {
     if seats.len() <= 1 {
-        return None;
+        return vec![None; seats.len()];
     }
-    let mine = seats.get(k).copied().flatten();
-    let Some(Device::Pad(e)) = mine else {
-        return mine;
-    };
-    if pads.contains(&e) {
-        return mine;
-    }
+    let connected_owned: Vec<Entity> = seats
+        .iter()
+        .filter_map(|s| match *s {
+            Some(Device::Pad(e)) if pads.contains(&e) => Some(e),
+            _ => None,
+        })
+        .collect();
     let mut free: Vec<Entity> = pads
         .iter()
         .copied()
-        .filter(|&p| !seats.contains(&Some(Device::Pad(p))))
+        .filter(|p| !connected_owned.contains(p))
         .collect();
     free.sort();
-    free.first().map(|&p| Device::Pad(p)).or(mine)
+    let mut free_iter = free.into_iter();
+    seats
+        .iter()
+        .map(|&mine| match mine {
+            Some(Device::Pad(e)) if !pads.contains(&e) => {
+                free_iter.next().map(Device::Pad).or(mine)
+            }
+            _ => mine,
+        })
+        .collect()
 }
 
 /// `FUN_00171920` for each actor: off the screen when his point, his
@@ -405,8 +421,9 @@ pub fn read(
     };
     let devices: Vec<Option<Device>> = control.seats.iter().map(|s| s.device).collect();
     let pads: Vec<Entity> = gamepads.iter().map(|(e, _)| e).collect();
+    let resolved = resolve_seat_devices(&devices, &pads);
     for (k, seat) in control.seats.iter_mut().enumerate() {
-        let device = seat_device(&devices, k, &pads);
+        let device = resolved[k];
         let s = sample(&keys, &gamepads, device);
         // The player's controller layout (Options → Controller Layout).
         let layout = layouts[seat.number.min(MAX_SEATS - 1)];
@@ -498,20 +515,24 @@ mod tests {
     #[test]
     fn a_lone_seat_plays_on_every_controller() {
         let pad = |n: u32| Entity::from_raw_u32(n).unwrap();
-        assert_eq!(seat_device(&[Some(Device::Keyboard)], 0, &[pad(3)]), None);
-        assert_eq!(seat_device(&[Some(Device::Pad(pad(3)))], 0, &[]), None);
+        assert_eq!(
+            resolve_seat_devices(&[Some(Device::Keyboard)], &[pad(3)]),
+            vec![None]
+        );
+        assert_eq!(
+            resolve_seat_devices(&[Some(Device::Pad(pad(3)))], &[]),
+            vec![None]
+        );
         let two = [Some(Device::Keyboard), Some(Device::Pad(pad(3)))];
-        assert_eq!(seat_device(&two, 0, &[pad(3)]), Some(Device::Keyboard));
-        assert_eq!(seat_device(&two, 1, &[pad(3)]), Some(Device::Pad(pad(3))));
+        assert_eq!(
+            resolve_seat_devices(&two, &[pad(3)]),
+            vec![Some(Device::Keyboard), Some(Device::Pad(pad(3)))]
+        );
         // Pad 3 came back as pad 9: its seat takes it; pad 4 is held.
         let gone = [Some(Device::Pad(pad(4))), Some(Device::Pad(pad(3)))];
         assert_eq!(
-            seat_device(&gone, 1, &[pad(4), pad(9)]),
-            Some(Device::Pad(pad(9)))
-        );
-        assert_eq!(
-            seat_device(&gone, 0, &[pad(4), pad(9)]),
-            Some(Device::Pad(pad(4)))
+            resolve_seat_devices(&gone, &[pad(4), pad(9)]),
+            vec![Some(Device::Pad(pad(4))), Some(Device::Pad(pad(9)))]
         );
     }
 
@@ -608,5 +629,57 @@ mod tests {
             .unwrap();
         assert!(p);
         assert_eq!(who, Some(Device::Keyboard));
+    }
+
+    #[test]
+    fn is_person_covers_local_and_remote_and_excludes_demo() {
+        let mut c = Control::new(&[(Device::Keyboard, 0)], false, &world());
+        c.remote.push(Remote {
+            number: 1,
+            team: 1,
+            player: 3,
+        });
+        assert!(c.is_person(0));
+        assert!(c.is_person(3));
+        assert!(!c.is_person(1));
+        c.demo = true;
+        assert!(!c.is_person(0));
+        assert!(!c.is_person(3));
+    }
+
+    #[test]
+    fn resolve_seat_devices_assigns_distinct_free_pads() {
+        let mut w = bevy::ecs::world::World::new();
+        let old1 = w.spawn_empty().id();
+        let old2 = w.spawn_empty().id();
+        let kept = w.spawn_empty().id();
+        let free1 = w.spawn_empty().id();
+        let free2 = w.spawn_empty().id();
+        let seats = [
+            Some(Device::Pad(old1)),
+            Some(Device::Pad(old2)),
+            Some(Device::Pad(kept)),
+        ];
+        let mut sorted_free = [free1, free2];
+        sorted_free.sort();
+        let got = resolve_seat_devices(&seats, &[kept, free2, free1]);
+        assert_eq!(
+            got,
+            vec![
+                Some(Device::Pad(sorted_free[0])),
+                Some(Device::Pad(sorted_free[1])),
+                Some(Device::Pad(kept)),
+            ]
+        );
+        // Only one free pad for two disconnected seats: second does not steal first's.
+        let one_free = resolve_seat_devices(&seats, &[kept, free1]);
+        assert_eq!(
+            one_free,
+            vec![
+                Some(Device::Pad(free1)),
+                Some(Device::Pad(old2)),
+                Some(Device::Pad(kept)),
+            ]
+        );
     }
 }

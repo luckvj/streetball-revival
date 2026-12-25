@@ -680,6 +680,10 @@ pub fn pieces(
     )
 }
 
+fn words_height(mh: f32, caution_h: Option<f32>) -> f32 {
+    mh + caution_h.map_or(0.0, |h| CAUTION_GAP + h)
+}
+
 /// The card widget's dialog (`FUN_00259380`, `FUN_0025a400`) with these
 /// words, caution and rows, `lit` lit; also the widget's own questions
 /// (Game Data's deletes, `FUN_002278c0`).
@@ -717,7 +721,7 @@ pub fn box_pieces(
     let (message, mw, mh) = block(message);
     let caution = caution.map(block);
     let widest = caution.as_ref().map_or(mw, |c| mw.max(c.1));
-    let words_h = mh + caution.as_ref().map_or(0.0, |c| c.2);
+    let words_h = words_height(mh, caution.as_ref().map(|c| c.2));
     let rect = dialog_rect(widest, words_h, rows.len());
     if dim > 0.0 {
         let mut p = Piece::new(gm.white.clone(), Rect::new(0.0, 0.0, 640.0, 480.0));
@@ -754,7 +758,7 @@ pub fn box_pieces(
     }
     let mut stars = Vec::new();
     let first = ROW_UP.len() - rows.len().min(ROW_UP.len());
-    for (k, row) in rows.iter().enumerate() {
+    for (k, row) in rows.iter().take(ROW_UP.len()).enumerate() {
         let spot = RowSpot {
             at: Vec2::new(cx, rect.max.y - ROW_UP[first + k]),
             font: FONT,
@@ -982,5 +986,15 @@ mod tests {
         f.tick(times::CHECK + 1.0);
         assert_eq!(f.shows, Shows::SaveAgain);
         assert!(f.work().is_none());
+    }
+
+    #[test]
+    fn words_height_includes_caution_gap_and_row_count_is_bounded() {
+        assert_eq!(words_height(20.0, None), 20.0);
+        assert_eq!(words_height(20.0, Some(12.0)), 20.0 + CAUTION_GAP + 12.0);
+        let many = vec!["row".to_string(); ROW_UP.len() + 3];
+        let first = ROW_UP.len() - many.len().min(ROW_UP.len());
+        assert_eq!(first, 0);
+        assert_eq!(many.iter().take(ROW_UP.len()).count(), ROW_UP.len());
     }
 }
