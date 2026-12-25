@@ -761,6 +761,11 @@ impl Career {
         self.games / 6 + 1
     }
 
+    /// Be A Legend finished in this career: every event cleared.
+    pub fn legend_complete(&self) -> bool {
+        (0..EVENTS.len()).all(|ev| self.cleared(ev))
+    }
+
     fn encode(&self, out: &mut Vec<u8>) {
         for v in [self.games, self.wins, self.losses] {
             out.extend_from_slice(&v.to_le_bytes());
@@ -1775,7 +1780,8 @@ impl Story {
         let school =
             self.school_trophy || (!self.school_profile_selected && self.school & all == all);
         let league = self.league_rewarded;
-        let legend = self.legend_complete();
+        let legend =
+            self.legend_complete() || self.careers.iter().flatten().any(Career::legend_complete);
         let legendary = self.reputation_level() == REP_MAX_LEVEL
             || self
                 .careers
@@ -4268,5 +4274,28 @@ mod tests {
         s.reward_points = 100;
         assert!(!s.buy(17, 1000, CardGrant::Player(153)));
         assert_eq!(s.owned.iter().filter(|&&c| c == 17).count(), 0);
+    }
+
+    #[test]
+    fn completed_career_keeps_legend_and_vol2_trophies_after_switching() {
+        let mut s = Story::default();
+        assert!(s.start_career(0, 200));
+        for (ev, spec) in EVENTS.iter().enumerate() {
+            match spec.kind {
+                EventKind::Pickup => s.progress[ev] = spec.target.max(0) as u8,
+                EventKind::Tournament => s.tournament_cleared |= 1 << ev,
+                EventKind::StreetChallenge => s.street_cleared |= 1 << street_ordinal(ev),
+            }
+        }
+        s.reputation = i16::from(REP_MAX_LEVEL) * REP_LEVEL_SIZE;
+        s.school_trophy = true;
+        s.league_rewarded = true;
+        assert_eq!(s.trophies(), [true, true, true, true]);
+        // Switching to a fresh career preserves the earned trophies and unlocks card 34.
+        assert!(s.start_career(1, 201));
+        assert!(!s.legend_complete());
+        assert_eq!(s.trophies(), [true, true, true, true]);
+        assert!(!s.trophy_rewards().is_empty());
+        assert!(s.owned.contains(&34));
     }
 }

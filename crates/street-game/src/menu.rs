@@ -4158,8 +4158,9 @@ fn start_event(
         message.0 = "Locked. Earn more progress points first".into();
         return;
     }
-    // The career's person, on the career's side (`story::CAREER_SIDE`).
-    seat_league_user(setup, device);
+    // The career's person, on the career's side (`story::CAREER_SIDE`),
+    // without carrying over a Pick Up user name into Be A Legend.
+    seat_career_user(setup, device);
     let mut local = crate::session::Session::pinned(setup.seed);
     let session = session.unwrap_or(&mut local);
     match story::prepare(ev, &save.story, disc, setup, session) {
@@ -4187,8 +4188,18 @@ fn start_league_match(
     }
 }
 
-/// League Challenge and Be A Legend runs belong to the person who entered the
-/// mode. Retain that controller's name, and seat only that selected person
+/// Be A Legend belongs to the device that entered the mode, seated on
+/// `story::CAREER_SIDE` with no named user (its finish goes to Street
+/// Legends, not High Scores).
+fn seat_career_user(setup: &mut MatchSetup, device: Device) {
+    setup.seats = vec![(device, story::CAREER_SIDE)];
+    setup.users = vec![None];
+    setup.online = false;
+    setup.demo = setup.watch;
+}
+
+/// League Challenge runs belong to the person who entered the mode.
+/// Retain that controller's name, and seat only that selected person
 /// on the side those modes give the person's team (`story::CAREER_SIDE`;
 /// the School moves the seat to its own side 1 too).
 fn seat_league_user(setup: &mut MatchSetup, device: Device) {
@@ -5077,6 +5088,26 @@ fn trax_keys(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OptionsBack {
+    AskCancel,
+    SaveAndLeave,
+    Leave,
+}
+
+fn options_back_action(
+    before: &street_sim::records::Settings,
+    now: &street_sim::records::Settings,
+) -> OptionsBack {
+    if options::changed(before, now) {
+        OptionsBack::AskCancel
+    } else if options::pc_changed(before, now) {
+        OptionsBack::SaveAndLeave
+    } else {
+        OptionsBack::Leave
+    }
+}
+
 fn options_keys(
     input: &MenuInput,
     menus: &mut Menus,
@@ -5162,12 +5193,14 @@ fn options_keys(
         return;
     }
     if input.back() {
-        if options::changed(&before, &now) {
-            menus.push(Page::OptionsAsk, 1);
-        } else {
-            menus.options_before = None;
-            menus.options_top = 0;
-            menus.stack.pop();
+        match options_back_action(&before, &now) {
+            OptionsBack::AskCancel => menus.push(Page::OptionsAsk, 1),
+            OptionsBack::SaveAndLeave => leave(menus, save, opts, sound, setup),
+            OptionsBack::Leave => {
+                menus.options_before = None;
+                menus.options_top = 0;
+                menus.stack.pop();
+            }
         }
         return;
     }
@@ -9906,5 +9939,42 @@ mod tests {
             &[UserStage::Ready],
             Device::Keyboard
         ));
+    }
+
+    #[test]
+    fn options_back_saves_pc_changes_and_career_seat_clears_users() {
+        let before = street_sim::records::Settings::default();
+        assert_eq!(options_back_action(&before, &before), OptionsBack::Leave);
+
+        let pc = street_sim::records::Settings {
+            wide: !before.wide,
+            ..before
+        };
+        assert_eq!(options_back_action(&before, &pc), OptionsBack::SaveAndLeave);
+
+        let game = street_sim::records::Settings {
+            replays: u8::from(before.replays == 0),
+            ..before
+        };
+        assert_eq!(options_back_action(&before, &game), OptionsBack::AskCancel);
+
+        let mut setup = MatchSetup {
+            teams: [0, 1],
+            lineups: [[0, 1, 2], [3, 4, 5]],
+            court: String::new(),
+            rules: street_sim::Rules::default(),
+            seed: 0,
+            demo: true,
+            watch: false,
+            seats: vec![(Device::Keyboard, 0)],
+            users: vec![Some("ACE".into())],
+            online: true,
+            actor_order: false,
+        };
+        seat_career_user(&mut setup, Device::Keyboard);
+        assert_eq!(setup.seats, vec![(Device::Keyboard, story::CAREER_SIDE)]);
+        assert_eq!(setup.users, vec![None]);
+        assert!(!setup.online);
+        assert!(!setup.demo);
     }
 }

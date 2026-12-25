@@ -2260,6 +2260,7 @@ fn results(
         let mut notes: Vec<String> = Vec::new();
         let mut kind = crate::boards::Kind::Match;
         let reputation_before = save.story.reputation;
+        let rep_level_before = save.story.reputation_level();
         let lesson = matches!(running.0, Some(story::Run::School(_)));
         let pickup = running.0.is_none();
         *was_pickup = pickup && !lesson && !setup.online;
@@ -2425,8 +2426,12 @@ fn results(
             }
         }
         // The game in the users' records and the High Scores (not a
-        // lesson's practice).
-        if !lesson && lesson_passed.0.is_none() {
+        // lesson's practice or a Be A Legend game).
+        if !matches!(
+            kind,
+            crate::boards::Kind::Lesson | crate::boards::Kind::Legend(_)
+        ) && lesson_passed.0.is_none()
+        {
             crate::highscores::record_match(&mut save.story, &sim.world, &stats, &setup, winner);
         }
         // Street Milestones the game itself completes, then each one's
@@ -2512,6 +2517,7 @@ fn results(
             shown,
             notes,
             reputation: save.story.reputation.cmp(&reputation_before),
+            reputation_level_up: save.story.reputation_level() > rep_level_before,
             star: save.story.crew.first().map(|&r| usize::from(r)),
             nickname: usize::try_from(save.story.nickname_id).ok(),
         };

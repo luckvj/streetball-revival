@@ -315,6 +315,8 @@ pub struct Report {
     pub notes: Vec<String>,
     /// How the reputation moved, when the level did not change.
     pub reputation: std::cmp::Ordering,
+    /// Whether the reputation level increased in this match.
+    pub reputation_level_up: bool,
     /// Be A Legend's star (a player record).
     pub star: Option<usize>,
     pub nickname: Option<usize>,
@@ -559,30 +561,8 @@ fn hookups(report: &Report, disc: &Disc, gm: &Gm) -> Vec<Item> {
                 starred: false,
             });
         }
-        let level_up = report
-            .shown
-            .iter()
-            .any(|n| matches!(n, Notice::Reputation(_)))
-            && report.reputation == std::cmp::Ordering::Equal;
-        if level_up {
-            // A new level: its ten progress points (`DAT_00460a78`).
-            out.push(Item {
-                label: Some(Line::new(gm.text(0x5d04).replace("%1d", "10"), 3, LABEL)),
-                gap: 4.0,
-                value: Line::new(gm.text(0x5d05).replace("%1s", gm.text(0x5d0f)), 2, LABEL),
-                starred: false,
-            });
-        } else if report
-            .shown
-            .iter()
-            .any(|n| matches!(n, Notice::Reputation(_)))
-        {
-            let id = if report.reputation == std::cmp::Ordering::Less {
-                0x5d0c
-            } else {
-                0x5d0b
-            };
-            out.push(Item::alone(gm.text(id)));
+        if let Some(item) = reputation_item(report, gm) {
+            out.push(item);
         }
     }
     if !legend
@@ -596,6 +576,32 @@ fn hookups(report: &Report, disc: &Disc, gm: &Gm) -> Vec<Item> {
         ));
     }
     out
+}
+
+fn reputation_item(report: &Report, gm: &Gm) -> Option<Item> {
+    if !report
+        .shown
+        .iter()
+        .any(|n| matches!(n, Notice::Reputation(_)))
+    {
+        return None;
+    }
+    if report.reputation_level_up {
+        // A new level: its ten progress points (`DAT_00460a78`).
+        Some(Item {
+            label: Some(Line::new(gm.text(0x5d04).replace("%1d", "10"), 3, LABEL)),
+            gap: 4.0,
+            value: Line::new(gm.text(0x5d05).replace("%1s", gm.text(0x5d0f)), 2, LABEL),
+            starred: false,
+        })
+    } else {
+        let id = if report.reputation == std::cmp::Ordering::Less {
+            0x5d0c
+        } else {
+            0x5d0b
+        };
+        Some(Item::alone(gm.text(id)))
+    }
 }
 
 fn line_height(look: &Look, font: usize) -> f32 {
@@ -1958,5 +1964,52 @@ mod tests {
         assert_eq!(join_name("Stretch", " ", "\n"), "Stretch");
         assert_eq!(join_name("", "Stretch", " "), "Stretch");
         assert_eq!(join_name(" ", "Stretch", "\n"), "Stretch");
+    }
+
+    #[test]
+    fn reputation_item_uses_level_up_flag_not_equal_ordering() {
+        let mut texts = HashMap::new();
+        let mut words = vec![String::new(); 0x10];
+        words[0x04] = "+%1d Progress Points".into();
+        words[0x05] = "For %1s".into();
+        words[0x0b] = "REP UP".into();
+        words[0x0c] = "REP DOWN".into();
+        words[0x0f] = "Level Up".into();
+        texts.insert("bealegendrewards2.txt".into(), words);
+        let gm = Gm {
+            layouts: Vec::new(),
+            texts,
+            white: Handle::default(),
+            stars: None,
+            stars_image: None,
+            panel: None,
+            bars: None,
+            tile: None,
+            frame: None,
+        };
+        let make = |reputation, reputation_level_up| Report {
+            kind: Kind::Legend(0),
+            shown: vec![Notice::Reputation(1)],
+            notes: Vec::new(),
+            reputation,
+            reputation_level_up,
+            star: None,
+            nickname: None,
+        };
+        let up = reputation_item(&make(std::cmp::Ordering::Greater, true), &gm).unwrap();
+        assert_eq!(
+            up.label.as_ref().map(|l| l.text.as_str()),
+            Some("+10 Progress Points")
+        );
+        assert_eq!(up.value.text, "For Level Up");
+        assert!(!up.starred);
+
+        let gained = reputation_item(&make(std::cmp::Ordering::Greater, false), &gm).unwrap();
+        assert_eq!(gained.value.text, "REP UP");
+        assert!(gained.starred);
+
+        let lost = reputation_item(&make(std::cmp::Ordering::Less, false), &gm).unwrap();
+        assert_eq!(lost.value.text, "REP DOWN");
+        assert!(lost.starred);
     }
 }

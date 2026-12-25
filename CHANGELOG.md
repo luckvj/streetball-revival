@@ -5,6 +5,14 @@ its version's part.
 
 ## Unreleased
 
+- **Preserve completed career trophies, clear stale Be A Legend users, fix Reputation level-up hookups, and save PC Settings on Back (`story.rs`, `menu.rs`, `boards.rs`, `game.rs`).**
+  Checked all saved Be A Legend career slots in `Story::trophies` so
+  completing Be A Legend in one career keeps its trophy and the fourth trophy
+  after switching careers, stopped carrying Pick Up named users into Be A
+  Legend (`seat_career_user`) and guarded `highscores::record_match` off
+  `Kind::Legend`, added `reputation_level_up` to `boards::Report` so Be A
+  Legend hookups show `+10 Progress Points` on level-up instead of checking
+  `Ordering::Equal`, and saved Options on Back when only PC Settings changed.
 - **Reset Street School overlays and mode rules, keep rematch card saves, and gate User Setup cheats (`game.rs`, `school.rs`, `menu.rs`, `myrules.rs`).**
   Cleared `school_prompt::Page`, `Prompt`, and `audio::Narration` on match
   entry and gated School overlay systems on `Run::School`, removed premature
