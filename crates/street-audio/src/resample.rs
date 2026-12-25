@@ -19,7 +19,7 @@ pub struct Resampler {
     /// Input frames per output frame, 16.16.
     step: u32,
     /// The point read's fraction past `s0`, 16.16.
-    pos: u32,
+    pos: u64,
     s0: [f32; 2],
     s1: [f32; 2],
     started: bool,
@@ -28,8 +28,13 @@ pub struct Resampler {
 
 impl Resampler {
     pub fn new(from: u32, to: u32) -> Self {
+        let step = if from == 0 {
+            0
+        } else {
+            ((u64::from(from) << 16) / u64::from(to.max(1))).clamp(1, u64::from(u32::MAX)) as u32
+        };
         Self {
-            step: ((u64::from(from) << 16) / u64::from(to.max(1))) as u32,
+            step,
             pos: 0,
             s0: [0.0; 2],
             s1: [0.0; 2],
@@ -41,6 +46,9 @@ impl Resampler {
     /// The next output frame, pulling input frames from `input` as needed;
     /// `None` once the input has ended.
     pub fn next(&mut self, mut input: impl FnMut() -> Option<[f32; 2]>) -> Option<[f32; 2]> {
+        if self.step == 0 {
+            return None;
+        }
         if !self.started {
             self.started = true;
             self.s0 = input()?;
@@ -67,7 +75,7 @@ impl Resampler {
             return None;
         }
         let frac = self.pos as f32 / 65536.0;
-        self.pos += self.step;
+        self.pos = self.pos.saturating_add(u64::from(self.step));
         Some([
             self.s0[0] + (self.s1[0] - self.s0[0]) * frac,
             self.s0[1] + (self.s1[1] - self.s0[1]) * frac,
@@ -125,5 +133,13 @@ mod tests {
         let out = convert(&input, MIXER_RATE, MIXER_RATE);
         assert_eq!(out.len(), 1000);
         assert!(out.iter().zip(&input).all(|(a, b)| *a == b[0]));
+    }
+
+    #[test]
+    fn extreme_and_zero_rates_terminate_without_overflow() {
+        let input = [[0.25f32; 2]; 4];
+        assert!(convert(&input, 0, 48_000).is_empty());
+        assert!(!convert(&input, 1, 100_000).is_empty());
+        assert!(!convert(&input, u32::MAX, 1).is_empty());
     }
 }

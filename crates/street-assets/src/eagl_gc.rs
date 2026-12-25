@@ -46,6 +46,7 @@ const FAN: u8 = 0xa0;
 const RECORD_REACH: u32 = 0x140;
 /// More blend rows than GX has matrix slots (10) would be corrupt.
 const MAX_ROWS: u32 = 64;
+const MAX_BATCHES: u32 = 4096;
 
 #[derive(Clone, Copy, Debug)]
 struct Stream {
@@ -83,10 +84,17 @@ pub fn parse(b: &[u8]) -> Result<Model> {
         .get("Coordinates")
         .ok_or_else(|| Error::format("GameCube model has no Coordinates streams"))?;
     let batch_at: HashMap<usize, u32> = coords.iter().map(|(&b, s)| (s.at, b)).collect();
-    let batches = coords.keys().max().map_or(0, |&m| m as usize + 1);
+    let batches = coords
+        .keys()
+        .max()
+        .and_then(|&m| usize::try_from(m).ok()?.checked_add(1))
+        .unwrap_or(0)
+        .min(MAX_BATCHES as usize);
     let mut batch_sizes = vec![0u16; batches];
     for (&b, s) in coords {
-        batch_sizes[b as usize] = s.count.min(u16::MAX as usize) as u16;
+        if let Some(slot) = batch_sizes.get_mut(b as usize) {
+            *slot = s.count.min(u16::MAX as usize) as u16;
+        }
     }
 
     // Vertex arrays can start with a byte that looks like a draw command
@@ -222,6 +230,9 @@ fn parse_v1(obj: &Object) -> Result<Model> {
     let mut batches = Vec::new();
     let mut seen = HashSet::new();
     for (a, list) in lists {
+        if a < 28 {
+            continue;
+        }
         let (Some(np), Some(nn), Some(nu)) = (word(a - 28), word(a - 20), word(a - 12)) else {
             continue;
         };
@@ -243,16 +254,16 @@ fn parse_v1(obj: &Object) -> Result<Model> {
                     .is_some_and(|&s| obj.symbols[s].name.contains("EAGLAnimationBuffer"))
             })
             .and_then(|at| {
-                let count = word(at + 4)?;
-                let rows = *obj.pointers.get(&(at + 8))? as usize;
+                let count = at.checked_add(4).and_then(word)?;
+                let rows = *at.checked_add(8).and_then(|o| obj.pointers.get(&o))? as usize;
                 if count == 0 || count > MAX_ROWS {
                     return None;
                 }
                 read_rows(data, rows, count as usize)
             });
-        let texture = obj
-            .pointers
-            .get(&(a + 8))
+        let texture = a
+            .checked_add(8)
+            .and_then(|o| obj.pointers.get(&o))
             .and_then(|t| tar_at.get(t).cloned());
         let n = np as usize;
         batches.push(Batch {
@@ -541,23 +552,38 @@ fn stream_tables(obj: &Object) -> HashMap<String, HashMap<u32, Stream>> {
         if !matches!(name.as_str(), "Coordinates" | "Normals" | "UV") {
             continue;
         }
-        let Ok(n) = bytes::u32_be(data, off as usize + 4) else {
+        let Some(n_off) = off.checked_add(4) else {
             continue;
         };
-        if n == 0 || n > 4096 {
+        let Ok(n) = bytes::u32_be(data, n_off as usize) else {
+            continue;
+        };
+        if n == 0 || n > MAX_BATCHES {
             continue;
         }
         let mut entries = HashMap::new();
         for k in 0..n {
-            let e = off as usize + 8 + 16 * k as usize;
+            let Some(e_u32) = off
+                .checked_add(8)
+                .and_then(|o| o.checked_add(16u32.checked_mul(k)?))
+            else {
+                break;
+            };
+            let Some(ptr_off) = e_u32.checked_add(12) else {
+                break;
+            };
+            let e = e_u32 as usize;
             let (Ok(batch), Ok(count), Ok(size), Some(&at)) = (
                 bytes::u32_be(data, e),
                 bytes::u16_be(data, e + 4),
                 bytes::u32_be(data, e + 8),
-                obj.pointers.get(&(e as u32 + 12)),
+                obj.pointers.get(&ptr_off),
             ) else {
                 break;
             };
+            if batch >= MAX_BATCHES {
+                continue;
+            }
             // Sizes are padded to four bytes (301 normals take 1,808, not
             // 1,806), so the element size is the whole part of size / count.
             let count = count as usize;
@@ -815,5 +841,44 @@ mod tests {
             .find_map(|w| display_list(&d, 0, w, counts).ok())
             .unwrap();
         assert_eq!(prims[0].1, vec![[0, 0, 0, 0], [0, 1, 1, 1]]);
+    }
+
+    #[test]
+    fn parse_v1_and_stream_tables_reject_underflow_and_huge_batch_ids() {
+        let mut data = vec![0u8; 64];
+        data[0] = STRIP;
+        let mut pointers = HashMap::new();
+        pointers.insert(8u32, 0u32);
+        let obj = Object {
+            data: &data,
+            data_index: 0,
+            symbols: Vec::new(),
+            pointers,
+            externals: HashMap::new(),
+        };
+        assert!(parse_v1(&obj).is_err());
+
+        let mut st_data = vec![0u8; 40];
+        st_data[4..8].copy_from_slice(&1u32.to_be_bytes());
+        st_data[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
+        st_data[12..14].copy_from_slice(&1u16.to_be_bytes());
+        st_data[16..20].copy_from_slice(&12u32.to_be_bytes());
+        st_data[24..36].copy_from_slice(b"Coordinates\0");
+        let mut st_ptrs = HashMap::new();
+        st_ptrs.insert(0u32, 24u32);
+        st_ptrs.insert(20u32, 0u32);
+        let st_obj = Object {
+            data: &st_data,
+            data_index: 0,
+            symbols: Vec::new(),
+            pointers: st_ptrs,
+            externals: HashMap::new(),
+        };
+        let streams = stream_tables(&st_obj);
+        assert!(
+            streams
+                .get("Coordinates")
+                .is_none_or(|m| !m.contains_key(&u32::MAX))
+        );
     }
 }

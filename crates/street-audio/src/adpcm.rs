@@ -92,7 +92,10 @@ pub fn ea_xa_bank(data: &[u8], samples: usize) -> Vec<i16> {
 }
 
 fn ea_xa_frames(mut ch: EaXa, data: &[u8], start: usize, samples: usize) -> Vec<i16> {
-    let mut out = Vec::with_capacity(samples);
+    let cap = (data.len().saturating_sub(start) / EA_XA_FRAME)
+        .saturating_mul(FRAME_SAMPLES)
+        .min(samples);
+    let mut out = Vec::with_capacity(cap);
     let mut pos = start;
     let mut buf = [0i16; FRAME_SAMPLES];
     while out.len() < samples {
@@ -108,7 +111,10 @@ fn ea_xa_frames(mut ch: EaXa, data: &[u8], start: usize, samples: usize) -> Vec<
 
 /// Decodes `samples` samples of one PS-ADPCM channel starting at `data[0]`.
 pub fn vag(data: &[u8], samples: usize) -> Vec<i16> {
-    let mut out = Vec::with_capacity(samples);
+    let cap = (data.len() / VAG_FRAME)
+        .saturating_mul(FRAME_SAMPLES)
+        .min(samples);
+    let mut out = Vec::with_capacity(cap);
     let (mut h1, mut h2) = (0i32, 0i32);
     for f in data.as_chunks::<VAG_FRAME>().0 {
         if out.len() >= samples {
@@ -163,5 +169,13 @@ mod tests {
         f[0] = 0x0c;
         f[2] = 0x87;
         assert_eq!(vag(&f, 2), vec![7, -8]);
+    }
+
+    #[test]
+    fn oversized_sample_request_caps_capacity() {
+        let huge = usize::MAX / 4;
+        assert!(ea_xa(&[0u8; 4], huge).is_empty());
+        assert!(ea_xa_bank(&[0u8; 4], huge).is_empty());
+        assert!(vag(&[0u8; 4], huge).is_empty());
     }
 }

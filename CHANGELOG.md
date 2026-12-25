@@ -5,6 +5,13 @@ its version's part.
 
 ## Unreleased
 
+- **Harden audio ADPCM, resampler, speech event, and GameCube EAGL parsers (`street-audio/src/adpcm.rs`, `resample.rs`, `speech.rs`, `street-assets/src/eagl_gc.rs`).**
+  Capped `Vec::with_capacity` in `ea_xa_frames` and `vag` by decodable frame
+  count, handled `from == 0` and widened `pos` to `u64` with clamping and
+  saturating adds in `Resampler`, validated `SpeechEvent::parse` root table
+  bounds upfront and checked `line_start` overflow in `SpeechEvent::choose`,
+  and bounded `eagl_gc` offsets and batch indices against `MAX_BATCHES` with
+  checked arithmetic.
 - **Harden simulation snapshot validation across AI, rims, `foot_sync`, replays, block jumps, and `staged_start` (`ai/mod.rs`, `ai/pad.rs`, `ai/defence.rs`, `ai/loose.rs`, `ai/offence.rs`, `rim.rs`, `held.rs`, `replay.rs`, `block.rs`, `validation.rs`).**
   Validated bounded finite AI spots/trick points, `motion.level`, and all `Act`
   variants (clamping levels in `ai/pad.rs` and bounds-checking player indices

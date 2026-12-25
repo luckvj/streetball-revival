@@ -406,6 +406,10 @@ impl SpeechEvent {
     /// Reads root `id` of an event file.
     pub fn parse(evt: &[u8], id: u16) -> Result<Self> {
         let roots = u32_at(evt, 16)? as usize;
+        let table_bytes = roots
+            .checked_mul(2)
+            .ok_or_else(|| unsupported(format!("event {id:#x}: root table overflow")))?;
+        bytes(evt, 24, table_bytes)?;
         let root = (0..roots)
             .find_map(|i| {
                 let at = usize::from(u16_at(evt, 24 + 2 * i).ok()?) * 4;
@@ -558,12 +562,13 @@ impl SpeechEvent {
             }
             let pick = random.mode0_index(candidates.len(), h.slot)?;
             let line = candidates[pick];
+            let start = checked_line_start(h.lines[line].0, sub, h.span)?;
             return Some(Choice {
                 branch,
                 header: index,
                 slot: h.slot,
                 line,
-                start: h.lines[line].0 + sub.map_or(0, |k| u32::from(k) * h.span),
+                start,
             });
         }
         None
@@ -572,6 +577,11 @@ impl SpeechEvent {
 
 /// A chosen line: the branch, the header (its index and table slot) and
 /// the line with its start.
+fn checked_line_start(base: u32, sub: Option<u16>, span: u32) -> Option<u32> {
+    let offset = sub.map_or(Some(0u32), |k| u32::from(k).checked_mul(span))?;
+    base.checked_add(offset)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Choice {
     pub branch: usize,
@@ -2483,5 +2493,15 @@ mod tests {
             })
             .collect();
         assert_eq!(names, ["PassOut.hdr"]);
+    }
+
+    #[test]
+    fn oversized_event_roots_and_line_start_overflow_fail_cleanly() {
+        let mut evt = vec![0u8; 24];
+        evt[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(SpeechEvent::parse(&evt, 0).is_err());
+        assert_eq!(checked_line_start(u32::MAX - 10, Some(2), 10), None);
+        assert_eq!(checked_line_start(100, Some(u16::MAX), u32::MAX), None);
+        assert_eq!(checked_line_start(100, Some(2), 50), Some(200));
     }
 }
