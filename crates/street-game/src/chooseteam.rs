@@ -167,6 +167,9 @@ pub fn position(grid: &[Cell], team: usize) -> usize {
 /// the ends of the grid stop (the top row's up and the bottom row's down
 /// scroll the list, which here is the same as not moving).
 pub fn step(grid: &[Cell], cursor: usize, dx: i32, dy: i32) -> usize {
+    if dx == 0 && dy == 0 {
+        return cursor;
+    }
     let mut at = cursor;
     loop {
         let (col, row) = ((at % COLUMNS) as i32, (at / COLUMNS) as i32);
@@ -834,6 +837,7 @@ mod tests {
         assert_eq!(pick(&g, 1, 30), Some(5));
         assert_eq!(pick(&g, 2, 0), None);
         assert_eq!(position(&g, 5), 1);
+        assert_eq!(step(&g, 2, 0, 0), 2);
     }
 
     #[test]

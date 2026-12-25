@@ -80,12 +80,15 @@ impl NetLooks {
             {
                 return Err(invalid());
             }
-            let (faces, hair, _) = street_assets::db::kit_limits(slot_build(b));
+            let (faces, hair, beards) = street_assets::db::kit_limits(slot_build(b));
             if usize::from(b.look) >= faces
                 || b.hair_style < -1
                 || i32::from(b.hair_style) >= hair as i32
+                || usize::from(b.hair_color) >= street_assets::db::HAIR_COLORS
                 || b.facial_hair_style < -1
-                || b.facial_hair_style > 30
+                || i32::from(b.facial_hair_style) >= beards as i32
+                || usize::from(b.facial_hair_color) >= street_assets::db::FACIAL_HAIR_COLORS
+                || b.icon > 6
                 || b.moves.iter().enumerate().any(|(k, m)| {
                     m.len() > street_sim::story::MOVE_SLOTS[k]
                         || m.iter()
@@ -189,5 +192,62 @@ mod tests {
             };
             assert!(NetLooks::decode(&looks.encode()).is_err());
         }
+    }
+
+    #[test]
+    fn remote_looks_bound_facial_hair_colors_and_icon() {
+        let base = CreatedBaller {
+            height_in: 72,
+            weight_lb: 200,
+            hair_style: -1,
+            hair_color: (street_assets::db::HAIR_COLORS - 1) as u8,
+            facial_hair_style: 21,
+            facial_hair_color: (street_assets::db::FACIAL_HAIR_COLORS - 1) as u8,
+            icon: 6,
+            skills: [40; 7],
+            moves: [vec![3], vec![10], vec![54]],
+            ..Default::default()
+        };
+        let valid = NetLooks {
+            ballers: vec![base.clone()],
+            ..Default::default()
+        };
+        assert!(NetLooks::decode(&valid.encode()).is_ok());
+        for bad in [
+            CreatedBaller {
+                build: 4,
+                female: true,
+                facial_hair_style: 0,
+                ..base.clone()
+            },
+            CreatedBaller {
+                facial_hair_style: 22,
+                ..base.clone()
+            },
+            CreatedBaller {
+                hair_color: street_assets::db::HAIR_COLORS as u8,
+                ..base.clone()
+            },
+            CreatedBaller {
+                facial_hair_color: street_assets::db::FACIAL_HAIR_COLORS as u8,
+                ..base.clone()
+            },
+        ] {
+            let looks = NetLooks {
+                ballers: vec![bad],
+                ..Default::default()
+            };
+            assert!(NetLooks::decode(&looks.encode()).is_err());
+        }
+        // Story::read clamps out-of-range BICN icon bytes to 0..=6 before
+        // NetLooks::decode validates them.
+        let clamped_icon = NetLooks {
+            ballers: vec![CreatedBaller { icon: 7, ..base }],
+            ..Default::default()
+        };
+        assert_eq!(
+            NetLooks::decode(&clamped_icon.encode()).unwrap().ballers[0].icon,
+            6
+        );
     }
 }

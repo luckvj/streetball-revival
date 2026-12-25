@@ -504,25 +504,40 @@ pub fn actor_slots(
     [first, second, third]
 }
 
+/// Whether a database player index may be loaded for a match. Remote career
+/// stars past the local disc's table are allowed online when backed by
+/// `NetLooks` and the disc has the create-a-player template record.
+pub(crate) fn player_allowed(
+    player: usize,
+    player_count: usize,
+    online: bool,
+    remote: Option<&crate::net_looks::NetLooks>,
+) -> bool {
+    if player < player_count {
+        return true;
+    }
+    online
+        && usize::from(street_sim::story::BALLER_RECORDS) < player_count
+        && remote.is_some_and(|r| r.ballers.iter().any(|b| b.record() == player))
+}
+
 /// Read everything the set-up match needs from the disc and put its
 /// resources in place: the scene to spawn, the simulation, the names.
 pub fn load_match(world: &mut World) -> Result<(), Box<dyn std::error::Error>> {
     let mut setup = world.resource::<MatchSetup>().clone();
-    let table = world.resource::<Disc>();
-    if setup.teams.iter().any(|&team| team >= table.teams.len())
-        || setup
-            .lineups
-            .iter()
-            .flatten()
-            .any(|&player| player >= table.players.len())
-    {
-        return Err("The match references a team or player outside this disc's database.".into());
-    }
     let remote = if setup.online {
         world.get_resource::<crate::net_looks::NetLooks>().cloned()
     } else {
         None
     };
+    let table = world.resource::<Disc>();
+    if setup.teams.iter().any(|&team| team >= table.teams.len())
+        || setup.lineups.iter().flatten().any(|&player| {
+            !player_allowed(player, table.players.len(), setup.online, remote.as_ref())
+        })
+    {
+        return Err("The match references a team or player outside this disc's database.".into());
+    }
     let cheats = remote
         .as_ref()
         .map(|r| r.cheats.clone())
@@ -541,24 +556,20 @@ pub fn load_match(world: &mut World) -> Result<(), Box<dyn std::error::Error>> {
                 .map(|s| s.story.ballers.clone())
                 .unwrap_or_default()
         });
-    let crew = world
-        .get_resource::<crate::story::Save>()
-        .map(|save| save.story.crew.clone())
-        .unwrap_or_default();
-    let gym = world
-        .get_resource::<crate::story::Save>()
-        .map(|save| save.story.upgrades)
-        .unwrap_or([0; 9]);
-    let sixth_men = world
-        .get_resource::<crate::story::Save>()
-        .map(|save| save.story.sixth_men.clone())
-        .unwrap_or_default();
+    let (crew, gym, sixth_men, progress) = if setup.online {
+        (Vec::new(), [0; 9], Vec::new(), None)
+    } else {
+        let save = world.get_resource::<crate::story::Save>();
+        (
+            save.map(|s| s.story.crew.clone()).unwrap_or_default(),
+            save.map(|s| s.story.upgrades).unwrap_or([0; 9]),
+            save.map(|s| s.story.sixth_men.clone()).unwrap_or_default(),
+            save.map(|s| s.story.clone()),
+        )
+    };
     let run = world
         .get_resource::<crate::story::Running>()
         .and_then(|r| r.0);
-    let progress = world
-        .get_resource::<crate::story::Save>()
-        .map(|save| save.story.clone());
     if let Some(progress) = &progress {
         crate::story::apply_progression_fields(progress, &mut world.resource_mut::<Disc>());
     }
@@ -566,7 +577,7 @@ pub fn load_match(world: &mut World) -> Result<(), Box<dyn std::error::Error>> {
     // the team's construction): every per-player list below runs in that
     // order, as the original's actors do; the setup keeps the order chosen.
     // (A server's line-ups come in that order already.)
-    if !setup.actor_order {
+    if !(setup.actor_order && setup.online) {
         let disc = world.resource::<Disc>();
         let template = usize::from(street_sim::story::BALLER_RECORDS);
         for (team, lineup) in setup.lineups.iter_mut().enumerate() {
@@ -1455,5 +1466,40 @@ mod tests {
         assert_eq!(actor_slots([1, 4, 4], [80, 75, 74], [0, 60, 70]), [0, 1, 2]);
         assert_eq!(actor_slots([1, 4, 4], [80, 75, 74], [0, 70, 60]), [0, 2, 1]);
         assert_eq!(actor_slots([1, 4, 4], [80, 75, 74], [0, 70, 70]), [0, 2, 1]);
+    }
+
+    #[test]
+    fn remote_career_stars_past_table_end_require_online_template_and_looks() {
+        let template = usize::from(street_sim::story::BALLER_RECORDS);
+        let remote_record = template + 10;
+        let baller = street_sim::story::CreatedBaller {
+            slot: 10,
+            ..Default::default()
+        };
+        assert_eq!(baller.record(), remote_record);
+        let looks = crate::net_looks::NetLooks {
+            ballers: vec![baller],
+            ..Default::default()
+        };
+        assert!(player_allowed(
+            remote_record,
+            template + 1,
+            true,
+            Some(&looks)
+        ));
+        assert!(!player_allowed(
+            remote_record,
+            template + 1,
+            false,
+            Some(&looks)
+        ));
+        assert!(!player_allowed(remote_record, template, true, Some(&looks)));
+        assert!(!player_allowed(remote_record, template + 1, true, None));
+        assert!(!player_allowed(
+            remote_record + 1,
+            template + 1,
+            true,
+            Some(&looks)
+        ));
     }
 }

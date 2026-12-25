@@ -313,12 +313,13 @@ pub fn import(bytes: &[u8], disc: &Disc) -> Result<Import, String> {
         if roster.len() < 3 {
             continue;
         }
-        let mut players = [roster[0]; 5];
-        for (target, source) in players.iter_mut().zip(roster) {
-            *target = source;
+        let name = team.name_part(2).unwrap_or_default();
+        let (players, note) = pad_team_roster(&name, &roster, disc.players.len());
+        if let Some(note) = note {
+            notes.push(note);
         }
         story.teams.push(CreatedTeam {
-            name: team.name_part(2).unwrap_or_default(),
+            name,
             city: team.name_part(1).unwrap_or_default(),
             logo: team.field_10().clamp(0, 255) as u8,
             roster: players,
@@ -334,6 +335,46 @@ pub fn import(bytes: &[u8], disc: &Disc) -> Result<Import, String> {
         original: Original::Ps2(original),
         notes,
     })
+}
+
+fn pad_team_roster(
+    team_name: &str,
+    roster: &[u16],
+    player_count: usize,
+) -> ([u16; 5], Option<String>) {
+    let mut players = [roster[0]; 5];
+    let copy = roster.len().min(5);
+    players[..copy].copy_from_slice(&roster[..copy]);
+    if roster.len() > 5 {
+        return (
+            players,
+            Some(format!(
+                "Created team \"{team_name}\" had {} players; kept the first 5.",
+                roster.len()
+            )),
+        );
+    }
+    if roster.len() < 5 {
+        let mut filled = copy;
+        for id in 0..player_count.min(usize::from(u16::MAX) + 1) {
+            if filled == 5 {
+                break;
+            }
+            let id = id as u16;
+            if !players[..filled].contains(&id) {
+                players[filled] = id;
+                filled += 1;
+            }
+        }
+        return (
+            players,
+            Some(format!(
+                "Created team \"{team_name}\" had {} players; padded to 5.",
+                roster.len()
+            )),
+        );
+    }
+    (players, None)
 }
 
 /// Normalize only fields with traced scalar/explicit-mask access. This
@@ -856,7 +897,7 @@ mod tests {
                 .records
                 .users
                 .iter()
-                .all(|user| !user.school.payout_known)
+                .all(|user| user.school.payout_known)
         );
         assert_eq!(
             (
@@ -871,7 +912,7 @@ mod tests {
         assert_eq!(imported.story.star_points(), 1695);
         assert_eq!(imported.story.reputation, 55);
         assert_eq!(imported.story.street_cleared, 127);
-        assert!(imported.story.settings.is_none());
+        assert!(imported.story.settings.is_some());
         assert_eq!(
             Story::read(&imported.story.write()).unwrap(),
             imported.story
@@ -1607,5 +1648,28 @@ mod tests {
         assert_eq!(word(career, 0x658), 0b1000_0001);
         assert_eq!(word(career, 0x65c), 1 | (1 << (7 * 3 + 2)));
         assert_eq!(word(career, 0x660), 1 | (1 << 10));
+    }
+
+    #[test]
+    fn pad_team_roster_uses_distinct_fillers_and_reports_truncation() {
+        let (three, note) = pad_team_roster("TRIO", &[0, 2, 4], 10);
+        assert_eq!(three, [0, 2, 4, 1, 3]);
+        assert!(note.unwrap().contains("padded to 5"));
+
+        let (four, note) = pad_team_roster("QUAD", &[0, 1, 2, 3], 10);
+        assert_eq!(four, [0, 1, 2, 3, 4]);
+        assert!(note.unwrap().contains("padded to 5"));
+
+        let (small_db, note) = pad_team_roster("TINY", &[0, 1, 2], 3);
+        assert_eq!(small_db, [0, 1, 2, 0, 0]);
+        assert!(note.is_some());
+
+        let (exact, note) = pad_team_roster("FIVE", &[1, 3, 5, 7, 9], 10);
+        assert_eq!(exact, [1, 3, 5, 7, 9]);
+        assert!(note.is_none());
+
+        let (six, note) = pad_team_roster("SIX", &[1, 2, 3, 4, 5, 6], 10);
+        assert_eq!(six, [1, 2, 3, 4, 5]);
+        assert!(note.unwrap().contains("kept the first 5"));
     }
 }

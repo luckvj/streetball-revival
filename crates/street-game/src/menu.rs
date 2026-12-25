@@ -1721,9 +1721,9 @@ fn navigate(
     menus.shown = menus.stack.clone();
     menus.devices = column_order(&menus.joined, input.devices());
     menus.style = input.style();
-    // Pads that went away leave their seats.
+    // Pads that went away leave their seats and user names in lockstep.
     let devices = menus.devices.clone();
-    setup.seats.retain(|(d, _)| devices.contains(d));
+    prune_disconnected_seats(&mut setup, &devices);
     let (page, cursor) = menus.top();
     if (page, cursor) != (Page::PcSettings, options::pc::UNLOCK) {
         menus.unlock_asked = false;
@@ -8840,6 +8840,28 @@ fn user_columns<'a>(
         .collect()
 }
 
+/// Drops disconnected devices from `setup.seats` and removes their aligned
+/// entries (plus any stale trailing entries) from `setup.users`.
+fn prune_disconnected_seats(setup: &mut MatchSetup, devices: &[Device]) {
+    let kept: Vec<bool> = setup
+        .seats
+        .iter()
+        .map(|(d, _)| devices.contains(d))
+        .collect();
+    let mut i = 0;
+    setup.seats.retain(|_| {
+        let keep = kept[i];
+        i += 1;
+        keep
+    });
+    let mut u = 0;
+    setup.users.retain(|_| {
+        let keep = kept.get(u).copied().unwrap_or(false);
+        u += 1;
+        keep
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10009,6 +10031,28 @@ mod tests {
         assert_eq!(setup.users, vec![None]);
         assert!(!setup.online);
         assert!(!setup.demo);
+    }
+
+    #[test]
+    fn prune_disconnected_seats_keeps_users_aligned_and_drops_trailing_entries() {
+        let mut world = World::new();
+        let pad = world.spawn_empty().id();
+        let mut setup = MatchSetup {
+            teams: [0, 1],
+            lineups: [[0, 1, 2], [3, 4, 5]],
+            court: String::new(),
+            rules: street_sim::Rules::default(),
+            seed: 0,
+            demo: false,
+            watch: false,
+            seats: vec![(Device::Pad(pad), 0), (Device::Keyboard, 1)],
+            users: vec![Some("P1".into()), Some("P2".into()), Some("STALE".into())],
+            online: false,
+            actor_order: false,
+        };
+        prune_disconnected_seats(&mut setup, &[Device::Keyboard]);
+        assert_eq!(setup.seats, vec![(Device::Keyboard, 1)]);
+        assert_eq!(setup.users, vec![Some("P2".into())]);
     }
 
     #[test]

@@ -356,6 +356,7 @@ pub fn set_up(
     setup.seats.clear();
     setup.users.clear();
     setup.online = false;
+    setup.actor_order = false;
     setup.rules = street_sim::Rules {
         difficulty: street_sim::Difficulty::Hard,
         ..street_sim::Rules::default()

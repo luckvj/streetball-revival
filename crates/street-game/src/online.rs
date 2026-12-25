@@ -800,7 +800,11 @@ fn plain_world(
 }
 
 /// The server's setup as a match to load from our disc.
-fn local_setup(net: &street_net::MatchSetup, disc: &Disc) -> Result<setup::MatchSetup, String> {
+fn local_setup(
+    net: &street_net::MatchSetup,
+    disc: &Disc,
+    looks: Option<&crate::net_looks::NetLooks>,
+) -> Result<setup::MatchSetup, String> {
     if net.court.is_empty() {
         return Err("The server has no match by that name.".into());
     }
@@ -812,7 +816,9 @@ fn local_setup(net: &street_net::MatchSetup, disc: &Disc) -> Result<setup::Match
         return Err("The match has a team this disc does not.".into());
     }
     let record = |k: usize| usize::from(net.roster[k]);
-    if (0..net.roster.len()).any(|k| record(k) >= disc.players.len()) {
+    if (0..net.roster.len())
+        .any(|k| !setup::player_allowed(record(k), disc.players.len(), true, looks))
+    {
         return Err("The match has a player this disc does not.".into());
     }
     Ok(setup::MatchSetup {
@@ -1091,6 +1097,7 @@ fn back_to_lobby(
         message.0 = why;
         menus.reset_to_online();
         setup.online = false;
+        setup.actor_order = false;
         online.stage = crate::lobby::Stage::Sides;
         if let Err(e) = crate::roster::leave_shared(&mut disc, &save.story) {
             warn!("roster: back to this game's own: {e}");
@@ -1167,6 +1174,7 @@ fn go_offline(
         return;
     }
     setup.online = false;
+    setup.actor_order = false;
     menus.online.hosting = false;
     if let Err(e) = crate::roster::leave_shared(&mut disc, &save.story) {
         warn!("roster: back to this game's own: {e}");
@@ -1437,7 +1445,6 @@ fn lobby(
             Ok(looks) => looks,
             Err(why) => return fail(&mut message, &mut next, why),
         };
-        commands.insert_resource(looks);
         // Someone else's match: check its roster and world, and play its
         // roster (`roster.rs`). Ours is the roster this game plays.
         let ours = online.sent.as_ref().is_some_and(|sent| {
@@ -1447,10 +1454,11 @@ fn lobby(
         if !ours && let Err(why) = crate::roster::play_shared(&mut disc, &original, &net) {
             return fail(&mut message, &mut next, why);
         }
-        let want = match local_setup(&net, &disc) {
+        let want = match local_setup(&net, &disc, Some(&looks)) {
             Ok(w) => w,
             Err(why) => return fail(&mut message, &mut next, why),
         };
+        commands.insert_resource(looks);
         if !has_loaded(&online.loaded, online.actors, &want) {
             commands.insert_resource(want);
             next.set(Screen::Loading);
@@ -2149,7 +2157,7 @@ mod tests {
         let roster: Vec<u16> = actors.iter().flatten().map(|&r| r as u16).collect();
         assert_eq!(net.roster, roster);
         // A joiner loads the server's line-ups as they come.
-        let want = local_setup(&net, world.resource::<Disc>()).unwrap();
+        let want = local_setup(&net, world.resource::<Disc>(), None).unwrap();
         assert!(want.actor_order);
         assert!(has_loaded(&Some(key(&setup)), Some(actors), &want));
         let mut joiner = World::new();

@@ -64,10 +64,12 @@ pub fn cycle_user(story: &Story, setup: &mut MatchSetup, k: usize, step: i32) {
     let taken: Vec<String> = setup
         .users
         .iter()
+        .take(setup.seats.len())
         .enumerate()
         .filter(|&(j, u)| j != k && u.is_some())
         .filter_map(|(_, u)| u.clone())
         .collect();
+    let is_taken = |n: &str| taken.iter().any(|t| t.eq_ignore_ascii_case(n));
     let mut choices: Vec<Option<String>> = vec![None];
     choices.extend(
         story
@@ -75,10 +77,17 @@ pub fn cycle_user(story: &Story, setup: &mut MatchSetup, k: usize, step: i32) {
             .users
             .iter()
             .map(|u| u.name.clone())
-            .filter(|n| !taken.contains(n))
+            .filter(|n| !is_taken(n))
             .map(Some),
     );
-    let at = choices.iter().position(|c| c == now).unwrap_or(0) as i32;
+    let at = choices
+        .iter()
+        .position(|c| match (c.as_deref(), now.as_deref()) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            (None, None) => true,
+            _ => false,
+        })
+        .unwrap_or(0) as i32;
     let next = (at + step).rem_euclid(choices.len() as i32) as usize;
     setup.users[k] = choices[next].clone();
 }
@@ -284,5 +293,35 @@ mod tests {
         assert_eq!(setup.users[1].as_deref(), Some("B"));
         cycle_user(&story, &mut setup, 1, 1);
         assert_eq!(setup.users[1], None);
+    }
+
+    #[test]
+    fn cycle_user_ignores_stale_trailing_users_and_matches_case_insensitively() {
+        let mut story = Story::default();
+        story.records.add_user("Ace").unwrap();
+        story.records.add_user("Ben").unwrap();
+        let mut setup = MatchSetup {
+            teams: [0, 1],
+            lineups: [[0, 1, 2], [3, 4, 5]],
+            court: String::new(),
+            rules: Rules::default(),
+            seed: 1,
+            demo: false,
+            watch: false,
+            seats: vec![
+                (crate::controls::Device::Keyboard, 0),
+                (crate::controls::Device::Keyboard, 1),
+            ],
+            users: vec![Some("ace".into()), None, Some("Ben".into())],
+            online: false,
+            actor_order: false,
+        };
+        // Seat 0 holds "ace" (skip "Ace"); trailing index 2 is past seats.len() so "Ben" stays free.
+        cycle_user(&story, &mut setup, 1, 1);
+        assert_eq!(setup.users[1].as_deref(), Some("Ben"));
+        // Matching "ace" case-insensitively lets seat 0 step forward cleanly.
+        setup.users[1] = None;
+        cycle_user(&story, &mut setup, 0, 1);
+        assert_eq!(setup.users[0].as_deref(), Some("Ben"));
     }
 }

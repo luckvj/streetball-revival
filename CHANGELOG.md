@@ -5,6 +5,22 @@ its version's part.
 
 ## Unreleased
 
+- **Reset online `actor_order`, isolate online progression, allow remote career stars, bound `NetLooks` cosmetics, pad/note imported created teams, fix stale GCI assertions, prune disconnected user seats in lockstep, and guard `chooseteam::step(0, 0)` (`setup.rs`, `online.rs`, `attract.rs`, `net_looks.rs`, `original_save.rs`, `highscores.rs`, `menu.rs`, `chooseteam.rs`).**
+  Cleared `MatchSetup::actor_order` on `online::go_offline`,
+  `online::back_to_lobby` teardown, and `attract::set_up`, and guarded
+  `setup::load_match`'s slot reorder skip with `!(setup.actor_order && setup.online)`;
+  skipped local `crew`, `gym`, `sixth_men`, and `apply_progression_fields`
+  during online matches; shared `setup::player_allowed` so online matches
+  accept remote career stars past `disc.players.len()` when backed by
+  `NetLooks` and the create-a-player template; validated `hair_color`,
+  `facial_hair_style`, `facial_hair_color`, and `icon` in `NetLooks::decode`;
+  filled short imported created-team rosters with distinct DB IDs and logged
+  padding/truncation notes in `original_save::import`; updated stale
+  `STREET_GCI_SAVE` test assertions for mapped `payout_known` and `settings`;
+  bounded `highscores::cycle_user` to `setup.seats.len()` with ASCII
+  case-insensitive matching and pruned `setup.seats`/`setup.users` in lockstep
+  in `menu.rs`; and returned early on `(dx, dy) == (0, 0)` in
+  `chooseteam::step`.
 - **Fix passout zero-tick launch, glass pass NaN, freestyle/clearout state, elsewhere reaction double-stepping, caught-root sync, loose-ball flags, scripted celebrate re-fire, bank-miss angle clobber, and zero-rating star weights (`passout.rs`, `passing.rs`, `trick.rs`, `held.rs`, `ball.rs`, `game_phase.rs`, `shooting.rs`, `stats.rs`).**
   Clamped `board_release`'s first leg to at least 1 tick to prevent division by
   zero; guarded degenerate `mirrored - p[0]` denominators in `glass_point`;
