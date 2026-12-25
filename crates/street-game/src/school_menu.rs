@@ -162,6 +162,9 @@ impl LessonMenu {
             .enumerate()
             .find_map(|(c, list)| list.iter().position(|&t| t == lesson).map(|r| (c, r)))
         {
+            if self.category != category {
+                self.top = 0;
+            }
             self.category = category;
             self.row = row;
         }
@@ -713,6 +716,9 @@ mod tests {
         m.open_on(10, 1 << 10);
         assert_eq!((m.category, m.row, m.state), (1, 3, State::Replay));
         assert_eq!(m.top, 1);
+        // Switching to a category whose first lesson is selected resets scroll.
+        m.open_on(12, 0);
+        assert_eq!((m.category, m.row, m.top), (2, 0, 0));
         assert!(all_done((1 << 26) - 1) && !all_done((1 << 26) - 2));
     }
 }

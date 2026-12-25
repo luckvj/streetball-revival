@@ -327,20 +327,24 @@ impl Voice {
                 channels,
                 looping,
             } => {
-                let ch = *channels;
-                let frames = data.len() / ch.max(1);
+                let ch = (*channels).max(1);
+                let frames = data.len() / ch;
+                if frames == 0 || !self.pos.is_finite() {
+                    self.done = true;
+                    return [0.0; 2];
+                }
                 // The loop's end is the last frame it plays (the header's
                 // 0x87, one under the sample count for a whole-clip loop);
                 // the loop's start follows it.
                 let looped = looping
-                    .filter(|&(start, end)| end > start && start < frames)
+                    .filter(|&(start, end)| end >= start && start < frames)
                     .map(|(start, end)| (start, end.min(frames - 1)));
                 let (i, next) = if let Some((start, end)) = looped {
                     let length = (end - start + 1) as f64;
-                    while self.pos >= (end + 1) as f64 {
-                        self.pos -= length;
+                    if self.pos >= (end + 1) as f64 {
+                        self.pos = start as f64 + (self.pos - start as f64).rem_euclid(length);
                     }
-                    let i = self.pos.max(0.0) as usize;
+                    let i = (self.pos.max(start as f64) as usize).min(end);
                     (i, if i >= end { start } else { i + 1 })
                 } else {
                     let i = self.pos as usize;
@@ -446,6 +450,16 @@ impl SfxSource {
             }
         }
         self.at = 0;
+    }
+}
+
+impl Drop for SfxSource {
+    fn drop(&mut self) {
+        if !self.voices.is_empty()
+            && let Ok(mut bus) = self.bus.lock()
+        {
+            bus.finished.extend(self.voices.iter().map(|v| v.id));
+        }
     }
 }
 
@@ -2137,30 +2151,53 @@ pub(crate) fn fire_events(
     }
 
     // The shot clock's last seconds (slot 48): a beep each second under 9.
-    let left = w.shot_clock.ceil() as i32;
-    if matches!(w.phase, Phase::Live) && left != fx.shot_clock {
-        if left < 9 && left > 0 && !tick.replay {
-            fx.fire(&[ev::HUD, side(w.possession), 10]);
-        }
-        // The calls (slot 48): five seconds left, the offence; at 21, now
-        // and then, the defence.
-        if left == 5 {
-            let p = third(w, w.possession);
-            fx.say(speech.as_deref_mut(), p, 2, at(player_at(p)));
-        }
-        // At 21 the handler's `rand() & 1` (`0x1a5cb4`), drawn by the
-        // simulation from the game's generator (`Event::ShotClockCall`).
-        if !tick.replay
-            && tick
-                .events
-                .iter()
-                .any(|e| matches!(e, Event::ShotClockCall { coin: true }))
-        {
-            let p = third(w, 1 - w.possession.min(1));
-            fx.say(speech, p, 7, at(player_at(p)));
-        }
-        fx.shot_clock = left;
+    let call_coin = tick
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::ShotClockCall { coin: true }));
+    let (next_clock, beep, five_sec_call, twenty_one_call) = shot_clock_cue(
+        fx.shot_clock,
+        w.shot_clock,
+        matches!(w.phase, Phase::Live),
+        tick.replay,
+        call_coin,
+    );
+    if beep {
+        fx.fire(&[ev::HUD, side(w.possession), 10]);
     }
+    // The calls (slot 48): five seconds left, the offence; at 21, now
+    // and then, the defence.
+    if five_sec_call {
+        let p = third(w, w.possession);
+        fx.say(speech.as_deref_mut(), p, 2, at(player_at(p)));
+    }
+    fx.shot_clock = next_clock;
+    // At 21 the handler's `rand() & 1` (`0x1a5cb4`), drawn by the
+    // simulation from the game's generator (`Event::ShotClockCall`).
+    if twenty_one_call {
+        let p = third(w, 1 - w.possession.min(1));
+        fx.say(speech, p, 7, at(player_at(p)));
+    }
+}
+
+fn shot_clock_cue(
+    prev: i32,
+    shot_clock: f32,
+    live: bool,
+    replay: bool,
+    call_coin: bool,
+) -> (i32, bool, bool, bool) {
+    if replay || !live {
+        return (prev, false, false, false);
+    }
+    let left = shot_clock.ceil() as i32;
+    let changed = left != prev;
+    (
+        left,
+        changed && left < 9 && left > 0,
+        changed && left == 5,
+        call_coin,
+    )
 }
 
 /// `0x1a74f8`: a contact's speed (per update) as its sound's level, the
@@ -2922,5 +2959,79 @@ mod tests {
             Some((3, 15, seq.mirrored()))
         );
         assert_eq!(active_staged_script(Some(seq), Some(&intro), true), None);
+    }
+
+    #[test]
+    fn voice_frame_handles_length_one_loop_huge_step_and_zero_channels() {
+        let mut v = Voice::new(
+            7,
+            Src::Pcm {
+                data: Arc::from([0.5f32]),
+                channels: 1,
+                looping: Some((0, 0)),
+            },
+            RATE,
+            params(0x7fff),
+        );
+        v.pos = 1e9;
+        let sample = v.frame();
+        assert_eq!(sample, [0.5, 0.5]);
+        assert!(!v.done);
+
+        let mut zero_ch = Voice::new(
+            8,
+            Src::Pcm {
+                data: Arc::from([0.25f32]),
+                channels: 0,
+                looping: None,
+            },
+            RATE,
+            params(0x7fff),
+        );
+        assert_eq!(zero_ch.frame(), [0.0, 0.0]);
+        assert!(zero_ch.done);
+    }
+
+    #[test]
+    fn dropping_sfx_source_marks_active_voices_finished() {
+        let bus = Arc::new(Mutex::new(Bus::default()));
+        {
+            let src = SfxSource {
+                bus: bus.clone(),
+                voices: vec![Voice::new(
+                    42,
+                    Src::Pcm {
+                        data: Arc::from([0.0f32; 4]),
+                        channels: 1,
+                        looping: Some((0, 3)),
+                    },
+                    RATE,
+                    params(0x7fff),
+                )],
+                block: Vec::new(),
+                at: 0,
+            };
+            let _ = src.voices.len();
+        }
+        assert_eq!(bus.lock().unwrap().finished, vec![42]);
+    }
+
+    #[test]
+    fn shot_clock_cue_ignores_replays_and_keeps_same_second_call() {
+        // Replay never updates prev or fires cues.
+        assert_eq!(
+            shot_clock_cue(21, 5.0, true, true, true),
+            (21, false, false, false)
+        );
+        // Same ceiled second (21.0 -> 20.975) still fires the 21s defensive call.
+        assert_eq!(
+            shot_clock_cue(21, 20.975, true, false, true),
+            (21, false, false, true)
+        );
+        // Crossing into 5 fires both the beep and the 5s call.
+        assert_eq!(
+            shot_clock_cue(6, 4.9, true, false, false),
+            (5, true, true, false)
+        );
     }
 }

@@ -262,12 +262,8 @@ pub(crate) fn sparks(
     mut sim: ResMut<Sim>,
     mut tape: Option<ResMut<crate::tape::Tape>>,
     mut sparks: ResMut<Sparks>,
-    ball: Query<&Transform, With<BallView>>,
 ) {
-    let at = ball
-        .single()
-        .map(|t| t.translation)
-        .unwrap_or(Vec3::from_array(sim.world.ball.position));
+    let at = Vec3::from_array(sim.world.ball.position);
     let moved = sparks.last.map_or(Vec3::ZERO, |l| at - l);
     sparks.last = Some(at);
     let w = crate::draws::live(&mut sim, tape.as_deref_mut());
@@ -404,6 +400,11 @@ fn step(
         .single()
         .map(|c| (c.rotation(), c.translation()))
         .unwrap_or_default();
+    if !effects_on || replaying {
+        for (mut trail, _, _) in &mut trail {
+            trail.past.clear();
+        }
+    }
     for _ in 0..frames.min(4) {
         // The ball's way this frame.
         let moved = fx.last.map_or(Vec3::ZERO, |l| at - l);
@@ -647,5 +648,38 @@ mod tests {
         // `0x1f856c..0x1f85a4`: `phase += 0.6 / 60.0`, wrapping past 1.0.
         assert!((streamer_phase_step(0.0) - 0.01).abs() < 1e-6);
         assert!((streamer_phase_step(0.995) - 0.005).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sparks_tracks_sim_ball_position_directly() {
+        let players = (0..6)
+            .map(|k| street_sim::Player::new(k / 3, [0.0, k as f32], 0.0))
+            .collect();
+        let hoop = |x: f32| street_sim::Hoop {
+            rim: [x, 11.75, 0.0],
+            rim_radius: 0.75,
+        };
+        let mut world = bevy::ecs::world::World::new();
+        let mut sim_world = street_sim::World::new(
+            [hoop(37.0), hoop(-37.0)],
+            players,
+            street_sim::Rules::default(),
+            1,
+        );
+        sim_world.ball.position = [3.5, 9.25, -1.5];
+        world.insert_resource(Sim {
+            world: sim_world,
+            inputs: Vec::new(),
+            call: String::new(),
+            pass_style: Vec::new(),
+        });
+        world.init_resource::<Sparks>();
+        let mut sched = Schedule::default();
+        sched.add_systems(sparks);
+        sched.run(&mut world);
+        assert_eq!(
+            world.resource::<Sparks>().last,
+            Some(Vec3::new(3.5, 9.25, -1.5))
+        );
     }
 }

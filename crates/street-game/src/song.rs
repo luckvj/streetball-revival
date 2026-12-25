@@ -155,6 +155,10 @@ impl MusicLink {
     fn past(&self, w: &World, seconds: u64) -> bool {
         w.tick.saturating_sub(self.since) > seconds * u64::from(street_sim::TICK_HZ)
     }
+
+    pub(crate) fn is_over(&self) -> bool {
+        self.over
+    }
 }
 
 /// A song ready to play.
@@ -172,8 +176,14 @@ pub struct PathSong {
 
 /// `samples` (interleaved, `channels`) as stereo at `rate`, linearly.
 fn to_stereo(samples: &[i16], channels: u16, from: u32, rate: u32) -> Arc<[f32]> {
+    if from == 0 || rate == 0 || samples.is_empty() {
+        return Arc::from([]);
+    }
     let ch = usize::from(channels.max(1));
     let frames = samples.len() / ch;
+    if frames == 0 {
+        return Arc::from([]);
+    }
     let out_frames = (frames as u64 * u64::from(rate) / u64::from(from.max(1))) as usize;
     let at = |f: usize, c: usize| {
         f32::from(samples[f.min(frames.saturating_sub(1)) * ch + c.min(ch - 1)]) / 32768.0
@@ -496,6 +506,9 @@ fn settle(link: &mut MusicLink, w: &World, then: u8) {
 /// the song, the next song; else everything stops and the groove resumes.
 fn gamebreaker_over(link: &mut MusicLink, w: &World, team: usize) {
     link.breaking = None;
+    if matches!(w.phase, street_sim::Phase::Over { .. }) {
+        return;
+    }
     let other = 1 - team.min(1);
     if w.teams[other].meter_full() {
         link.post(Command::Stop);
@@ -590,6 +603,16 @@ pub fn cues(
     }
     tip_off(&mut link, w);
     if link.next {
+        if tick
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::GameOver { .. }))
+        {
+            link.next = false;
+            link.over = true;
+            link.mix(false);
+            link.post(Command::Event(event::END));
+        }
         return;
     }
     let interactive = options.as_ref().is_none_or(|o| o.0.interactive);
@@ -644,6 +667,7 @@ pub fn cues(
                 }
             }
             Event::GameOver { .. } => {
+                link.next = false;
                 link.post(Command::Event(event::END));
                 link.over = true;
             }
@@ -892,5 +916,45 @@ mod tests {
         let out = to_stereo(&mono, 1, 22050, 44100);
         assert_eq!(out.len(), 44100 * 2);
         assert_eq!(out[0], out[1], "mono goes to both sides");
+        assert!(to_stereo(&mono, 1, 0, 44100).is_empty());
+        assert!(to_stereo(&mono, 1, 22050, 0).is_empty());
+    }
+
+    #[test]
+    fn game_over_prevents_rotation_and_overrides_pending_next_song() {
+        let mut w = world_at(NEXT_AFTER_GAMEBREAKER + 10);
+        w.phase = street_sim::Phase::Over { winner: 0 };
+        let mut link = MusicLink::new(Arc::default());
+        link.opened(0, true);
+        let _ = posted(&link);
+        link.breaking = Some(0);
+        gamebreaker_over(&mut link, &w, 0);
+        assert!(link.breaking.is_none());
+        assert!(!link.next);
+        assert!(posted(&link).is_empty());
+
+        let mut app = App::new();
+        let mut pending = MusicLink::new(Arc::default());
+        pending.started = true;
+        pending.next = true;
+        pending.mixed = true;
+        app.insert_resource(pending);
+        app.insert_resource(Sim {
+            world: w,
+            inputs: Vec::new(),
+            call: String::new(),
+            pass_style: Vec::new(),
+        });
+        app.insert_resource(TickEvents {
+            events: vec![Event::GameOver { winner: 0 }],
+            replay: false,
+        });
+        app.init_resource::<Time<Real>>();
+        app.add_systems(Update, cues);
+        app.update();
+        let after = app.world().resource::<MusicLink>();
+        assert!(!after.next);
+        assert!(after.is_over());
+        assert_eq!(posted(after), [Command::Event(event::END)]);
     }
 }

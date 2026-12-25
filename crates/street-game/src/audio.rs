@@ -1298,6 +1298,15 @@ fn next_song(
         *loading = None;
         return;
     }
+    if matches!(sim.world.phase, street_sim::Phase::Over { .. })
+        || link.as_ref().is_some_and(|l| l.is_over())
+    {
+        *loading = None;
+        if let Some(link) = link.as_mut() {
+            link.next = false;
+        }
+        return;
+    }
     if let Some((owner, slot, previous)) = loading.as_ref() {
         // A rematch or a return from the menus must discard the old worker.
         if !playing.contains(*owner) {

@@ -65,6 +65,7 @@ struct Playing {
 pub struct FilmRoom {
     pub want: Option<String>,
     playing: Option<(String, Playing)>,
+    failed: Option<String>,
 }
 
 impl FilmRoom {
@@ -88,6 +89,7 @@ impl FilmRoom {
     /// "sameloop", and starts the new one as the transition ends).
     pub fn restart(&mut self) {
         self.playing = None;
+        self.failed = None;
     }
 }
 
@@ -150,6 +152,7 @@ fn decode(
     images: &mut Assets<Image>,
     now: f64,
     picture: Picture,
+    with_audio: bool,
 ) -> Option<(Playing, Option<Clip>)> {
     let movie = Movie::parse(&data).map_err(|e| warn!("{path}: {e}")).ok()?;
     let (width, height, rate) = {
@@ -158,7 +161,13 @@ fn decode(
             .ok()?;
         (d.width, d.height, d.rate)
     };
-    let sound = movie.audio.as_deref().and_then(soundtrack);
+    if width == 0 || height == 0 || !rate.is_finite() || rate <= 0.0 {
+        warn!("{path}: invalid video dimensions or frame rate ({width}x{height} @ {rate})");
+        return None;
+    }
+    let sound = with_audio
+        .then(|| movie.audio.as_deref().and_then(soundtrack))
+        .flatten();
     let frames_total = street_video::mpeg2::pictures(&movie.video);
     let (tx, rx) = sync_channel(6);
     let name = path.to_owned();
@@ -246,7 +255,7 @@ impl TransitionClip {
             .read(&path)
             .map_err(|e| warn!("{path}: {e}"))
             .ok()?;
-        let (playing, sound) = decode(&path, data, images, 0.0, Picture::Fresh(BLACK))?;
+        let (playing, sound) = decode(&path, data, images, 0.0, Picture::Fresh(BLACK), true)?;
         Some(Self {
             playing,
             shown: false,
@@ -287,6 +296,10 @@ impl TransitionClip {
 /// Shows the frame the movie's clock has reached; marks it ended when the
 /// decoder has nothing more. Whether a frame went into the picture.
 fn step(p: &mut Playing, now: f64, images: &mut Assets<Image>) -> bool {
+    if !p.rate.is_finite() || p.rate <= 0.0 {
+        p.ended = true;
+        return false;
+    }
     let due = ((now - p.started) * f64::from(p.rate)) as usize;
     let mut show = None;
     let frames = p.frames.get_mut().expect("the movie's frame queue");
@@ -344,6 +357,12 @@ fn run_film(
     images: &mut Assets<Image>,
     now: f64,
 ) {
+    if film.want != film.failed {
+        film.failed = None;
+    }
+    if film.want.is_some() && film.want == film.failed {
+        return;
+    }
     let same = film.playing.as_ref().map(|(path, _)| path) == film.want.as_ref();
     let ended = film.playing.as_ref().is_some_and(|(_, p)| p.ended);
     if !same || ended {
@@ -352,8 +371,13 @@ fn run_film(
             _ => Picture::Fresh(CLEAR),
         };
         film.playing = film.want.clone().and_then(|path| {
-            let data = read(&path)?;
-            decode(&path, data, images, now, picture).map(|(p, _)| (path, p))
+            let opened = read(&path).and_then(|data| {
+                decode(&path, data, images, now, picture, false).map(|(p, _)| (path.clone(), p))
+            });
+            if opened.is_none() {
+                film.failed = Some(path);
+            }
+            opened
         });
     }
     if let Some((_, p)) = &mut film.playing {
@@ -384,7 +408,8 @@ mod tests {
         };
         // A new clip's picture is clear until its first frame.
         let data = read("/MOVIES/XLP0005.NFX").unwrap();
-        let (fresh, _) = decode("loop", data, &mut images, 0.0, Picture::Fresh(CLEAR)).unwrap();
+        let (fresh, _) =
+            decode("loop", data, &mut images, 0.0, Picture::Fresh(CLEAR), false).unwrap();
         let picture = images.get(&fresh.image).unwrap();
         assert_eq!((picture.width(), picture.height()), (320, 240));
         assert!(picture.data.as_ref().unwrap().iter().all(|&b| b == 0));
@@ -417,5 +442,49 @@ mod tests {
         film.want = None;
         run_film(&mut film, &mut read, &mut images, 12.0);
         assert_eq!(film.image(), None);
+    }
+
+    #[test]
+    fn run_film_caches_missing_clips_until_changed_or_restarted() {
+        let mut images = Assets::<Image>::default();
+        let mut film = FilmRoom {
+            want: Some("/MOVIES/MISSING.NFX".into()),
+            ..default()
+        };
+        let reads = std::cell::Cell::new(0usize);
+        let mut read = |_: &str| {
+            reads.set(reads.get() + 1);
+            None
+        };
+        run_film(&mut film, &mut read, &mut images, 0.0);
+        run_film(&mut film, &mut read, &mut images, 1.0 / 60.0);
+        assert_eq!(reads.get(), 1);
+
+        film.restart();
+        run_film(&mut film, &mut read, &mut images, 2.0 / 60.0);
+        assert_eq!(reads.get(), 2);
+
+        film.want = Some("/MOVIES/OTHER.NFX".into());
+        run_film(&mut film, &mut read, &mut images, 3.0 / 60.0);
+        assert_eq!(reads.get(), 3);
+    }
+
+    #[test]
+    fn step_ends_immediately_on_non_positive_or_nan_frame_rate() {
+        let mut images = Assets::<Image>::default();
+        for rate in [0.0, -1.0, f32::NAN] {
+            let (_tx, rx) = sync_channel(1);
+            let mut p = Playing {
+                frames: Mutex::new(rx),
+                image: blank(&mut images, 1, 1, CLEAR),
+                rate,
+                started: 0.0,
+                ahead: None,
+                frames_total: 10,
+                ended: false,
+            };
+            assert!(!step(&mut p, 1.0, &mut images));
+            assert!(p.ended);
+        }
     }
 }

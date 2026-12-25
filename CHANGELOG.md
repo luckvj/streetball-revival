@@ -5,6 +5,19 @@ its version's part.
 
 ## Unreleased
 
+- **Harden sound banks, music end/rotation races, SFX voice loops/lifetime/shot-clock cues, movie failure caching and bounds, ball FX timing, and lesson menu scroll (`bank.rs`, `song.rs`, `audio.rs`, `sfx.rs`, `movie.rs`, `ballfx.rs`, `school_menu.rs`).**
+  Used checked arithmetic and header/channel/sample bounds in `Bank::parse` and
+  `Bank::clip`; guarded `song::to_stereo` against zero sample rates; prevented
+  game-winning Gamebreakers and pending `link.next` rotations from replacing
+  the outro across `song.rs` and `audio.rs::next_song`; made `Voice::frame` wrap
+  loops in O(1) with `channels.max(1)` and finite/non-empty guards; reported
+  remaining voice IDs on `Drop for SfxSource`; gated shot-clock cue tracking
+  off during replays and moved `Event::ShotClockCall` outside the `ceil()`
+  change check; cached failed `FilmRoom` clips, skipped silent-loop audio
+  decoding, and guarded zero dimensions / non-positive or `NaN` frame rates in
+  `movie.rs`; read `sim.world.ball.position` directly in `ballfx::sparks` and
+  cleared hidden trails even when `frames == 0`; and reset `LessonMenu::top`
+  when `open_on` switches categories.
 - **Reset online `actor_order`, isolate online progression, allow remote career stars, bound `NetLooks` cosmetics, pad/note imported created teams, fix stale GCI assertions, prune disconnected user seats in lockstep, and guard `chooseteam::step(0, 0)` (`setup.rs`, `online.rs`, `attract.rs`, `net_looks.rs`, `original_save.rs`, `highscores.rs`, `menu.rs`, `chooseteam.rs`).**
   Cleared `MatchSetup::actor_order` on `online::go_offline`,
   `online::back_to_lobby` teardown, and `attract::set_up`, and guarded
