@@ -1121,6 +1121,9 @@ impl World {
         if self.catching.is_some_and(|c| c.player == i) {
             self.catching = None;
         }
+        if self.opening_toss == crate::OpeningToss::Flight {
+            self.opening_toss = crate::OpeningToss::None;
+        }
         self.take_ball(i);
         self.events.push(Event::Pickup { player: i });
     }
@@ -1330,5 +1333,31 @@ mod tests {
             );
             assert_eq!(w.teams[0].meter, 10_000);
         }
+    }
+
+    #[test]
+    fn give_clears_opening_toss_for_non_receiver() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [0.0, 0.0], 0.0),
+                crate::Player::new(0, [5.0, 0.0], 0.0),
+                crate::Player::new(1, [2.0, 0.0], 0.0),
+            ],
+            crate::Rules::default(),
+            1,
+        );
+        w.opening_toss = crate::OpeningToss::Flight;
+        w.ball.state = BallState::Pass;
+        w.ball.pass = Some(crate::Pass {
+            from: 0,
+            to: 1,
+            tried: 0,
+            via: crate::ball::Via::Direct,
+            catch: 0,
+            since: 0,
+        });
+        w.give(2);
+        assert_eq!(w.opening_toss, crate::OpeningToss::None);
     }
 }

@@ -983,6 +983,9 @@ impl CreatedBaller {
     /// Returns whether it went in (a full list or a move already in a slot
     /// refuses).
     pub fn assign(&mut self, kind: usize, old: Option<u8>, row: u8) -> bool {
+        if row == EMPTY_MOVE_SLOT {
+            return false;
+        }
         let Some(list) = self.moves.get_mut(kind) else {
             return false;
         };
@@ -991,8 +994,15 @@ impl CreatedBaller {
         }
         match old.and_then(|o| list.iter().position(|&m| m == o)) {
             Some(at) => list[at] = row,
-            None if list.len() < MOVE_SLOTS[kind] => list.push(row),
-            None => return false,
+            None => {
+                if let Some(hole) = list.iter().position(|&m| m == EMPTY_MOVE_SLOT) {
+                    list[hole] = row;
+                } else if list.len() < MOVE_SLOTS[kind] {
+                    list.push(row);
+                } else {
+                    return false;
+                }
+            }
         }
         if !self.unlocked.contains(&row) {
             self.unlocked.push(row);
@@ -1685,12 +1695,12 @@ impl Story {
                 self.unlocked_players.push(player);
                 self.unlocked_players.sort_unstable();
                 notes.push(Notice::Player(player));
-                if EVENTS[ev].kind == EventKind::Tournament
-                    && let Some(card) = card
-                    && !self.owned.contains(&card)
-                {
-                    self.owned.push(card);
-                }
+            }
+            if EVENTS[ev].kind == EventKind::Tournament
+                && let Some(card) = card
+                && !self.owned.contains(&card)
+            {
+                self.owned.push(card);
             }
             if team >= 29 && !self.unlocked_teams.contains(&team) {
                 self.unlocked_teams.push(team);
@@ -4359,5 +4369,35 @@ mod tests {
         s.sanitize(240, 49, 93);
         assert_eq!(s.careers[1].as_ref().unwrap().crew, vec![234, 184]);
         assert!(s.league_roster.is_empty());
+    }
+
+    #[test]
+    fn clear_event_grants_tournament_card_even_if_rival_unlocked_and_assign_reuses_holes() {
+        let (ev, card) = (0..EVENTS.len())
+            .find_map(|ev| {
+                if EVENTS[ev].kind != EventKind::Tournament {
+                    return None;
+                }
+                let &(player, _, _) = RIVALS.iter().find(|&&(_, _, e)| e as usize == ev)?;
+                let rival = rival_of(ev);
+                let card = STREET_CARD_RECORDS
+                    .iter()
+                    .position(|&r| r == rival)
+                    .map(|k| k as u16)?;
+                (player != 0).then_some(((ev, player), card))
+            })
+            .expect("tournament with rival and card");
+        let mut s = Story::default();
+        s.unlocked_players.push(ev.1);
+        let mut notes = Vec::new();
+        s.clear_event(ev.0, &mut notes);
+        assert!(s.owned.contains(&card));
+
+        let mut b = CreatedBaller::default();
+        assert!(!b.assign(2, None, EMPTY_MOVE_SLOT));
+        assert!(b.assign_in_slot(2, 10, 54));
+        assert!(b.assign(2, None, 55));
+        assert_eq!(b.moves[2][0], 55);
+        assert_eq!(b.moves[2][10], 54);
     }
 }

@@ -5,6 +5,19 @@ its version's part.
 
 ## Unreleased
 
+- **Reset transient restart/intercept/toss state, unify alley-oop `Launched` flag, filter AI pass targets, preserve locomotion `step`, and fix tournament card/slot assignment (`lib.rs`, `passing.rs`, `touch.rs`, `story.rs`).**
+  Cleared `ball.shooter` and player `flight.recover`/`posting`/`dribble`/
+  `cooldown`/`box_cooldown` in `snap_formation`, and gated `recover_hold` on
+  `jump::scripted`; returned early in `self_toss_launch` when
+  `bounce_velocity` is `None`; masked `is_computer()` pads on mid-loop
+  `self.sequence.is_some()` exits; copied `p.step = ran.step` on post-script
+  locomotion hand-off; cleared `opening_toss` and `catching` on `intercept`
+  and `touch::give` (and `catching` on alley-oop lob launch); emitted the
+  checked `leaper` flag in `Event::Launched`; filtered `pass_press`'s AI
+  target to teammates; granted tournament cards in `Story::clear_event` even
+  when the rival is already unlocked; and rejected `EMPTY_MOVE_SLOT` / reused
+  vacant holes in `CreatedBaller::assign`.
+
 - **Fix career-side Gym bump, online highscore exclusion, preview/next/School-pause audio, zero-size viewports, remote camera seat check, distinct pad reassignment, and card dialog sizing (`setup.rs`, `highscores.rs`, `online.rs`, `audio.rs`, `song.rs`, `options.rs`, `controls.rs`, `view.rs`, `card.rs`).**
   Added `setup::crew_bump` so Be A Legend (`Run::StoryEvent`) applies Gym
   upgrades on `CAREER_SIDE` (`1`) instead of side `0`; excluded online matches

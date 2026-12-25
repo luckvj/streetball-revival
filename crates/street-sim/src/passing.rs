@@ -881,7 +881,7 @@ impl World {
                 .brains
                 .get(i)
                 .and_then(|b| usize::try_from(b.pad.target).ok())
-                .filter(|&to| to < self.players.len() && to != i)
+                .filter(|&to| to < self.players.len() && to != i && self.players[to].team == team)
         {
             return PassChoice::Pass { to, style };
         }
@@ -1337,7 +1337,7 @@ impl World {
                 from: i,
                 to,
                 kick: self.players[i].pass_kind == 5,
-                leaper: self.players[to].leaping(),
+                leaper,
             });
         }
         let from = from.unwrap_or(
@@ -1454,9 +1454,12 @@ impl World {
             if self.poses.get().is_some() {
                 self.release_bars(i, to, n);
             }
-        } else if leaper && self.poses.get().is_some() {
-            let n = (t * crate::TICK_HZ as f32).round() as i32;
-            self.release_bars(i, to, n);
+        } else if leaper {
+            self.catching = None;
+            if self.poses.get().is_some() {
+                let n = (t * crate::TICK_HZ as f32).round() as i32;
+                self.release_bars(i, to, n);
+            }
         }
         // Callback 38's last: the controller word goes with the ball
         // (`0x173dd0..0x173e84`, [`World::release_hand_off`]).
@@ -1599,6 +1602,10 @@ impl World {
 
     /// Defender `j` picks off `pass`: a steal (slot 15), with its points.
     pub(crate) fn intercept(&mut self, j: usize, pass: Pass) {
+        if self.opening_toss == crate::OpeningToss::Flight {
+            self.opening_toss = crate::OpeningToss::None;
+        }
+        self.catching = None;
         // The take of a pass by the other side is slot 15's steal
         // ([`World::post_take`]).
         self.take_ball(j);
@@ -2130,5 +2137,93 @@ mod tests {
         let pt = w.glass_point(0, 1, 1.0);
         assert!(pt.iter().all(|v| v.is_finite()), "{pt:?}");
         assert!((pt[2] - 1.25).abs() < 1e-6, "{pt:?}");
+    }
+
+    #[test]
+    fn intercept_and_give_clear_opening_toss_and_catching() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [0.0, 0.0], 0.0),
+                crate::Player::new(0, [5.0, 0.0], 0.0),
+                crate::Player::new(1, [2.0, 0.0], 0.0),
+            ],
+            crate::Rules::default(),
+            1,
+        );
+        let pass = Pass {
+            from: 0,
+            to: 1,
+            tried: 0,
+            via: crate::ball::Via::Direct,
+            catch: 0,
+            since: 0,
+        };
+        w.opening_toss = crate::OpeningToss::Flight;
+        w.catching = Some(crate::touch::Catching {
+            player: 1,
+            row: 0,
+            run: crate::trick::Run::new(false, 0),
+            from: None,
+            catching: false,
+            drift: [0.0; 2],
+            facing: None,
+            parked: false,
+            floor: false,
+            lower: None,
+        });
+        w.intercept(2, pass);
+        assert_eq!(w.opening_toss, crate::OpeningToss::None);
+        assert!(w.catching.is_none());
+    }
+
+    #[test]
+    fn snap_formation_resets_transient_flags_and_recover_hold_checks_scripted() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            (0..6)
+                .map(|k| crate::Player::new(k / 3, [k as f32, 0.0], 0.0))
+                .collect(),
+            crate::Rules::default(),
+            1,
+        );
+        w.game_phase.phase = crate::game_phase::phase::RESTART;
+        w.players[0].flight.recover = true;
+        w.players[0].action = Action::None;
+        assert!(!w.recover_hold(0));
+
+        w.ball.shooter = Some(1);
+        w.players[0].posting = true;
+        w.players[0].dribble = 3;
+        w.players[0].cooldown = 12;
+        w.players[0].box_cooldown = 9;
+        w.snap_formation(0);
+        assert_eq!(w.ball.shooter, None);
+        for p in &w.players {
+            assert!(!p.flight.recover);
+            assert!(!p.posting);
+            assert_eq!(p.dribble, 0);
+            assert_eq!(p.cooldown, 0);
+            assert_eq!(p.box_cooldown, 0);
+        }
+    }
+
+    #[test]
+    fn pass_press_ignores_opponent_ai_target() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [0.0, 0.0], 0.0),
+                crate::Player::new(0, [10.0, 0.0], 0.0),
+                crate::Player::new(1, [5.0, 0.0], 0.0),
+            ],
+            crate::Rules::default(),
+            1,
+        );
+        w.ai.brains = vec![crate::ai::Brain::default(); 3];
+        w.ai.brains[0].pad.target = 2; // opponent
+        let input = crate::Input::computer().with(crate::button::PASS);
+        let choice = w.pass_press(0, &input, false, &[[0.0, 0.0], [10.0, 0.0], [5.0, 0.0]]);
+        assert!(!matches!(choice, PassChoice::Pass { to: 2, .. }));
     }
 }

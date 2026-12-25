@@ -1894,7 +1894,12 @@ impl World {
                 self.count_down_bars(i);
                 self.ai_players(frame.as_ref(), &mut inputs, &order[k + 1..]);
                 for (j, previous) in self.previous_inputs.iter_mut().enumerate() {
-                    *previous = inputs.get(j).copied().unwrap_or_default();
+                    let input = inputs.get(j).copied().unwrap_or_default();
+                    *previous = if input.is_computer() {
+                        Input::default()
+                    } else {
+                        input
+                    };
                 }
                 self.remember_pads(pads);
                 self.step_staged();
@@ -2585,8 +2590,8 @@ impl World {
                 let mut ran = self.players[i].clone();
                 ran.walk(&walk, 1.0, held, stance);
                 let p = &mut self.players[i];
-                (p.speed, p.course, p.wanted, p.gait) =
-                    (ran.speed, ran.course, ran.wanted, ran.gait);
+                (p.speed, p.course, p.wanted, p.gait, p.step) =
+                    (ran.speed, ran.course, ran.wanted, ran.gait, ran.step);
                 let stood = self.players[i].stand.map(|s| s.script);
                 self.stand_path_with(i, &input, &start, script_row);
                 // A stand it starts runs on in this channel step (the third
@@ -4724,7 +4729,7 @@ impl World {
             self.recover_count = 0;
             return false;
         }
-        if !self.players[i].flight.recover {
+        if !jump::scripted(&self.players[i].action) || !self.players[i].flight.recover {
             return false;
         }
         self.recover_count += 1;
@@ -5117,6 +5122,11 @@ impl World {
                 p.gait_channel.phase = 0.0;
                 p.gait_channel.blend_counter = 0;
                 p.barred = 0;
+                p.posting = false;
+                p.flight.recover = false;
+                p.dribble = 0;
+                p.cooldown = 0;
+                p.box_cooldown = 0;
                 self.snap_hold[actor] = Some((p.position, heading));
                 self.start_stand(actor, stand::PLACEMENT);
             }
@@ -5135,6 +5145,7 @@ impl World {
         self.possession = possessing_team;
         // A carried ball is let go first (`FUN_0014c408`).
         self.ball.drop_loose();
+        self.ball.shooter = None;
         self.take_ball(inbounder);
     }
 
@@ -5834,6 +5845,8 @@ impl World {
                         since: self.tick,
                     },
                 );
+            } else {
+                return;
             }
         } else {
             self.ball.throw(
