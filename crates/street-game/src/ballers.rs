@@ -499,6 +499,53 @@ pub fn edit_buy(e: &mut Editing, edit: crate::cab_view::Edit) -> Option<u32> {
     Some(cost as u32)
 }
 
+/// Edit Baller's Cross on an outfit or shoes whose price is `<= 0` (free,
+/// already owned, special outfit, colour variant of the worn outfit, or
+/// cheaper outfit with refund): commits it into `e.equipped` so leaving
+/// the editor keeps the newly equipped choice.
+pub fn edit_equip(e: &mut Editing, edit: crate::cab_view::Edit) -> bool {
+    use crate::cab_view::Edit;
+    let worn = e.worn;
+    let Some(b) = e.baller.as_mut() else {
+        return false;
+    };
+    match edit {
+        Edit::Outfit => {
+            let cost = outfit_cost(b, worn);
+            if cost > 0 {
+                return false;
+            }
+            if b.clothing < street_sim::cab::SPECIAL_OUTFIT {
+                let row = b.outfit_row();
+                street_sim::cab::buy_outfit(
+                    &mut b.wardrobe,
+                    row,
+                    usize::from(b.clothing_variant.min(2)),
+                    true,
+                );
+                e.worn = Some(row);
+            }
+            if let Some(eq) = &mut e.equipped {
+                eq.0 = b.clothing;
+                eq.1 = b.clothing_variant;
+            }
+            e.bought += cost;
+            true
+        }
+        Edit::Shoes => {
+            if shoe_cost(b) != 0 {
+                return false;
+            }
+            b.wardrobe.buy_shoes(street_sim::cab::shoe_row(b.shoes));
+            if let Some(eq) = &mut e.equipped {
+                eq.2 = b.shoes;
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
 /// The focused item's price on a wizard panel ("Item: %1d DP", the
 /// panel's +0x1bc): the build and size (`FUN_00277478`: `FUN_001e28c8` +
 /// `FUN_001e2470`), the outfit worn, the skills bought; the looks and
@@ -969,6 +1016,71 @@ pub fn slot_items(disc: &Disc, story: &Story) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edit_equip_keeps_special_free_variant_and_cheaper_items_with_refund() {
+        use crate::cab_view::Edit;
+        let mut story = street_sim::story::Story::default();
+        let start_clothing = OUTFITS[2][7];
+        let start_shoes = street_sim::cab::SHOES[10].1;
+        let mut b = CreatedBaller {
+            slot: 0,
+            build: 2,
+            height_in: 75,
+            weight_lb: 200,
+            clothing: start_clothing,
+            clothing_variant: 0,
+            shoes: start_shoes,
+            ..Default::default()
+        };
+        b.wardrobe = b.worn_wardrobe();
+        b.wardrobe.buy_shoes(0);
+        let mut e = Editing {
+            baller: Some(b),
+            worn: Some(7),
+            equipped: Some((start_clothing, 0, start_shoes)),
+            ..Default::default()
+        };
+        // Colour variant of the worn outfit (cost 0).
+        e.baller.as_mut().unwrap().clothing_variant = 1;
+        assert!(edit_equip(&mut e, Edit::Outfit));
+        assert_eq!(e.equipped.unwrap().1, 1);
+
+        // Free row-0 shoes (cost 0).
+        e.baller.as_mut().unwrap().shoes = 0;
+        assert!(edit_equip(&mut e, Edit::Shoes));
+        assert_eq!(e.equipped.unwrap().2, 0);
+
+        // Cheaper outfit row 0 (negative cost = refund).
+        let cheaper = OUTFITS[2][0];
+        let expected_refund = outfit_cost(
+            &CreatedBaller {
+                build: 2,
+                clothing: cheaper,
+                wardrobe: e.baller.as_ref().unwrap().wardrobe,
+                ..Default::default()
+            },
+            e.worn,
+        );
+        assert!(expected_refund <= 0);
+        e.baller.as_mut().unwrap().clothing = cheaper;
+        e.baller.as_mut().unwrap().clothing_variant = 0;
+        assert!(edit_equip(&mut e, Edit::Outfit));
+        assert_eq!(e.equipped.unwrap().0, cheaper);
+        assert_eq!(e.bought, expected_refund);
+
+        // Special outfit (cost 0).
+        e.baller.as_mut().unwrap().clothing = 56;
+        assert!(edit_equip(&mut e, Edit::Outfit));
+        assert_eq!(e.equipped.unwrap().0, 56);
+
+        // Commit keeps the equipped special outfit and free shoes.
+        story.credit_baller(e.baller.as_ref().unwrap().record() as u16, 1_000);
+        commit(&mut e, &mut story).unwrap();
+        let saved = &story.ballers[0];
+        assert_eq!(saved.clothing, 56);
+        assert_eq!(saved.shoes, 0);
+    }
 
     #[test]
     fn street_champ_checks_all_careers_for_the_baller() {

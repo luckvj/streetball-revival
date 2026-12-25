@@ -1144,10 +1144,16 @@ fn mirror_picks(
             menus.online_others[side] = None;
             continue;
         };
-        let pick = lobby
-            .iter()
-            .flat_map(|e| crate::lobby::decode(&e.pick).1)
-            .find(|p| p.side == side);
+        let pick = crate::lobby::decode(&first.pick)
+            .1
+            .into_iter()
+            .find(|p| p.side == side)
+            .filter(|p| {
+                p.team < disc.teams.len()
+                    && p.lineup
+                        .iter()
+                        .all(|&r| crate::setup::player_allowed(r, disc.players.len(), true, None))
+            });
         let picked = pick.is_some();
         if let Some(pick) = pick
             && (setup.teams[side], setup.lineups[side]) != (pick.team, pick.lineup)
@@ -1252,6 +1258,16 @@ fn creation(
     options: Option<&crate::options::Options>,
     intros: Option<&crate::setup::GameClips>,
 ) -> Result<street_net::MatchSetup, String> {
+    let mut team_names = [String::new(), String::new()];
+    let mut team_nicks = [String::new(), String::new()];
+    for side in 0..2 {
+        let t = disc
+            .teams
+            .get(setup.teams[side])
+            .ok_or_else(|| format!("Cannot go online: invalid team {}", setup.teams[side]))?;
+        team_names[side] = t.city.clone();
+        team_nicks[side] = t.nickname.clone();
+    }
     let looks = crate::net_looks::NetLooks {
         cheats: cheats.clone(),
         ballers: save
@@ -1261,9 +1277,10 @@ fn creation(
             .filter(|b| setup.lineups.iter().flatten().any(|&r| r == b.record()))
             .cloned()
             .collect(),
-        teams: setup
-            .teams
-            .map(|t| (disc.teams[t].city.clone(), disc.teams[t].nickname.clone())),
+        teams: [
+            (team_names[0].clone(), team_nicks[0].clone()),
+            (team_names[1].clone(), team_nicks[1].clone()),
+        ],
     };
     let teams = setup.teams.map(|t| {
         if t < disc.base_teams {
@@ -1274,11 +1291,14 @@ fn creation(
     });
     // The roster goes along as data, with the line-up's records as the
     // world was made from them (its actors' slot order, `FUN_00189f70`).
-    let lineup: Vec<street_assets::db::Player> = actors
-        .iter()
-        .flatten()
-        .map(|&r| disc.players[r].clone())
-        .collect();
+    let mut lineup: Vec<street_assets::db::Player> = Vec::with_capacity(6);
+    for &r in actors.iter().flatten() {
+        let p = disc
+            .players
+            .get(r)
+            .ok_or_else(|| format!("Cannot go online: invalid player {r}"))?;
+        lineup.push(p.clone());
+    }
     let roster_data = crate::roster::match_roster(disc, original, &lineup)
         .map_err(|why| format!("Cannot go online: {why}"))?;
     let mut world = plain_world(world, &lineup, &looks.cheats);
@@ -1744,8 +1764,16 @@ fn decide(
         && online.stage == Stage::Picked
         && let Some((teams, lineups)) = lobby::compose(&lobby, (setup.teams, setup.lineups))
     {
-        setup.teams = teams;
-        setup.lineups = lineups;
+        for side in 0..2 {
+            let team_ok = teams[side] < disc.teams.len();
+            let lineup_ok = lineups[side]
+                .iter()
+                .all(|&r| crate::setup::player_allowed(r, disc.players.len(), true, None));
+            if team_ok && lineup_ok {
+                setup.teams[side] = teams[side];
+                setup.lineups[side] = lineups[side];
+            }
+        }
         setup.seats.clear();
         online.stage = Stage::Building;
         next.set(Screen::Loading);

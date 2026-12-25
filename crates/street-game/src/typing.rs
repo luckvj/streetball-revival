@@ -64,6 +64,9 @@ pub struct Typing {
     pub field: Option<Field>,
     /// Typing ended this frame: the menus ignore its Enter.
     pub ended: bool,
+    /// Whether the last ended typing field was confirmed (Enter / Start / DONE)
+    /// rather than cancelled (Escape / East).
+    pub confirmed: bool,
     /// The on-screen keyboard's key under the cursor: (row, column).
     pub key: (usize, usize),
     /// RANDOM's presses so far.
@@ -353,6 +356,7 @@ pub fn type_text(
         // the first name (`FUN_0027c0c8`).
         typing.key = (0, 0);
         typing.ended = true;
+        typing.confirmed = false;
         typing.field = if field == Field::CabLast {
             typing.key = (5, 0);
             Some(Field::CabFirst)
@@ -381,6 +385,7 @@ pub fn type_text(
         *text = text.trim().to_owned();
         typing.field = None;
         typing.ended = true;
+        typing.confirmed = confirm;
         // Create Baller: the first name's DONE opens the last name's
         // keyboard, the last name's the icons.
         if field.on_create_baller() {
@@ -543,10 +548,15 @@ mod tests {
             app.update();
             let menus = app.world().resource::<crate::menu::Menus>();
             let typing = app.world().resource::<Typing>();
-            (menus.go_online.is_some(), typing.field, typing.ended)
+            (
+                menus.go_online.is_some(),
+                typing.field,
+                typing.ended,
+                typing.confirmed,
+            )
         };
 
-        let (joined, field, ended) = run(
+        let (joined, field, ended, confirmed) = run(
             Field::Server,
             "127.0.0.1",
             false,
@@ -554,9 +564,9 @@ mod tests {
             KeyCode::Escape,
         );
         assert!(!joined);
-        assert!(field.is_none() && ended);
+        assert!(field.is_none() && ended && !confirmed);
 
-        let (joined, field, ended) = run(
+        let (joined, field, ended, confirmed) = run(
             Field::Server,
             "127.0.0.1",
             false,
@@ -564,12 +574,12 @@ mod tests {
             KeyCode::Enter,
         );
         assert!(joined);
-        assert!(field.is_none() && ended);
+        assert!(field.is_none() && ended && confirmed);
 
-        let (joined, field, ended) =
+        let (joined, field, ended, confirmed) =
             run(Field::Server, "127.0.0.1", true, Key::Enter, KeyCode::Enter);
         assert!(!joined);
         assert_eq!(field, Some(Field::Server));
-        assert!(!ended);
+        assert!(!ended && !confirmed);
     }
 }

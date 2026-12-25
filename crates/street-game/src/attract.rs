@@ -343,6 +343,20 @@ impl Draws for FrontEnd<'_> {
 /// computer on both sides, the rules Main's build leaves at Legendary, the
 /// picks drawn), its court kept for the next draw. The setup the menus had
 /// is handed back to restore once the front end is back.
+fn reset_setup_for_attract(setup: &mut crate::setup::MatchSetup) {
+    setup.demo = true;
+    setup.watch = true;
+    setup.seats.clear();
+    setup.users.clear();
+    setup.online = false;
+    setup.actor_order = false;
+    setup.lineups = [[usize::MAX; 3]; 2];
+    setup.rules = street_sim::Rules {
+        difficulty: street_sim::Difficulty::Hard,
+        ..street_sim::Rules::default()
+    };
+}
+
 pub fn set_up(
     setup: &mut crate::setup::MatchSetup,
     session: Option<&mut crate::session::Session>,
@@ -351,16 +365,7 @@ pub fn set_up(
     last_court: &mut Option<usize>,
 ) -> crate::setup::MatchSetup {
     let before = setup.clone();
-    setup.demo = true;
-    setup.watch = true;
-    setup.seats.clear();
-    setup.users.clear();
-    setup.online = false;
-    setup.actor_order = false;
-    setup.rules = street_sim::Rules {
-        difficulty: street_sim::Difficulty::Hard,
-        ..street_sim::Rules::default()
-    };
+    reset_setup_for_attract(setup);
     let local = street_sim::Rng::new(setup.seed);
     let mut fe = FrontEnd {
         session,
@@ -739,5 +744,27 @@ mod tests {
         assert_eq!(idle.step(829.0), Step::Wait);
         assert_eq!(idle.step(830.0), Step::Loading);
         assert!(idle.loading_demo(TITLE));
+    }
+
+    #[test]
+    fn attract_setup_clears_stale_lineups() {
+        let mut setup = crate::setup::MatchSetup {
+            teams: [0, 1],
+            lineups: [[0, 1, 2], [3, 4, 5]],
+            court: String::new(),
+            rules: street_sim::Rules::default(),
+            seed: 42,
+            demo: false,
+            watch: false,
+            seats: Vec::new(),
+            users: Vec::new(),
+            online: false,
+            actor_order: false,
+        };
+        let before = setup.clone();
+        reset_setup_for_attract(&mut setup);
+        assert_eq!(before.lineups, [[0, 1, 2], [3, 4, 5]]);
+        assert_eq!(setup.lineups, [[usize::MAX; 3]; 2]);
+        assert!(setup.demo && setup.watch);
     }
 }

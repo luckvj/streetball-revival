@@ -154,10 +154,17 @@ pub fn compose(
         return None;
     }
     let (mut teams, mut lineups) = fallback;
-    for e in lobby {
-        for p in decode(&e.pick).1 {
-            teams[p.side] = p.team;
-            lineups[p.side] = p.lineup;
+    let creator = lobby.iter().min_by_key(|e| e.seat);
+    for side in 0..2 {
+        let picker = lobby
+            .iter()
+            .filter(|e| usize::from(e.team) == side)
+            .min_by_key(|e| e.seat)
+            .or(creator);
+        if let Some(p) = picker.and_then(|e| decode(&e.pick).1.into_iter().find(|p| p.side == side))
+        {
+            teams[side] = p.team;
+            lineups[side] = p.lineup;
         }
     }
     Some((teams, lineups))
@@ -248,6 +255,69 @@ mod tests {
         assert_eq!(
             compose(&lobby, fallback),
             Some(([5, 9], [[10, 11, 12], [20, 21, 22]]))
+        );
+    }
+
+    #[test]
+    fn compose_respects_side_authority_and_ignores_cross_side_spoofs() {
+        let creator = encode(
+            Stage::Picked,
+            &[
+                SidePick {
+                    side: 1,
+                    team: 5,
+                    lineup: [1, 2, 3],
+                },
+                SidePick {
+                    side: 0,
+                    team: 12,
+                    lineup: [7, 8, 9],
+                },
+            ],
+        );
+        let guest = encode(
+            Stage::Picked,
+            &[SidePick {
+                side: 1,
+                team: 9,
+                lineup: [4, 5, 6],
+            }],
+        );
+        let fallback = ([0, 1], [[0; 3], [1; 3]]);
+        let lobby = vec![entry(0, 1, creator), entry(1, 1, guest)];
+        // Seat 0 owns side 1 (guest seat 1 ignored); side 0 has no seated player so creator picks it.
+        assert_eq!(
+            compose(&lobby, fallback),
+            Some(([12, 5], [[7, 8, 9], [1, 2, 3]]))
+        );
+
+        let home_owner = encode(
+            Stage::Picked,
+            &[SidePick {
+                side: 0,
+                team: 2,
+                lineup: [10, 11, 12],
+            }],
+        );
+        let away_spoof = encode(
+            Stage::Picked,
+            &[
+                SidePick {
+                    side: 0,
+                    team: 99,
+                    lineup: [99, 98, 97],
+                },
+                SidePick {
+                    side: 1,
+                    team: 3,
+                    lineup: [13, 14, 15],
+                },
+            ],
+        );
+        let lobby = vec![entry(0, 0, home_owner), entry(1, 1, away_spoof)];
+        assert_eq!(
+            compose(&lobby, fallback),
+            Some(([2, 3], [[10, 11, 12], [13, 14, 15]]))
         );
     }
 }

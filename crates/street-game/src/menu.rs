@@ -578,6 +578,9 @@ pub struct Menus {
     /// team is under way (its end decides between My Team and the grid).
     pub(crate) team_card: crate::create_team::CardAsk,
     pub(crate) team_saving: bool,
+    /// Snapshot of `save.story.teams` before a Create Team save so cancelling
+    /// or failing the card save rolls back cleanly.
+    pub(crate) team_before_save: Option<Vec<street_sim::story::CreatedTeam>>,
     /// The help line left empty after the card's question closed unsaved:
     /// only a cancelled board sets it again (`FUN_00280f98`).
     pub(crate) team_help_gone: bool,
@@ -780,6 +783,7 @@ impl Default for Menus {
             team_pick: Default::default(),
             team_card: crate::create_team::CardAsk::Create,
             team_saving: false,
+            team_before_save: None,
             team_help_gone: false,
             locals: Vec::new(),
             rules_edit: Default::default(),
@@ -1710,8 +1714,11 @@ fn navigate(
         Commands,
         Option<ResMut<crate::session::Session>>,
     ),
-    look: Option<Res<Look>>,
-    card: Res<crate::card::Card>,
+    (look, card, original): (
+        Option<Res<Look>>,
+        Res<crate::card::Card>,
+        Option<Res<crate::roster::Original>>,
+    ),
 ) {
     // Typing a name owns the keys until it ends, and the memory card's
     // dialogs while it works (and the update its last answer ends it).
@@ -1999,7 +2006,7 @@ fn navigate(
             let n = street_sim::story::BALLER_SLOTS as i32;
             let to = (cursor as i32 + turn).rem_euclid(n) as usize;
             *menus.cursor() = to;
-            show_premade(&mut editing, &disc, to);
+            show_premade(&mut editing, &disc, original.as_deref(), to);
             return;
         }
         if input.up() || input.down() || input.left() || input.right() {
@@ -2086,6 +2093,7 @@ fn navigate(
             &mut editing,
             &mut save,
             &disc,
+            original.as_deref(),
             &mut message,
         );
         return;
@@ -2414,7 +2422,7 @@ fn navigate(
                     menus.wizard_career = None;
                 }
                 (false, 2) => {
-                    show_premade(&mut editing, &disc, 0);
+                    show_premade(&mut editing, &disc, original.as_deref(), 0);
                     menus.premade_team = Some(slot);
                     menus.push(Page::NewCareer(slot), 0);
                 }
@@ -2502,6 +2510,7 @@ fn navigate(
                 },
                 teams::DELETE_ROW if slot < save.story.teams.len() => {
                     save.story.teams.remove(slot);
+                    shift_deleted_team(&mut save.story, Some(&mut setup), disc.base_teams + slot);
                     save.store();
                     team_editing.team = None;
                     team_editing.dirty = true;
@@ -2703,7 +2712,7 @@ fn navigate(
                     }
                 },
                 CareerChoice::NewBaller => {
-                    show_premade(&mut editing, &disc, 0);
+                    show_premade(&mut editing, &disc, original.as_deref(), 0);
                     menus.push(Page::NewCareer(slot), 0);
                 }
                 // Continue Career: the map (class 0x38); a career whose crew
@@ -2792,8 +2801,10 @@ fn navigate(
             menus.stack.pop();
             let at = menus.top().1;
             if cursor == 1 && at < street_sim::story::BALLER_SLOTS {
-                let record = usize::from(street_sim::story::BALLER_RECORDS) + at;
-                match (career_star_slot(&save.story), disc.players.get(record)) {
+                match (
+                    career_star_slot(&save.story),
+                    premade_player(&disc, original.as_deref(), at),
+                ) {
                     (Some(star), Some(p)) => {
                         let mut b = ballers::new(star, p);
                         b.first_name = p.first_name.clone();
@@ -2813,25 +2824,18 @@ fn navigate(
                 return;
             }
             if cursor == 0 && at < street_sim::story::BALLER_SLOTS {
-                let record = street_sim::story::BALLER_RECORDS + at as u16;
-                save.story.start_career(slot, record);
-                // The career's 1,500 less what the premade costs
-                // (`FUN_001e6ac8`, then `FUN_001e6518`).
-                if let Some(p) = disc.players.get(usize::from(record)) {
-                    let mut b = ballers::new(at, p);
-                    b.clothing = (p.clothing & 0x3fff) as u8;
-                    b.clothing_variant = ((p.clothing as u16) >> 14).min(2) as u8;
-                    let left = (i64::from(ballers::START_POINTS) - ballers::preset_charges(&b))
-                        .clamp(0, i64::from(u32::MAX)) as u32;
-                    save.story.credit_baller(record, 0);
-                    let now = save.story.points_for(record);
-                    if left >= now {
-                        save.story.credit_baller(record, left - now);
-                    } else {
-                        save.story.spend_baller(record, now - left);
-                    }
-                }
+                let Some(p) = premade_player(&disc, original.as_deref(), at) else {
+                    message.0 = "No room for another baller.".into();
+                    menus.cue = Some(crate::audio::cue::MENU_REFUSE);
+                    return;
+                };
+                let Some(b) = start_premade_career(&mut save.story, slot, p) else {
+                    message.0 = "No room for another baller.".into();
+                    menus.cue = Some(crate::audio::cue::MENU_REFUSE);
+                    return;
+                };
                 save.store();
+                editing.committed = Some(b);
                 editing.baller = None;
                 if let Some(top) = menus.stack.last_mut() {
                     *top = (Page::Story, 0);
@@ -3418,10 +3422,24 @@ fn navigate(
                     .iter()
                     .position(|t| t.roster.contains(&record))
                 {
-                    delete_entry(1, t, &mut save, &mut team_editing);
+                    delete_entry(
+                        1,
+                        t,
+                        &mut save,
+                        &mut team_editing,
+                        disc.base_teams,
+                        Some(&mut setup),
+                    );
                 }
             }
-            let (_, restore) = delete_entry(kind, at, &mut save, &mut team_editing);
+            let (_, restore) = delete_entry(
+                kind,
+                at,
+                &mut save,
+                &mut team_editing,
+                disc.base_teams,
+                Some(&mut setup),
+            );
             menus.restore = restore;
             menus.data_deleted = true;
             save.store();
@@ -3452,7 +3470,7 @@ fn select_asks(
     seats: &[(Device, usize)],
     device: Option<Device>,
 ) -> Option<crate::exit_ask::Asked> {
-    if menus.under_dialog().is_some() || page == Page::PcSettings {
+    if menus.under_dialog().is_some() || page == Page::PcSettings || menus.online_pick.is_some() {
         return None;
     }
     if matches!(page, Page::Bracket(ev) if tournament_over(story, ev)) {
@@ -3532,6 +3550,10 @@ fn exit_to_main(
     menus.help = false;
     menus.data_deleted = false;
     menus.rewards_bought = false;
+    menus.online_pick = None;
+    menus.online_picked = false;
+    menus.online_others = [None, None];
+    menus.team_before_save = None;
     menus.hold_ms = crate::exit_ask::hold_ms(asked.class);
     menus.whoosh = Some(crate::exit_ask::whooshes(asked.class));
     match menus.stack.iter().position(|&(p, _)| p == Page::Main) {
@@ -3623,11 +3645,43 @@ fn tournament_over(story: &street_sim::story::Story, ev: usize) -> bool {
 }
 
 /// Deletes row `row` of delete list `kind`; what to tell the player.
+fn shift_deleted_team(
+    story: &mut street_sim::story::Story,
+    setup: Option<&mut MatchSetup>,
+    deleted_idx: usize,
+) {
+    let shift = |slot: &mut Option<u16>| {
+        if let Some(idx) = *slot {
+            let idx = usize::from(idx);
+            if idx == deleted_idx {
+                *slot = None;
+            } else if idx > deleted_idx {
+                *slot = Some((idx - 1) as u16);
+            }
+        }
+    };
+    shift(&mut story.league_team);
+    for user in &mut story.records.users {
+        shift(&mut user.league.team);
+    }
+    if let Some(setup) = setup {
+        for team in &mut setup.teams {
+            if *team == deleted_idx {
+                *team = 0;
+            } else if *team > deleted_idx {
+                *team -= 1;
+            }
+        }
+    }
+}
+
 fn delete_entry(
     kind: usize,
     row: usize,
     save: &mut story::Save,
     team_editing: &mut teams::TeamEditing,
+    base_teams: usize,
+    setup: Option<&mut MatchSetup>,
 ) -> (String, Option<usize>) {
     let done = || "Delete successful.".to_owned();
     match kind {
@@ -3651,6 +3705,7 @@ fn delete_entry(
         }
         1 => {
             save.story.teams.remove(row);
+            shift_deleted_team(&mut save.story, setup, base_teams + row);
             team_editing.dirty = true;
             (done(), None)
         }
@@ -3825,6 +3880,7 @@ fn card_menu(
     mut card: ResMut<crate::card::Card>,
     mut menus: ResMut<Menus>,
     mut save: ResMut<story::Save>,
+    mut team_editing: ResMut<teams::TeamEditing>,
     time: Res<Time<Real>>,
     mut commands: Commands,
     (opts, sound, pads, setup): (
@@ -3874,9 +3930,7 @@ fn card_menu(
         if let Some(stack) = menus.after_card.take() {
             // My Team's Create Team stays on its grid when the card's work
             // ends unsaved (the widget's `+0xb0` clear, `FUN_002808c0`).
-            if std::mem::take(&mut menus.team_saving) && !saved {
-                team_card_closed(&mut menus);
-            } else {
+            if finish_team_save(&mut menus, &mut save, &mut team_editing, saved) {
                 menus.stack = stack;
             }
         }
@@ -4481,14 +4535,65 @@ fn start_school(
     }
 }
 
+fn premade_player<'a>(
+    disc: &'a Disc,
+    original: Option<&'a crate::roster::Original>,
+    k: usize,
+) -> Option<&'a street_assets::db::Player> {
+    let record = usize::from(street_sim::story::BALLER_RECORDS) + k;
+    original
+        .and_then(|o| o.0.disc.as_ref())
+        .and_then(|d| d.players.get(record))
+        .or_else(|| disc.players.get(record))
+}
+
+fn start_premade_career(
+    story: &mut street_sim::story::Story,
+    slot: usize,
+    premade: &street_assets::db::Player,
+) -> Option<street_sim::story::CreatedBaller> {
+    let star = career_star_slot(story)?;
+    let record = street_sim::story::BALLER_RECORDS + star as u16;
+    let mut b = ballers::new(star, premade);
+    b.first_name = premade.first_name.clone();
+    b.last_name = premade.last_name.clone();
+    b.clothing = (premade.clothing & 0x3fff) as u8;
+    b.clothing_variant = ((premade.clothing as u16) >> 14).min(2) as u8;
+    b.wardrobe = b.worn_wardrobe();
+    if let Some(existing) = story
+        .ballers
+        .iter_mut()
+        .find(|old| usize::from(old.slot) == star)
+    {
+        *existing = b.clone();
+    } else {
+        story.ballers.push(b.clone());
+    }
+    story.start_career(slot, record);
+    let left = (i64::from(ballers::START_POINTS) - ballers::preset_charges(&b))
+        .clamp(0, i64::from(u32::MAX)) as u32;
+    story.credit_baller(record, 0);
+    let now = story.points_for(record);
+    if left >= now {
+        story.credit_baller(record, left - now);
+    } else {
+        story.spend_baller(record, now - left);
+    }
+    Some(b)
+}
+
 /// The premade picker's baller `k` (create-a-player record
 /// `BALLER_RECORDS + k`) in the 3D preview (`FUN_00278098`:
 /// `FUN_001e6518`, `FUN_002dbdd0`).
-fn show_premade(editing: &mut ballers::Editing, disc: &Disc, k: usize) {
-    let record = usize::from(street_sim::story::BALLER_RECORDS) + k;
-    // The premade as its record has it (`FUN_001e6518`), its own outfit
-    // too.
-    editing.baller = disc.players.get(record).map(|p| {
+fn show_premade(
+    editing: &mut ballers::Editing,
+    disc: &Disc,
+    original: Option<&crate::roster::Original>,
+    k: usize,
+) {
+    // The premade as its unedited record has it (`FUN_001e6518`), its own
+    // outfit too.
+    editing.baller = premade_player(disc, original, k).map(|p| {
         let mut b = ballers::new(k, p);
         b.clothing = (p.clothing & 0x3fff) as u8;
         b.clothing_variant = ((p.clothing as u16) >> 14).min(2) as u8;
@@ -4722,6 +4827,8 @@ fn editor_keys(
                 }
             };
             ask(menus, slot, question);
+        } else if ballers::edit_equip(editing, edit) {
+            menus.cue = Some(crate::audio::cue::MENU_SELECT);
         }
     }
 }
@@ -5377,6 +5484,7 @@ fn cab_ask_keys(
     editing: &mut ballers::Editing,
     save: &mut story::Save,
     disc: &Disc,
+    original: Option<&crate::roster::Original>,
     message: &mut Message,
 ) {
     use crate::cab_view::CabAsk;
@@ -5408,7 +5516,7 @@ fn cab_ask_keys(
             menus.wizard_career = None;
             menus.stack.pop();
             match (back_up, menus.top()) {
-                (true, (Page::NewCareer(_), at)) => show_premade(editing, disc, at),
+                (true, (Page::NewCareer(_), at)) => show_premade(editing, disc, original, at),
                 _ => editing.baller = None,
             }
         }
@@ -8076,6 +8184,7 @@ fn crew_navigate(
     };
     let type_into = |typing: &mut Typing, field: Field| {
         typing.field = Some(field);
+        typing.confirmed = false;
         // The keyboard opens on DONE (the default typed already).
         typing.key = (crate::typing::NAME_KEYBOARD.len() - 1, 0);
     };
@@ -8114,11 +8223,23 @@ fn crew_navigate(
         }
         // A keyboard finished (`FUN_00280cd0`'s 0x3ed, 0x3ee).
         Stage::City => {
-            menus.crew_stage = Stage::Name;
-            menus.crew_name = text(21, "BALLERS");
-            type_into(typing, Field::CrewName);
+            if typing.confirmed {
+                menus.crew_stage = Stage::Name;
+                menus.crew_name = text(21, "BALLERS");
+                type_into(typing, Field::CrewName);
+            } else {
+                menus.crew_pick.undo();
+                menus.crew_stage = Stage::Pick;
+            }
         }
-        Stage::Name => menus.crew_stage = Stage::Logo,
+        Stage::Name => {
+            if typing.confirmed {
+                menus.crew_stage = Stage::Logo;
+            } else {
+                menus.crew_stage = Stage::City;
+                type_into(typing, Field::CrewCity);
+            }
+        }
         Stage::Logo => {
             if dx != 0 || dy != 0 {
                 menus.crew_logo = crate::create_team::logo_step(menus.crew_logo, dx, dy);
@@ -8167,6 +8288,27 @@ fn crew_navigate(
 /// The card widget closed over My Team's Create Team without the team
 /// saved: the grid again, its last pick taken back (`FUN_002808c0`:
 /// `+0xfc` back two, `FUN_00280040`).
+fn finish_team_save(
+    menus: &mut Menus,
+    save: &mut story::Save,
+    team_editing: &mut teams::TeamEditing,
+    saved: bool,
+) -> bool {
+    let was_saving = std::mem::take(&mut menus.team_saving);
+    if was_saving && !saved {
+        if let Some(prev) = menus.team_before_save.take() {
+            save.story.teams = prev;
+            save.store();
+            team_editing.dirty = true;
+        }
+        team_card_closed(menus);
+        false
+    } else {
+        menus.team_before_save = None;
+        true
+    }
+}
+
 fn team_card_closed(menus: &mut Menus) {
     menus.team_pick.undo();
     menus.crew_stage = crate::create_team::Stage::Pick;
@@ -8271,6 +8413,7 @@ fn team_navigate(
     };
     let type_into = |typing: &mut Typing, field: Field| {
         typing.field = Some(field);
+        typing.confirmed = false;
         // The keyboard opens on DONE (the default typed already).
         typing.key = (crate::typing::NAME_KEYBOARD.len() - 1, 0);
     };
@@ -8278,13 +8421,23 @@ fn team_navigate(
     let dy = i32::from(input.down()) - i32::from(input.up());
     match menus.crew_stage {
         Stage::City => {
-            menus.crew_stage = Stage::Name;
-            menus.crew_name = text(21, "BALLERS");
-            type_into(typing, Field::CrewName);
+            if typing.confirmed {
+                menus.crew_stage = Stage::Name;
+                menus.crew_name = text(21, "BALLERS");
+                type_into(typing, Field::CrewName);
+            } else {
+                menus.team_pick.undo();
+                menus.crew_stage = Stage::Pick;
+            }
             return;
         }
         Stage::Name => {
-            menus.crew_stage = Stage::Logo;
+            if typing.confirmed {
+                menus.crew_stage = Stage::Logo;
+            } else {
+                menus.crew_stage = Stage::City;
+                type_into(typing, Field::CrewCity);
+            }
             return;
         }
         Stage::Logo => {
@@ -8342,6 +8495,7 @@ fn team_navigate(
                         logo: crate::create_team::LOGOS.start + menus.crew_logo.min(9) as u8,
                         roster,
                     };
+                    menus.team_before_save = Some(save.story.teams.clone());
                     match slot.and_then(|k| save.story.teams.get_mut(k)) {
                         Some(old) => *old = team,
                         None => save.story.teams.push(team),
@@ -8462,6 +8616,8 @@ fn players_navigate(
             if back && p.undo(mode) == Press::Leave {
                 leave = true;
             }
+        } else if menus.players.sides.iter().all(|p| p.people.is_empty()) && back {
+            leave = true;
         }
         go_on |= confirm;
     }
@@ -10063,5 +10219,116 @@ mod tests {
                 "screen class {class} missing help_view rows"
             );
         }
+    }
+
+    #[test]
+    fn select_asks_blocked_while_online_picking_and_exit_clears_online_fields() {
+        let mut menus = Menus::default();
+        let story = street_sim::story::Story::default();
+        menus.online_pick = Some(crate::lobby::Duties::default());
+        assert!(select_asks(Page::ChooseTeam(0), &menus, &story, &[], None).is_none());
+
+        menus.online_picked = true;
+        menus.online_others = [Some((1, true)), None];
+        let mut save = story::Save {
+            path: std::path::PathBuf::new(),
+            story,
+            last_error: None,
+        };
+        let mut opts = options::Options::default();
+        let mut sound = AudioSettings::default();
+        let mut diff = street_sim::Difficulty::Medium;
+        let mut editing = ballers::Editing::default();
+        let mut running = story::Running(None);
+        let mut cheats = crate::cheats::Settings::default();
+        let asked = crate::exit_ask::asked(0x0c).unwrap();
+        exit_to_main(
+            asked,
+            &mut menus,
+            &mut save,
+            (&mut opts, &mut sound, &mut diff),
+            &mut editing,
+            (&mut running, &mut cheats),
+        );
+        assert!(menus.online_pick.is_none());
+        assert!(!menus.online_picked);
+        assert_eq!(menus.online_others, [None, None]);
+    }
+
+    #[test]
+    fn start_premade_career_isolates_slot_from_my_team_baller() {
+        let mut story = street_sim::story::Story::default();
+        let existing = street_sim::story::CreatedBaller {
+            slot: 0,
+            first_name: "Custom".into(),
+            ..Default::default()
+        };
+        let existing_record = existing.record() as u16;
+        story.ballers.push(existing);
+        story.credit_baller(existing_record, 5_000);
+        let premade = street_assets::roster_share::blank(street_sim::story::BALLER_RECORDS.into());
+        let star = start_premade_career(&mut story, 0, &premade).unwrap();
+        assert_eq!(usize::from(star.slot), street_sim::story::BALLER_SLOTS);
+        assert_eq!(story.points_for(existing_record), 5_000);
+        assert_eq!(story.ballers[0].first_name, "Custom");
+    }
+
+    #[test]
+    fn finish_team_save_rolls_back_teams_when_unsaved() {
+        let mut menus = Menus {
+            team_saving: true,
+            team_before_save: Some(Vec::new()),
+            ..Default::default()
+        };
+        let mut story = street_sim::story::Story::default();
+        story.teams.push(street_sim::story::CreatedTeam {
+            city: "NY".into(),
+            name: "Ballers".into(),
+            logo: 0,
+            roster: [0; street_sim::story::TEAM_PLAYERS],
+        });
+        let mut save = story::Save {
+            path: std::path::PathBuf::new(),
+            story,
+            last_error: None,
+        };
+        let mut editing = teams::TeamEditing::default();
+        assert!(!finish_team_save(
+            &mut menus,
+            &mut save,
+            &mut editing,
+            false
+        ));
+        assert!(save.story.teams.is_empty());
+        assert!(editing.dirty);
+        assert!(menus.team_before_save.is_none());
+    }
+
+    #[test]
+    fn shift_deleted_team_updates_league_and_user_slots() {
+        let mut story = street_sim::story::Story::default();
+        story.records.add_user("A").unwrap();
+        story.records.add_user("B").unwrap();
+        story.records.users[0].league.team = Some(49);
+        story.records.users[1].league.team = Some(50);
+        story.league_team = Some(50);
+        let mut setup = MatchSetup {
+            teams: [49, 50],
+            lineups: [[0; 3]; 2],
+            court: String::new(),
+            rules: street_sim::Rules::default(),
+            seed: 0,
+            demo: false,
+            watch: false,
+            seats: Vec::new(),
+            users: Vec::new(),
+            online: false,
+            actor_order: false,
+        };
+        shift_deleted_team(&mut story, Some(&mut setup), 49);
+        assert_eq!(story.records.users[0].league.team, None);
+        assert_eq!(story.records.users[1].league.team, Some(49));
+        assert_eq!(story.league_team, Some(49));
+        assert_eq!(setup.teams, [0, 49]);
     }
 }

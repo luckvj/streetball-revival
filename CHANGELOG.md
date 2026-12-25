@@ -5,6 +5,20 @@ its version's part.
 
 ## Unreleased
 
+- **Fix Edit Baller free/owned/cheaper equips, `exit_to_main` online leak, lobby `SidePick` authority/validation, premade career slot isolation, typing cancel, Create Team save rollback, created-team deletion shifts, Watch A Game back, and attract lineup staleness (`ballers.rs`, `menu.rs`, `lobby.rs`, `online.rs`, `typing.rs`, `attract.rs`).**
+  Added `ballers::edit_equip` for `<= 0` DP outfit/shoe selections (special
+  outfits, owned/free shoes, colour variants, and cheaper-outfit refunds) in
+  Edit Baller; blocked `select_asks` while online picking and cleared online
+  pick fields in `exit_to_main`; restricted `lobby::compose` and
+  `online::mirror_picks` to each side's authorized seat with team/player bounds
+  checks (and `.get()` errors in `online::creation`); allocated a separate
+  `career_star_slot` from unedited disc premades on Be A Legend `PremadeAsk`
+  YES; tracked `Typing::confirmed` so Escape/East steps back in
+  `crew_navigate`/`team_navigate`; rolled back `save.story.teams` if a Create
+  Team card save closes unsaved; shifted `league_team`, user `league.team`, and
+  `setup.teams` on created-team deletion; allowed backing out of Watch A Game
+  `ChoosePlayers`; and cleared `setup.lineups` before `attract::set_up` draws.
+
 - **Suppress possession flips during shot-clock waits, clear stale `advanced`/combo/reset state, guard non-live `body_knock` blocks, fix weak rim sway latching, and prevent `hand_case` underflow (`game_phase.rs`, `lib.rs`, `advanced.rs`, `passing.rs`, `touch.rs`, `scoring.rs`, `rim.rs`, `pose.rs`).**
   Suppressed possession and phase flips in `World::take_ball` and
   `GamePhase::update` while `clock.{loose,pass,shot}` waits are active (matching
