@@ -88,6 +88,11 @@ pub fn parse(d: &[u8]) -> Result<Font> {
     let kern = bytes::u32_le(d, 0x18)? as usize;
     let texture = bytes::u32_le(d, 0x1c)? as usize;
     let line_height = bytes::u32_le(d, 0x24)?;
+    if line_height > 4096 {
+        return Err(Error::Format(format!(
+            "implausible font line height {line_height}"
+        )));
+    }
     let text_height = u32::from(*d.get(0x12).unwrap_or(&0));
     let mut glyphs = BTreeMap::new();
     for i in 0..count {
@@ -112,7 +117,7 @@ pub fn parse(d: &[u8]) -> Result<Font> {
     let mut kerning = HashMap::new();
     if kern != 0 && kern < texture {
         let n = bytes::u32_le(d, kern)? as usize;
-        for i in 0..n.min((texture - kern) / 4) {
+        for i in 0..n.min((texture - kern).saturating_sub(4) / 4) {
             let k = bytes::range(d, kern + 4 + 4 * i, 4)?;
             let left = char::from_u32(u16::from_le_bytes([k[0], k[1]]) as u32);
             let right = char::from_u32(k[3] as u32);
@@ -215,17 +220,38 @@ impl Font {
     /// Draws one line in `top` colour fading to `bottom` down the line
     /// (RGBA, straight).
     pub fn render(&self, text: &str, top: [u8; 4], bottom: [u8; 4]) -> Rendered {
-        let line = self.line_height.max(1) as i32;
-        let (mut above, mut below) = (0i32, line);
+        const MAX_RENDER_BYTES: usize = 64 << 20;
+        let line = i64::from(self.line_height.max(1));
+        let (mut above, mut below) = (0i64, line);
         for g in text.chars().filter_map(|c| self.glyph(c)) {
-            above = above.min(i32::from(g.top));
-            below = below.max(i32::from(g.top) + i32::from(g.height));
+            above = above.min(i64::from(g.top));
+            below = below.max(i64::from(g.top) + i64::from(g.height));
         }
-        let pad = 4i32;
-        let width = (self.measure(text).max(1) + 2 * pad) as u32;
-        let height = (below - above) as u32;
-        let mut rgba = vec![0u8; (width * height * 4) as usize];
-        let mut x = pad;
+        let pad = 4i64;
+        let width_i = i64::from(self.measure(text).max(1)) + 2 * pad;
+        let height_i = (below - above).max(1);
+        let (Ok(width), Ok(height)) = (u32::try_from(width_i), u32::try_from(height_i)) else {
+            return Rendered {
+                width: 0,
+                height: 0,
+                rgba: Vec::new(),
+                origin: (0, 0),
+            };
+        };
+        let Some(byte_len) = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|px| px.checked_mul(4))
+            .filter(|&n| n <= MAX_RENDER_BYTES)
+        else {
+            return Rendered {
+                width: 0,
+                height: 0,
+                rgba: Vec::new(),
+                origin: (0, 0),
+            };
+        };
+        let mut rgba = vec![0u8; byte_len];
+        let mut x = pad as i32;
         let mut prev = None;
         for c in text.chars() {
             let Some(g) = self.glyph(c) else {
@@ -236,7 +262,7 @@ impl Font {
                 x += i32::from(*self.kerning.get(&(p, c)).unwrap_or(&0));
             }
             for gy in 0..u32::from(g.height) {
-                let line_y = i32::from(g.top) + gy as i32;
+                let line_y = i64::from(g.top) + i64::from(gy);
                 let ty = (line_y - above) as u32;
                 let t = (line_y as f32 / line as f32).clamp(0.0, 1.0);
                 let colour: [u8; 4] = std::array::from_fn(|k| {
@@ -388,6 +414,72 @@ mod ink_tests {
         assert_eq!(font.ink_width("ab"), 9 + 4);
         assert_eq!(font.ink_width("ba"), 7 + 1 + 6);
         assert_eq!(font.ink_width(""), 0);
+    }
+
+    #[test]
+    fn parse_clamps_kerning_table_after_count_header_and_bounds_line_height() {
+        let mut d = vec![0u8; 0x38];
+        d[0..4].copy_from_slice(b"FNTS");
+        d[0x0a..0x0c].copy_from_slice(&0u16.to_le_bytes()); // glyphs
+        d[0x14..0x18].copy_from_slice(&0x28u32.to_le_bytes()); // glyph table
+        d[0x18..0x1c].copy_from_slice(&0x28u32.to_le_bytes()); // kerning table
+        d[0x1c..0x20].copy_from_slice(&0x30u32.to_le_bytes()); // texture (texture - kern == 8)
+        d[0x24..0x28].copy_from_slice(&12u32.to_le_bytes()); // line_height
+        // Kerning header claims 2 entries, but only 1 fits after the 4-byte count.
+        d[0x28..0x2c].copy_from_slice(&2u32.to_le_bytes());
+        d[0x2c..0x30].copy_from_slice(&[b'A', 0, 254, b'V']);
+        // Texture header (format 2, 0x0) sits right at 0x30.
+        d.resize(0x40, 0);
+        d[0x30] = 2;
+        d[0x34..0x36].copy_from_slice(&1u16.to_le_bytes());
+        d[0x36..0x38].copy_from_slice(&1u16.to_le_bytes());
+        d.push(255);
+        let font = parse(&d).unwrap();
+        assert_eq!(font.kerning.len(), 1);
+        assert_eq!(font.kerning.get(&('A', 'V')), Some(&-2));
+
+        // 6 bytes between kern and texture leaves room for 0 entries after count.
+        d[0x1c..0x20].copy_from_slice(&0x2eu32.to_le_bytes());
+        d[0x2e] = 2;
+        d[0x32..0x34].copy_from_slice(&1u16.to_le_bytes());
+        d[0x34..0x36].copy_from_slice(&1u16.to_le_bytes());
+        let font = parse(&d).unwrap();
+        assert!(font.kerning.is_empty());
+
+        d[0x24..0x28].copy_from_slice(&0x4000_0000u32.to_le_bytes());
+        assert!(parse(&d).is_err());
+    }
+
+    #[test]
+    fn render_handles_extreme_line_height_without_overflow() {
+        let font = Font {
+            line_height: 0x4000_0000,
+            text_height: 1,
+            width: 1,
+            height: 1,
+            coverage: vec![255],
+            glyphs: BTreeMap::from([(
+                'a',
+                Glyph {
+                    x: 0,
+                    y: 0,
+                    width: 1,
+                    height: 1,
+                    advance: 1,
+                    x_offset: 0,
+                    top: 0,
+                },
+            )]),
+            kerning: HashMap::new(),
+        };
+        let rendered = font.render("a", [255; 4], [255; 4]);
+        assert!(rendered.rgba.is_empty());
+        let font_oom = Font {
+            line_height: 0x0800_0000,
+            ..font
+        };
+        let rendered_oom = font_oom.render("a", [255; 4], [255; 4]);
+        assert!(rendered_oom.rgba.is_empty());
     }
 }
 

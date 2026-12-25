@@ -252,10 +252,10 @@ impl<'a> Decoder<'a> {
 
     fn sequence_header(&mut self) -> Result<()> {
         let b = &mut self.bits;
-        self.width = b.read(12) as usize;
-        self.height = b.read(12) as usize;
+        let width = b.read(12) as usize;
+        let height = b.read(12) as usize;
         b.skip(4);
-        self.rate = match b.read(4) {
+        let rate = match b.read(4) {
             1 => 24000.0 / 1001.0,
             2 => 24.0,
             3 => 25.0,
@@ -274,19 +274,24 @@ impl<'a> Decoder<'a> {
             }
             m
         };
-        self.intra_matrix = if b.flag() {
+        let intra_matrix = if b.flag() {
             read_matrix(b)
         } else {
             tables::DEFAULT_INTRA
         };
-        self.non_intra_matrix = if b.flag() { read_matrix(b) } else { [16; 64] };
-        if self.width == 0
-            || self.height == 0
-            || !self.width.is_multiple_of(16)
-            || !self.height.is_multiple_of(16)
-        {
-            return err(format!("unsupported size {}x{}", self.width, self.height));
+        let non_intra_matrix = if b.flag() { read_matrix(b) } else { [16; 64] };
+        if width == 0 || height == 0 || !width.is_multiple_of(16) || !height.is_multiple_of(16) {
+            return err(format!("unsupported size {width}x{height}"));
         }
+        if width != self.width || height != self.height {
+            self.refs = [None, None];
+            self.held = None;
+        }
+        self.width = width;
+        self.height = height;
+        self.rate = rate;
+        self.intra_matrix = intra_matrix;
+        self.non_intra_matrix = non_intra_matrix;
         Ok(())
     }
 
@@ -659,6 +664,9 @@ impl<'a> Decoder<'a> {
         } else {
             (newer, newer)
         };
+        let (cw, ch) = (self.width / 2, self.height / 2);
+        let luma_len = self.width * self.height;
+        let chroma_len = cw * ch;
         let mut luma = [[0u8; 256]; 2];
         let mut cb = [[0u8; 64]; 2];
         let mut cr = [[0u8; 64]; 2];
@@ -671,6 +679,12 @@ impl<'a> Decoder<'a> {
             };
             if dirs & flag == 0 {
                 continue;
+            }
+            if reference.y.len() != luma_len
+                || reference.cb.len() != chroma_len
+                || reference.cr.len() != chroma_len
+            {
+                return err("reference picture size does not match sequence header");
             }
             let (vx, vy) = (s.pmv[0][dir][0], s.pmv[0][dir][1]);
             fetch(
@@ -685,7 +699,6 @@ impl<'a> Decoder<'a> {
                 &mut luma[n],
             );
             let (cx, cy) = (vx / 2, vy / 2);
-            let (cw, ch) = (self.width / 2, self.height / 2);
             fetch(&reference.cb, cw, ch, mx * 8, my * 8, cx, cy, 8, &mut cb[n]);
             fetch(&reference.cr, cw, ch, mx * 8, my * 8, cx, cy, 8, &mut cr[n]);
             n += 1;
@@ -934,5 +947,58 @@ mod tests {
         assert_eq!(b.read(8), 1);
         assert_eq!(b.next_start_code(), Some(0));
         assert_eq!(b.next_start_code(), None);
+    }
+
+    fn seq_header(w: usize, h: usize) -> Vec<u8> {
+        let mut out = vec![0, 0, 1, 0xb3];
+        out.push((w >> 4) as u8);
+        out.push((((w & 0xf) << 4) | (h >> 8)) as u8);
+        out.push((h & 0xff) as u8);
+        out.extend_from_slice(&[0x15, 0, 0, 0, 0]);
+        out
+    }
+
+    #[test]
+    fn mid_stream_sequence_header_validates_before_mutating_and_clears_refs() {
+        let mut es = seq_header(16, 16);
+        let invalid = seq_header(0, 0);
+        let resized = seq_header(32, 32);
+        es.extend_from_slice(&invalid);
+        es.extend_from_slice(&resized);
+        let mut d = Decoder::new(&es).unwrap();
+        let frame = Frame {
+            width: 16,
+            height: 16,
+            y: vec![128; 256],
+            cb: vec![128; 64],
+            cr: vec![128; 64],
+        };
+        d.refs = [Some(frame.clone()), Some(frame.clone())];
+        d.held = Some(frame);
+        assert_eq!(d.bits.next_start_code(), Some(0xb3));
+        assert!(d.sequence_header().is_err());
+        assert_eq!((d.width, d.height), (16, 16));
+        assert!(d.refs[1].is_some());
+        assert_eq!(d.bits.next_start_code(), Some(0xb3));
+        d.sequence_header().unwrap();
+        assert_eq!((d.width, d.height), (32, 32));
+        assert!(d.refs[0].is_none() && d.refs[1].is_none() && d.held.is_none());
+        let mut dst = Frame {
+            width: 32,
+            height: 32,
+            y: vec![0; 1024],
+            cb: vec![0; 256],
+            cr: vec![0; 256],
+        };
+        let slice = Slice {
+            qscale: 1,
+            dc_pred: [0; 3],
+            pmv: [[[0; 2]; 2]; 2],
+            last: 0,
+        };
+        assert!(
+            d.predict(Kind::P, &mut dst, 0, tables::FORWARD, &slice)
+                .is_err()
+        );
     }
 }

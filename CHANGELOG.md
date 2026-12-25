@@ -5,6 +5,19 @@ its version's part.
 
 ## Unreleased
 
+- **Harden `street-assets` and `street-video` parsers against OOM, overflow, cycles, and corrupt headers (`anim.rs`, `hires.rs`, `font.rs`, `iso.rs`, `refpack.rs`, `locale.rs`, `street-video/src/mpeg2.rs`).**
+  Rejected zero-stride `FnRawPoseChannel` headers before allocating frames,
+  switched HD loading-strip composition in `hires::compose_strips` to checked
+  arithmetic with a 256 MiB budget, validated `0xb3` MPEG-2 sequence headers
+  into locals before mutating `Decoder` while clearing stale `refs`/`held` on
+  size changes and validating reference plane lengths before `fetch`, bounded
+  `FNTS` `line_height`, fixed the kerning table off-by-one after the 4-byte
+  count header, and guarded `Font::render` with checked `i64`/`usize` sizing
+  and a 64 MiB cap; measured ISO disc length in `Iso::new`, bounded directory
+  reads to 16 MiB, checked `read_range` additions, and rejected repeated
+  directory LBAs; capped RefPack initial allocation and rejected literal/copy
+  writes past declared size; and checked `LOCL` header overlap, offset
+  overflow, and cumulative decoded size budget in `locale::texts`.
 - **Harden audio ADPCM, resampler, speech event, and GameCube EAGL parsers (`street-audio/src/adpcm.rs`, `resample.rs`, `speech.rs`, `street-assets/src/eagl_gc.rs`).**
   Capped `Vec::with_capacity` in `ea_xa_frames` and `vag` by decodable frame
   count, handled `from == 0` and widened `pos` to `u64` with clamping and

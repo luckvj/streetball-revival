@@ -35,7 +35,8 @@ pub fn unpack(b: &[u8]) -> Result<Vec<u8>> {
     if size > 512 << 20 {
         return Err(Error::format(format!("RefPack size {size} is implausible")));
     }
-    let mut out = Vec::with_capacity(size);
+    let initial = size.min(b.len().saturating_mul(8)).min(16 << 20);
+    let mut out = Vec::with_capacity(initial);
     let at = |k: usize| {
         b.get(k)
             .copied()
@@ -78,14 +79,23 @@ pub fn unpack(b: &[u8]) -> Result<Vec<u8>> {
             0xe0..=0xfb => ((((b0 & 0x1f) as usize) << 2) + 4, 0, 0, 1),
             0xfc..=0xff => {
                 let n = (b0 & 3) as usize;
+                if n > size - out.len() {
+                    return Err(Error::format("RefPack literal exceeds declared size"));
+                }
                 out.extend_from_slice(literal_bytes(b, i + 1, n)?);
                 break;
             }
         };
         i += step;
+        if literal > size - out.len() {
+            return Err(Error::format("RefPack literal exceeds declared size"));
+        }
         out.extend_from_slice(literal_bytes(b, i, literal)?);
         i += literal;
         if length > 0 {
+            if length > size - out.len() {
+                return Err(Error::format("RefPack copy exceeds declared size"));
+            }
             if distance > out.len() {
                 return Err(Error::format("RefPack copies from before the start"));
             }
@@ -148,5 +158,18 @@ mod tests {
     fn rejects_a_copy_from_before_the_start() {
         let packed = [0x10, 0xfb, 0, 0, 4, 0x04, 0x05, 0xfc];
         assert!(unpack(&packed).is_err());
+    }
+
+    #[test]
+    fn rejects_truncated_huge_header_and_overshoot_writes() {
+        assert!(unpack(&[0x90, 0xfb, 0x20, 0x00, 0x00, 0x00]).is_err());
+        assert!(unpack(&[0x10, 0xfb, 0, 0, 2, 0xe0, b'a', b'b', b'c', b'd']).is_err());
+        assert!(
+            unpack(&[
+                0x10, 0xfb, 0, 0, 5, 0xe0, b'a', b'b', b'c', b'd', 0x04, 0x03
+            ])
+            .is_err()
+        );
+        assert!(unpack(&[0x10, 0xfb, 0, 0, 1, 0xfe, b'a', b'b']).is_err());
     }
 }

@@ -198,19 +198,34 @@ fn texts(file: &[u8]) -> Result<Vec<String>> {
         .position(|w| w == *b"LOCL")
         .ok_or_else(|| Error::format("no LOCL chunk"))?;
     let count = bytes::u32_le(file, loc + 12)? as usize;
-    if count > file.len() / 4 {
+    let table_end = count
+        .checked_mul(4)
+        .and_then(|n| 16usize.checked_add(n))
+        .ok_or_else(|| Error::format(format!("LOCL string count {count}")))?;
+    if loc.checked_add(table_end).is_none_or(|e| e > file.len()) {
         return Err(Error::format(format!("LOCL string count {count}")));
     }
+    let budget = file.len().saturating_mul(4);
+    let mut total_bytes = 0usize;
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let off = bytes::u32_le(file, loc + 16 + 4 * i)? as usize;
-        let start = loc + off;
+        if off < table_end {
+            return Err(Error::format("LOCL string offset overlaps header"));
+        }
+        let start = loc
+            .checked_add(off)
+            .ok_or_else(|| Error::format("LOCL string offset overflow"))?;
         let mut end = start;
         while end + 2 <= file.len() && file[end..end + 2] != [0, 0] {
             end += 2;
         }
         if end + 2 > file.len() {
             return Err(Error::format("unterminated LOCL string"));
+        }
+        total_bytes = total_bytes.saturating_add(end - start);
+        if total_bytes > budget {
+            return Err(Error::format("LOCL decoded size exceeds budget"));
         }
         out.push(unescape(utf16le(&file[start..end])));
     }
@@ -329,5 +344,33 @@ mod tests {
         let mut d = sample();
         d[6] = 0xff; // offset outside the archive
         assert!(parse(&d).is_err());
+    }
+
+    #[test]
+    fn rejects_overlapping_and_repeated_large_offsets() {
+        // Overlapping offset into the LOCL table.
+        let mut overlap = b"LOCL".to_vec();
+        overlap.extend_from_slice(&0u32.to_le_bytes());
+        overlap.extend_from_slice(&0u32.to_le_bytes());
+        overlap.extend_from_slice(&1u32.to_le_bytes());
+        overlap.extend_from_slice(&4u32.to_le_bytes());
+        overlap.extend_from_slice(&[0, 0]);
+        assert!(texts(&overlap).is_err());
+
+        // 500 entries pointing at the same 2 KB UTF-16LE string.
+        let count = 500usize;
+        let str_off = (16 + count * 4) as u32;
+        let mut dup = b"LOCL".to_vec();
+        dup.extend_from_slice(&0u32.to_le_bytes());
+        dup.extend_from_slice(&0u32.to_le_bytes());
+        dup.extend_from_slice(&(count as u32).to_le_bytes());
+        for _ in 0..count {
+            dup.extend_from_slice(&str_off.to_le_bytes());
+        }
+        for _ in 0..1024 {
+            dup.extend_from_slice(&(b'A' as u16).to_le_bytes());
+        }
+        dup.extend_from_slice(&[0, 0]);
+        assert!(texts(&dup).is_err());
     }
 }

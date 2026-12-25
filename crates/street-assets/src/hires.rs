@@ -784,36 +784,72 @@ impl Pack {
             .iter()
             .map(|&k| self.load(k))
             .collect::<Option<_>>()?;
-        // GameCube strips are 128, 128 and 64 texels wide; scale each pack
-        // image to the tallest one's texel size.
-        let height = strips.iter().map(|s| s.height).max()?;
-        let width: u32 = strips
-            .iter()
-            .map(|s| s.width * height / s.height.max(1))
-            .sum();
-        let mut rgba = vec![0u8; (width * height * 4) as usize];
-        let mut x0 = 0;
-        for s in &strips {
-            let w = s.width * height / s.height.max(1);
-            for y in 0..height {
-                let sy = (y * s.height / height) as usize;
-                for x in 0..w {
-                    let sx = (x * s.width / w) as usize;
-                    let from = (sy * s.width as usize + sx) * 4;
-                    let to = ((y * width + x0 + x) * 4) as usize;
-                    rgba[to..to + 4].copy_from_slice(&s.rgba[from..from + 4]);
-                }
-            }
-            x0 += w;
-        }
-        Some(ssh::Texture {
-            name: String::new(),
-            width,
-            height,
-            rgba,
-            indices: None,
-        })
+        compose_strips(&strips)
     }
+}
+
+/// Joins loading-screen strips (GameCube strips are 128, 128 and 64 texels
+/// wide) scaled to the tallest strip's height, guarding against overflow or
+/// implausible output allocations.
+fn compose_strips(strips: &[Arc<ssh::Texture>]) -> Option<ssh::Texture> {
+    const MAX_PICTURE_BYTES: usize = 256 << 20;
+    let height = strips.iter().map(|s| s.height).max()?;
+    if height == 0 {
+        return None;
+    }
+    let mut scaled_widths = Vec::with_capacity(strips.len());
+    let mut total_width = 0u64;
+    for s in strips {
+        if s.width == 0 || s.height == 0 {
+            return None;
+        }
+        let expected_len = (s.width as usize)
+            .checked_mul(s.height as usize)?
+            .checked_mul(4)?;
+        if s.rgba.len() < expected_len {
+            return None;
+        }
+        let w = u64::from(s.width).checked_mul(u64::from(height))? / u64::from(s.height);
+        let w = u32::try_from(w).ok()?;
+        if w == 0 {
+            return None;
+        }
+        total_width = total_width.checked_add(u64::from(w))?;
+        scaled_widths.push(w);
+    }
+    let width = u32::try_from(total_width).ok()?;
+    let byte_len = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    if byte_len == 0 || byte_len > MAX_PICTURE_BYTES {
+        return None;
+    }
+    let mut rgba = vec![0u8; byte_len];
+    let mut x0 = 0usize;
+    for (s, w) in strips.iter().zip(scaled_widths) {
+        let w_usize = w as usize;
+        let sw = s.width as usize;
+        let sh = s.height as usize;
+        let h = height as usize;
+        let out_w = width as usize;
+        for y in 0..h {
+            let sy = y * sh / h;
+            for x in 0..w_usize {
+                let sx = x * sw / w_usize;
+                let from = (sy * sw + sx) * 4;
+                let to = (y * out_w + x0 + x) * 4;
+                rgba[to..to + 4].copy_from_slice(&s.rgba[from..from + 4]);
+            }
+        }
+        x0 += w_usize;
+    }
+    Some(ssh::Texture {
+        name: String::new(),
+        width,
+        height,
+        rgba,
+        indices: None,
+    })
 }
 
 fn walk(dir: &Path, out: &mut HashMap<Key, PathBuf>) -> Result<()> {
@@ -1024,5 +1060,24 @@ mod tests {
         assert_eq!(pic.rgba[4 * 4], 20);
         assert!(pack.picture(8).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn compose_strips_rejects_overflowing_opposite_aspect_dimensions() {
+        let wide = Arc::new(ssh::Texture {
+            name: "wide".into(),
+            width: 16384,
+            height: 256,
+            rgba: vec![0; 16384 * 256 * 4],
+            indices: None,
+        });
+        let tall = Arc::new(ssh::Texture {
+            name: "tall".into(),
+            width: 256,
+            height: 16384,
+            rgba: vec![0; 256 * 16384 * 4],
+            indices: None,
+        });
+        assert!(compose_strips(&[wide, tall]).is_none());
     }
 }

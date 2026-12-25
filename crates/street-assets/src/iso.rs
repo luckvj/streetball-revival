@@ -5,7 +5,7 @@
 //! (`/XF/XF000001.` on disc becomes `/XF/XF000001`). Lookups are case-insensitive.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fs::File,
     io::{BufReader, Read, Seek, SeekFrom},
     path::Path,
@@ -16,6 +16,8 @@ use crate::{Error, Result, bytes};
 const SECTOR: u64 = 2048;
 /// Deeper than any real disc; stops a corrupt image from recursing forever.
 const MAX_DEPTH: usize = 16;
+/// Larger than any real disc directory; stops a corrupt image from OOMing on open.
+const MAX_DIR_SIZE: usize = 16 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IsoFile {
@@ -25,6 +27,7 @@ pub struct IsoFile {
 
 pub struct Iso<R> {
     reader: R,
+    disc_len: u64,
     files: BTreeMap<String, IsoFile>,
 }
 
@@ -36,7 +39,8 @@ impl Iso<BufReader<File>> {
 
 impl<R: Read + Seek> Iso<R> {
     pub fn new(mut reader: R) -> Result<Self> {
-        let pvd = read_at(&mut reader, 16 * SECTOR, SECTOR as usize)?;
+        let disc_len = reader.seek(SeekFrom::End(0))?;
+        let pvd = read_at(&mut reader, disc_len, 16 * SECTOR, SECTOR as usize)?;
         if pvd[0] != 1 || &pvd[1..6] != b"CD001" {
             return Err(Error::format(
                 "no ISO9660 primary volume descriptor at sector 16",
@@ -45,8 +49,22 @@ impl<R: Read + Seek> Iso<R> {
         let root = bytes::range(&pvd, 156, 34)?;
         let (lba, size) = (bytes::u32_le(root, 2)?, bytes::u32_le(root, 10)?);
         let mut files = BTreeMap::new();
-        walk(&mut reader, lba, size, "", 0, &mut files)?;
-        Ok(Self { reader, files })
+        let mut visited = HashSet::new();
+        walk(
+            &mut reader,
+            disc_len,
+            lba,
+            size,
+            "",
+            0,
+            &mut visited,
+            &mut files,
+        )?;
+        Ok(Self {
+            reader,
+            disc_len,
+            files,
+        })
     }
 
     /// Every file on the disc, in path order.
@@ -63,7 +81,12 @@ impl<R: Read + Seek> Iso<R> {
         let f = self
             .stat(path)
             .ok_or_else(|| Error::NotFound(path.to_owned()))?;
-        read_at(&mut self.reader, f.lba as u64 * SECTOR, f.size as usize)
+        read_at(
+            &mut self.reader,
+            self.disc_len,
+            f.lba as u64 * SECTOR,
+            f.size as usize,
+        )
     }
 
     /// `len` bytes at `offset` inside the file at `path`.
@@ -71,12 +94,18 @@ impl<R: Read + Seek> Iso<R> {
         let f = self
             .stat(path)
             .ok_or_else(|| Error::NotFound(path.to_owned()))?;
-        if offset + len as u64 > f.size as u64 {
+        let end = offset
+            .checked_add(len as u64)
+            .ok_or_else(|| Error::format(format!("{path}: range overflow")))?;
+        if end > f.size as u64 {
             return Err(Error::format(format!(
                 "{path}: range {offset:#x}+{len:#x} past end of file"
             )));
         }
-        read_at(&mut self.reader, f.lba as u64 * SECTOR + offset, len)
+        let pos = (f.lba as u64 * SECTOR)
+            .checked_add(offset)
+            .ok_or_else(|| Error::format(format!("{path}: position overflow")))?;
+        read_at(&mut self.reader, self.disc_len, pos, len)
     }
 }
 
@@ -85,25 +114,41 @@ fn normalise(path: &str) -> String {
     format!("/{p}")
 }
 
-fn read_at<R: Read + Seek>(r: &mut R, pos: u64, len: usize) -> Result<Vec<u8>> {
+fn read_at<R: Read + Seek>(r: &mut R, disc_len: u64, pos: u64, len: usize) -> Result<Vec<u8>> {
+    let end = pos
+        .checked_add(len as u64)
+        .ok_or_else(|| Error::format("ISO read offset overflow"))?;
+    if end > disc_len {
+        return Err(Error::format("ISO read past end of image"));
+    }
     r.seek(SeekFrom::Start(pos))?;
     let mut buf = vec![0; len];
     r.read_exact(&mut buf)?;
     Ok(buf)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk<R: Read + Seek>(
     r: &mut R,
+    disc_len: u64,
     lba: u32,
     size: u32,
     prefix: &str,
     depth: usize,
+    visited: &mut HashSet<u32>,
     out: &mut BTreeMap<String, IsoFile>,
 ) -> Result<()> {
     if depth > MAX_DEPTH {
         return Err(Error::format("directory tree too deep"));
     }
-    let dir = read_at(r, lba as u64 * SECTOR, size as usize)?;
+    if !visited.insert(lba) {
+        return Err(Error::format("directory loop in ISO"));
+    }
+    let dir_size = size as usize;
+    if dir_size > MAX_DIR_SIZE {
+        return Err(Error::format("ISO directory size too large"));
+    }
+    let dir = read_at(r, disc_len, lba as u64 * SECTOR, dir_size)?;
     let mut i = 0;
     while i < dir.len() {
         let len = dir[i] as usize;
@@ -130,7 +175,16 @@ fn walk<R: Read + Seek>(
         let path = format!("{prefix}/{}", name.to_ascii_uppercase());
         let (child_lba, child_size) = (bytes::u32_le(rec, 2)?, bytes::u32_le(rec, 10)?);
         if rec[25] & 2 != 0 {
-            walk(r, child_lba, child_size, &path, depth + 1, out)?;
+            walk(
+                r,
+                disc_len,
+                child_lba,
+                child_size,
+                &path,
+                depth + 1,
+                visited,
+                out,
+            )?;
         } else {
             out.insert(
                 path,
@@ -189,5 +243,48 @@ mod tests {
     #[test]
     fn rejects_non_iso_data() {
         assert!(Iso::new(Cursor::new(vec![0u8; 40 * 1024])).is_err());
+    }
+
+    #[test]
+    fn rejects_huge_sizes_offset_overflow_and_directory_cycles() {
+        // Huge root directory size.
+        let mut huge_root = tiny_iso();
+        let root = 16 * SECTOR as usize + 156;
+        huge_root[root + 10..root + 14].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(Iso::new(Cursor::new(huge_root)).is_err());
+
+        // Huge file size rejected before allocation + read_range overflow rejected.
+        let mut huge_file = tiny_iso();
+        let dir = 18 * SECTOR as usize;
+        huge_file[dir + 10..dir + 14].copy_from_slice(&u32::MAX.to_le_bytes());
+        let mut iso = Iso::new(Cursor::new(huge_file)).unwrap();
+        assert!(iso.read("/HELLO.TXT").is_err());
+        assert!(iso.read_range("/HELLO.TXT", u64::MAX, 1).is_err());
+
+        // Directory self-loop back to root LBA 18.
+        let mut cycle = tiny_iso();
+        cycle[dir + 2..dir + 6].copy_from_slice(&18u32.to_le_bytes());
+        cycle[dir + 10..dir + 14].copy_from_slice(&(SECTOR as u32).to_le_bytes());
+        cycle[dir + 25] = 2;
+        assert!(Iso::new(Cursor::new(cycle)).is_err());
+
+        // Two sibling directories pointing to the same subdirectory LBA (DAG).
+        let mut dag = vec![0u8; 21 * SECTOR as usize];
+        dag[..20 * SECTOR as usize].copy_from_slice(&tiny_iso());
+        let rec_len = 33 + 1;
+        dag[dir] = rec_len as u8;
+        dag[dir + 2..dir + 6].copy_from_slice(&20u32.to_le_bytes());
+        dag[dir + 10..dir + 14].copy_from_slice(&(SECTOR as u32).to_le_bytes());
+        dag[dir + 25] = 2;
+        dag[dir + 32] = 1;
+        dag[dir + 33] = b'A';
+        let d2 = dir + rec_len;
+        dag[d2] = rec_len as u8;
+        dag[d2 + 2..d2 + 6].copy_from_slice(&20u32.to_le_bytes());
+        dag[d2 + 10..d2 + 14].copy_from_slice(&(SECTOR as u32).to_le_bytes());
+        dag[d2 + 25] = 2;
+        dag[d2 + 32] = 1;
+        dag[d2 + 33] = b'B';
+        assert!(Iso::new(Cursor::new(dag)).is_err());
     }
 }

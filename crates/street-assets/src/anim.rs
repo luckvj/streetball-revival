@@ -558,7 +558,8 @@ fn raw_pose<'a>(
     let signature_words = data.u32(at + 4)? as usize;
     let stride = data.u32(at + 8)? as usize;
     let frames = data.u32(at + 12)? as usize;
-    if signature_words == 0 || signature_words > 1024 || stride > 2560 || frames == 0 {
+    if signature_words == 0 || signature_words > 1024 || stride == 0 || stride > 2560 || frames == 0
+    {
         return Err(Error::format("implausible FnRawPoseChannel header"));
     }
     let first = bytes::range(&data, at + 16, 4 * signature_words)?;
@@ -1345,6 +1346,17 @@ mod tests {
         assert_eq!(native.frames[0][0].map(f32::to_bits), words);
         let (display, _) = raw_pose(&data, 0, true).unwrap().unwrap();
         assert_ne!(display.frames[0][0].map(f32::to_bits), words);
+    }
+    #[test]
+    fn raw_pose_rejects_zero_stride_and_huge_frame_count() {
+        let mut data = Vec::new();
+        data.extend(0u32.to_le_bytes()); // type
+        data.extend(1u32.to_le_bytes()); // signature_words
+        data.extend(0u32.to_le_bytes()); // stride
+        data.extend(u32::MAX.to_le_bytes()); // frames
+        data.extend(0u32.to_le_bytes()); // first signature
+        data.extend(0u32.to_le_bytes()); // second signature
+        assert!(raw_pose(&data, 0, false).is_err());
     }
     #[test]
     fn native_uncompressed_quaternions_match_every_original_disc_word() {
