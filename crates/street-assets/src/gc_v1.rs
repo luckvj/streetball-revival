@@ -510,36 +510,64 @@ impl V1Animations {
                 "animation flags {flags:#x} not decoded"
             )));
         }
-        let rot = offset as usize + 16 * frames;
+        if frames == 0 {
+            return Ok(crate::anim::Rotations {
+                bones: (0..channels as u8).collect(),
+                frames: Vec::new(),
+            });
+        }
+        let rot = frames
+            .checked_mul(16)
+            .and_then(|o| (offset as usize).checked_add(o))
+            .ok_or_else(|| Error::format("animation offset overflow"))?;
+        let first_frame_bytes = channels
+            .checked_mul(16)
+            .ok_or_else(|| Error::format("animation frame size overflow"))?;
+        if rot
+            .checked_add(first_frame_bytes)
+            .is_none_or(|end| end > self.data.len())
+        {
+            return Err(Error::format("animation data truncated"));
+        }
         let f = |at: usize| crate::bytes::f32_be(&self.data, at);
         let mut out = Vec::with_capacity(frames);
         let mut pose: Vec<[f32; 4]> = (0..channels)
             .map(|c| {
-                Ok([
-                    f(rot + 16 * c)?,
-                    f(rot + 16 * c + 4)?,
-                    f(rot + 16 * c + 8)?,
-                    f(rot + 16 * c + 12)?,
-                ])
+                let at = rot + 16 * c;
+                Ok([f(at)?, f(at + 4)?, f(at + 8)?, f(at + 12)?])
             })
             .collect::<Result<_>>()?;
         for frame in 0..frames {
             if flags & 2 == 0 {
-                let at = rot + 16 * channels * frame;
+                let at = frame
+                    .checked_mul(first_frame_bytes)
+                    .and_then(|o| rot.checked_add(o))
+                    .ok_or_else(|| Error::format("animation offset overflow"))?;
                 for (c, q) in pose.iter_mut().enumerate() {
+                    let base = at
+                        .checked_add(c * 16)
+                        .ok_or_else(|| Error::format("animation offset overflow"))?;
                     for (k, v) in q.iter_mut().enumerate() {
-                        *v = f(at + 16 * c + 4 * k)?;
+                        *v = f(base + 4 * k)?;
                     }
                 }
             } else if frame > 0 {
-                let row = crate::bytes::range(
-                    &self.data,
-                    rot + 16 * channels + 4 * channels * (frame - 1),
-                    4 * channels,
-                )?;
+                let row_len = channels
+                    .checked_mul(4)
+                    .ok_or_else(|| Error::format("animation delta overflow"))?;
+                let delta_off = (frame - 1)
+                    .checked_mul(row_len)
+                    .and_then(|o| o.checked_add(first_frame_bytes))
+                    .and_then(|o| rot.checked_add(o))
+                    .ok_or_else(|| Error::format("animation offset overflow"))?;
+                let row = crate::bytes::range(&self.data, delta_off, row_len)?;
                 for (q, d) in pose.iter_mut().zip(row.as_chunks::<4>().0) {
                     for k in 0..4 {
-                        q[k] += self.deltas[d[k] as usize];
+                        let step = self
+                            .deltas
+                            .get(usize::from(d[k]))
+                            .ok_or_else(|| Error::format("animation delta table truncated"))?;
+                        q[k] += *step;
                     }
                 }
             }
@@ -648,8 +676,19 @@ fn read_kits(dol: &[u8]) -> Result<Vec<(String, i32, String)>> {
     let base = file_offset(KITS).ok_or_else(|| Error::format("no kit table in main.dol"))?;
     (0..KIT_COUNT)
         .map(|k| {
-            let at = base + 32 * k;
-            Ok((cstr(be(at)?)?, be(at + 4)? as i32, cstr(be(at + 8)?)?))
+            let at = k
+                .checked_mul(32)
+                .and_then(|o| base.checked_add(o))
+                .ok_or_else(|| Error::format("kit table overflow"))?;
+            Ok((
+                cstr(be(at)?)?,
+                be(at
+                    .checked_add(4)
+                    .ok_or_else(|| Error::format("kit table overflow"))?)? as i32,
+                cstr(be(at
+                    .checked_add(8)
+                    .ok_or_else(|| Error::format("kit table overflow"))?)?)?,
+            ))
         })
         .collect()
 }
@@ -704,5 +743,23 @@ mod tests {
             mirror: Vec::new(),
         };
         assert!(anims.root(0).is_err());
+
+        let zero_frames = V1Animations {
+            data: Vec::new(),
+            entries: vec![[0, 2, 0, 0]],
+            deltas: Vec::new(),
+            names: Vec::new(),
+            mirror: Vec::new(),
+        };
+        assert!(zero_frames.rotations(0).unwrap().frames.is_empty());
+
+        let trunc = V1Animations {
+            data: vec![0; 16],
+            entries: vec![[1, 2, 0, 0]],
+            deltas: Vec::new(),
+            names: Vec::new(),
+            mirror: Vec::new(),
+        };
+        assert!(trunc.rotations(0).is_err());
     }
 }

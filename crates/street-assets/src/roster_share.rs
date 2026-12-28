@@ -32,6 +32,8 @@ use crate::roster_edits::{self, AnimProfile, Applied, Look, MOVE_SLOTS, TEMPLATE
 pub const FIELDS: usize = 101;
 /// The disc's player records (US PS2): sources are among them.
 pub const DISC_RECORDS: usize = 240;
+/// The disc's team records (US PS2).
+pub const DISC_TEAMS: usize = 49;
 /// Longest name kept, in characters (as `roster_edits` keeps them).
 pub const MAX_NAME: usize = 64;
 /// The most a packed [`MatchRoster`] may take (it rides in a match setup).
@@ -160,11 +162,11 @@ impl SharedPlayer {
         let (a, b) = (fields_of(source), fields_of(p));
         let name = |a: &str, b: &str| (a != b).then(|| b.to_owned());
         Self {
-            record: record as u16,
-            source: source.index as u16,
+            record: u16::try_from(record).unwrap_or(u16::MAX),
+            source: u16::try_from(source.index).unwrap_or(u16::MAX),
             fields: (0..FIELDS)
                 .filter(|&k| a[k] != b[k])
-                .map(|k| (k as u8, b[k]))
+                .map(|k| (u8::try_from(k).unwrap_or(u8::MAX), b[k]))
                 .collect(),
             first_name: name(&source.first_name, &p.first_name),
             last_name: name(&source.last_name, &p.last_name),
@@ -270,47 +272,49 @@ impl SharedRoster {
             .map(|(&r, look)| {
                 let look = match look {
                     Look::As { index, team } => SharedLook::As {
-                        index: *index as u16,
+                        index: u16::try_from(*index).unwrap_or(u16::MAX),
                         team: *team,
                     },
                     Look::Wear(wear) => SharedLook::Wear(Box::new(pick(wear.index, wear))),
                 };
-                (r as u16, look)
+                (u16::try_from(r).unwrap_or(u16::MAX), look)
             })
             .collect();
         Self {
             base,
-            players_len: players.len() as u16,
-            teams_len: teams.len() as u16,
+            players_len: u16::try_from(players.len()).unwrap_or(u16::MAX),
+            teams_len: u16::try_from(teams.len()).unwrap_or(u16::MAX),
             players: shared_players,
             teams: shared_teams,
             looks,
             anims: applied
                 .anims
                 .iter()
-                .map(|(&r, a)| (r as u16, a.clone()))
+                .map(|(&r, a)| (u16::try_from(r).unwrap_or(u16::MAX), a.clone()))
                 .collect(),
             gamecube: applied
                 .gamecube
                 .iter()
-                .map(|(&r, g)| (r as u16, g.clone()))
+                .map(|(&r, g)| (u16::try_from(r).unwrap_or(u16::MAX), g.clone()))
                 .collect(),
             created: created
                 .iter()
-                .map(|(&slot, moves)| (slot as u8, moves.clone()))
+                .map(|(&slot, moves)| (u8::try_from(slot).unwrap_or(u8::MAX), moves.clone()))
                 .collect(),
         }
     }
 
     /// Nothing differs from the disc.
     pub fn is_empty(&self) -> bool {
-        self.players.is_empty()
+        self.base == Base::Original
+            && self.players.is_empty()
             && self.teams.is_empty()
             && self.looks.is_empty()
             && self.anims.is_empty()
             && self.gamecube.is_empty()
             && self.created.is_empty()
             && usize::from(self.players_len) == DISC_RECORDS
+            && usize::from(self.teams_len) == DISC_TEAMS
     }
 
     /// The players over the disc's, and what `roster_edits` keeps by record.
@@ -392,8 +396,25 @@ impl SharedRoster {
             .collect()
     }
 
+    /// The canonical bytes (what [`Self::fingerprint`] hashes), failing if
+    /// any index exceeds `u16::MAX`.
+    pub fn try_encode(&self) -> Result<Vec<u8>, String> {
+        let idx = |v: usize, what: &str| {
+            u16::try_from(v).map_err(|_| format!("roster: {what} {v} out of range"))
+        };
+        self.encode_with(idx)
+    }
+
     /// The canonical bytes (what [`Self::fingerprint`] hashes).
     pub fn encode(&self) -> Vec<u8> {
+        self.encode_with(|v, _| Ok(u16::try_from(v).unwrap_or(u16::MAX)))
+            .expect("infallible conversion")
+    }
+
+    fn encode_with(
+        &self,
+        mut idx: impl FnMut(usize, &str) -> Result<u16, String>,
+    ) -> Result<Vec<u8>, String> {
         let mut w = Writer(MAGIC.to_vec());
         w.u8(VERSION);
         match &self.base {
@@ -411,13 +432,13 @@ impl SharedRoster {
         }
         w.uv(self.teams.len() as u64);
         for t in &self.teams {
-            w.u16(t.index as u16);
+            w.u16(idx(t.index, "team index")?);
             w.str(&t.name);
             w.str(&t.city);
             w.str(&t.nickname);
             w.uv(t.roster.len() as u64);
             for &r in &t.roster {
-                w.u16(r as u16);
+                w.u16(idx(r, "team member record")?);
             }
             w.iv(i64::from(t.logo));
         }
@@ -439,8 +460,8 @@ impl SharedRoster {
         w.uv(self.anims.len() as u64);
         for (r, a) in &self.anims {
             w.u16(*r);
-            w.u16(a.moves_record as u16);
-            w.u16(a.shot_record as u16);
+            w.u16(idx(a.moves_record, "moves_record")?);
+            w.u16(idx(a.shot_record, "shot_record")?);
             for rows in &a.rows {
                 match rows {
                     None => w.u8(0),
@@ -466,7 +487,7 @@ impl SharedRoster {
                 w.bytes(m);
             }
         }
-        w.0
+        Ok(w.0)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
@@ -603,10 +624,13 @@ impl MatchRoster {
     /// The bytes for the match setup: a header, then the deflated roster
     /// and line-up. Errs when they would not fit [`MAX_PACKED`].
     pub fn pack(&self) -> Result<Vec<u8>, String> {
-        let mut body = Writer(self.roster.encode());
+        let mut body = Writer(self.roster.try_encode()?);
         body.uv(self.lineup.len() as u64);
         for p in &self.lineup {
-            body.u16(p.index as u16);
+            body.u16(
+                u16::try_from(p.index)
+                    .map_err(|_| format!("roster: lineup player index {} out of range", p.index))?,
+            );
             for v in fields_of(p).iter().take(FIELDS) {
                 body.iv(i64::from(*v));
             }
@@ -1032,5 +1056,39 @@ mod tests {
         let mut max_ok = [0x80u8; 10];
         max_ok[9] = 0x01;
         assert_eq!(Reader(&max_ok).uv().unwrap(), 1u64 << 63);
+    }
+
+    #[test]
+    fn is_empty_checks_base_and_teams_len_and_try_encode_checks_u16() {
+        let mut s = SharedRoster {
+            players_len: DISC_RECORDS as u16,
+            teams_len: DISC_TEAMS as u16,
+            ..Default::default()
+        };
+        assert!(s.is_empty());
+        s.base = Base::Mod([1; 32]);
+        assert!(!s.is_empty());
+        s.base = Base::Original;
+        s.teams_len = 50;
+        assert!(!s.is_empty());
+
+        let bad_anim = SharedRoster {
+            anims: vec![(
+                0,
+                AnimProfile {
+                    moves_record: usize::from(u16::MAX) + 1,
+                    shot_record: 0,
+                    rows: [None, None, None],
+                    gait: (0, 200, false),
+                },
+            )],
+            ..Default::default()
+        };
+        assert!(bad_anim.try_encode().is_err());
+        let bad_match = MatchRoster {
+            roster: SharedRoster::default(),
+            lineup: vec![blank(usize::from(u16::MAX) + 1)],
+        };
+        assert!(bad_match.pack().is_err());
     }
 }

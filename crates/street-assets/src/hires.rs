@@ -21,7 +21,7 @@
 //! whole from [`Pack::picture`].
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::{Read, Seek},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -422,15 +422,23 @@ pub fn parse_table(text: &str) -> Result<Vec<Row>> {
     Ok(rows)
 }
 
+const MAX_PICTURE_BYTES: usize = 256 << 20;
+
 /// A 16x16 RGBA thumbnail, each channel 0..1.
 fn thumb(t: &ssh::Texture) -> Vec<f32> {
     const N: usize = 16;
     let (w, h) = (t.width as usize, t.height as usize);
     let mut sum = vec![0f32; N * N * 4];
+    let expected = w.checked_mul(h).and_then(|px| px.checked_mul(4));
+    if w == 0 || h == 0 || expected.is_none_or(|n| t.rgba.len() < n) {
+        return sum;
+    }
     let mut count = vec![0f32; N * N];
     for y in 0..h {
+        let row = (y as u64 * N as u64 / h as u64) as usize;
         for x in 0..w {
-            let c = (y * N / h) * N + x * N / w;
+            let col = (x as u64 * N as u64 / w as u64) as usize;
+            let c = row * N + col;
             let o = (y * w + x) * 4;
             for k in 0..4 {
                 sum[c * 4 + k] += t.rgba[o + k] as f32;
@@ -612,12 +620,20 @@ pub fn read_png(path: &Path) -> Result<ssh::Texture> {
     let mut decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path)?));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|e| fail(&e))?;
-    let mut buf = vec![
-        0;
-        reader
-            .output_buffer_size()
-            .ok_or_else(|| fail(&"too large"))?
-    ];
+    let (w, h) = (reader.info().width, reader.info().height);
+    let rgba_bytes = usize::try_from(w)
+        .ok()
+        .and_then(|w| usize::try_from(h).ok().and_then(|h| w.checked_mul(h)))
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| fail(&"dimensions overflow"))?;
+    if w == 0 || h == 0 || rgba_bytes > MAX_PICTURE_BYTES {
+        return Err(fail(&"too large"));
+    }
+    let buf_size = reader
+        .output_buffer_size()
+        .filter(|&n| n <= MAX_PICTURE_BYTES)
+        .ok_or_else(|| fail(&"too large"))?;
+    let mut buf = vec![0; buf_size];
     let info = reader.next_frame(&mut buf).map_err(|e| fail(&e))?;
     buf.truncate(info.buffer_size());
     let rgba = match info.color_type {
@@ -670,8 +686,19 @@ impl Pack {
         let mut files = HashMap::new();
         walk(dir.as_ref(), &mut files)?;
         let mut images = HashMap::new();
+        let mut expected_strips: BTreeMap<(String, Option<usize>), BTreeSet<usize>> =
+            BTreeMap::new();
         let mut strips: BTreeMap<(String, Option<usize>), BTreeMap<usize, Key>> = BTreeMap::new();
-        for r in rows.iter().filter(|r| files.contains_key(&r.key)) {
+        for r in rows {
+            if r.use_ == Use::Strip {
+                expected_strips
+                    .entry((r.ps2.file.clone(), r.ps2.entry))
+                    .or_default()
+                    .insert(r.ps2.image);
+            }
+            if !files.contains_key(&r.key) {
+                continue;
+            }
             match r.use_ {
                 Use::Image => {
                     images.entry((r.width, r.height, r.hash)).or_insert(r.key);
@@ -684,10 +711,11 @@ impl Pack {
                 }
             }
         }
-        // A picture needs every strip.
+        // A picture needs every strip listed in the table, contiguous from 0.
         let mut pictures = HashMap::new();
         for (at, s) in strips {
-            if s.keys().copied().eq(0..s.len()) {
+            let expected = expected_strips.get(&at).map_or(0, BTreeSet::len);
+            if s.len() == expected && s.keys().copied().eq(0..expected) {
                 pictures.insert(at, s.into_values().collect());
             }
         }
@@ -796,7 +824,6 @@ impl Pack {
 /// wide) scaled to the tallest strip's height, guarding against overflow or
 /// implausible output allocations.
 fn compose_strips(strips: &[Arc<ssh::Texture>]) -> Option<ssh::Texture> {
-    const MAX_PICTURE_BYTES: usize = 256 << 20;
     let height = strips.iter().map(|s| s.height).max()?;
     if height == 0 {
         return None;
@@ -837,12 +864,17 @@ fn compose_strips(strips: &[Arc<ssh::Texture>]) -> Option<ssh::Texture> {
         let h = height as usize;
         let out_w = width as usize;
         for y in 0..h {
-            let sy = y * sh / h;
+            let sy = usize::try_from((y as u64).checked_mul(sh as u64)? / (h as u64)).ok()?;
             for x in 0..w_usize {
-                let sx = x * sw / w_usize;
-                let from = (sy * sw + sx) * 4;
-                let to = (y * out_w + x0 + x) * 4;
-                rgba[to..to + 4].copy_from_slice(&s.rgba[from..from + 4]);
+                let sx =
+                    usize::try_from((x as u64).checked_mul(sw as u64)? / (w_usize as u64)).ok()?;
+                let from = sy.checked_mul(sw)?.checked_add(sx)?.checked_mul(4)?;
+                let to = y
+                    .checked_mul(out_w)?
+                    .checked_add(x0.checked_add(x)?)?
+                    .checked_mul(4)?;
+                rgba.get_mut(to..to.checked_add(4)?)?
+                    .copy_from_slice(s.rgba.get(from..from.checked_add(4)?)?);
             }
         }
         x0 += w_usize;
@@ -859,14 +891,21 @@ fn compose_strips(strips: &[Arc<ssh::Texture>]) -> Option<ssh::Texture> {
 fn walk(dir: &Path, out: &mut HashMap<Key, PathBuf>) -> Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)?
         .flatten()
-        .map(|e| e.path())
+        .filter_map(|e| {
+            let ty = e.file_type().ok()?;
+            if ty.is_symlink() {
+                return None;
+            }
+            Some((e.path(), ty.is_dir(), ty.is_file()))
+        })
         .collect();
     // Sorted, so the same name in two folders always picks the same file.
-    entries.sort();
-    for p in entries {
-        if p.is_dir() {
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (p, is_dir, is_file) in entries {
+        if is_dir {
             walk(&p, out)?;
-        } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("png"))
+        } else if is_file
+            && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("png"))
             && let Some(key) = p.file_name().and_then(|n| Key::parse(&n.to_string_lossy()))
         {
             out.entry(key).or_insert(p);
@@ -1094,5 +1133,57 @@ mod tests {
                 Some((1usize << 18) * (1usize << 18) * 64)
             );
         }
+    }
+
+    #[test]
+    fn missing_trailing_strip_is_rejected_and_thumb_guards_short_rgba() {
+        let short = ssh::Texture {
+            name: "s".into(),
+            width: 4,
+            height: 4,
+            rgba: vec![1; 4],
+            indices: None,
+        };
+        assert!(thumb(&short).iter().all(|&v| v == 0.0));
+
+        let dir =
+            std::env::temp_dir().join(format!("street-hires-strip-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = std::fs::File::create(dir.join("tex1_8x8_00000000000000c0_6.png")).unwrap();
+        let mut e = png::Encoder::new(f, 2, 2);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        e.write_header()
+            .unwrap()
+            .write_image_data(&[255; 16])
+            .unwrap();
+        let row = |key: &str, image: usize| Row {
+            key: Key::parse(key).unwrap(),
+            use_: Use::Strip,
+            ps2: Place {
+                file: PICTURES.into(),
+                entry: Some(9),
+                image,
+            },
+            name: String::new(),
+            width: 2,
+            height: 2,
+            hash: 0,
+            gc: Place {
+                file: PICTURES.into(),
+                entry: Some(9),
+                image,
+            },
+            score: 0.0,
+        };
+        // Table expects strips 0 and 1, pack only has strip 0.
+        let rows = vec![
+            row("tex1_8x8_00000000000000c0_6.png", 0),
+            row("tex1_8x8_00000000000000c1_6.png", 1),
+        ];
+        let pack = Pack::with_table(&dir, &rows).unwrap();
+        assert!(pack.picture(9).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

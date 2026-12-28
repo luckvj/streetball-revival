@@ -5,6 +5,21 @@ its version's part.
 
 ## Unreleased
 
+- **Harden roster validation, hi-res pack loading, script bounds, and V1 animation offsets (`street-assets/{roster_edits,roster_rules,roster_share,hires,scripts,gc_v1}.rs`).**
+  Enforced `Created(n) < CREATED_SLOTS` with checked `TEMPLATE_RECORD` math and
+  numbered gap records in `roster_edits.rs`; aligned `Held::of`, validated
+  `SharedLook::Wear` via `check_values`, validated `looks`/`anims`/`gamecube`
+  bounds, returned early on `MAX_ROSTER_PLAYERS`/`MAX_ADDED`, and preserved
+  disagreements during `check_shared` deduplication in `roster_rules.rs`;
+  checked `base`/`teams_len` in `SharedRoster::is_empty` and switched to
+  checked `try_encode`/`MatchRoster::pack` casts in `roster_share.rs`; skipped
+  symlinks/non-files in `hires::walk`, tracked expected strips across all rows,
+  capped PNG dimensions/output bytes at `MAX_PICTURE_BYTES`, and used checked
+  math in `thumb`/`compose_strips`; capped `finisher_bodies` at 4096 steps,
+  checked `MoveScripts::generic_row` via `.get()`, and used checked address
+  math in `scripts.rs`; and added early `frames == 0` return plus checked
+  offset/delta bounds in `gc_v1.rs`.
+
 - **Harden AEMS, `SCHl`, `PathFinder`, patch, bank, music, and speech guards (`street-audio/{aems,schl,path,patch,bank,music,speech}.rs`).**
   Replaced mutual `run_sends -> fire -> run_sends` recursion with an iterative
   drain (preserving the 64-message cap), widened/checked/saturated node math

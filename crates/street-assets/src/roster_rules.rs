@@ -757,6 +757,14 @@ pub fn check_file(
             )
         });
     }
+    if !problems.is_empty() {
+        return Ok(Report {
+            problems,
+            fingerprint: String::new(),
+            rating_total_cap: limits.total_cap,
+            players: totals,
+        });
+    }
     let mut slots = BTreeSet::new();
     for (k, p) in file.players.iter().enumerate() {
         if let Some(s) = p.slot
@@ -798,7 +806,8 @@ pub fn check_file(
             total: total(p),
             base_total: total(source),
         });
-        let held = Held::of(from, matches!(id, CharId::GameCube(_)));
+        let gamecube = applied.gamecube.contains_key(&record);
+        let held = Held::of(from, gamecube);
         let mut found = check_values(p, held, &limits, Some(source));
         found.extend(check_source(p, source));
         if let Some(moves) = entry.animations.as_ref().and_then(|a| a.moves.as_ref()) {
@@ -819,6 +828,18 @@ pub fn check_file(
         }
     }
     for (slot, c) in created {
+        if *slot >= CREATED_SLOTS {
+            problems.push(Problem {
+                character: Some(format!("created:{slot}")),
+                ..Problem::range(
+                    "created",
+                    i64::try_from(*slot).unwrap_or(i64::MAX),
+                    [0, CREATED_SLOTS as i64 - 1],
+                    "created baller slot",
+                )
+            });
+            continue;
+        }
         for (kind, rows) in c.moves.iter().enumerate() {
             let rows: Vec<i32> = rows.iter().map(|&r| i32::from(r)).collect();
             for mut problem in check_move_list(kind, &rows, rows.len() == MOVE_SLOTS[kind]) {
@@ -841,22 +862,24 @@ pub fn check_file(
         &hints,
     );
     // The roster as a match shares it (what the game and a server check):
-    // the base roster's own records too, the roster.json players' already
-    // checked above.
-    let named: BTreeSet<usize> = file.records().into_iter().collect();
-    problems.extend(
-        check_shared(
-            &shared,
-            &Context {
-                disc: Some(disc),
-                base: Some(base.0),
-                limits,
-            },
-        )
-        .into_iter()
-        .filter(|p| p.record.is_none_or(|r| !named.contains(&r)))
-        .filter(|p| !p.field.starts_with("teams")),
-    );
+    // surface any error check_file did not already report verbatim.
+    for p in check_shared(
+        &shared,
+        &Context {
+            disc: Some(disc),
+            base: Some(base.0),
+            limits,
+        },
+    ) {
+        if !problems.iter().any(|existing| {
+            existing.record == p.record
+                && existing.field == p.field
+                && (existing.message == p.message
+                    || existing.message.starts_with(&format!("{} (", p.message)))
+        }) {
+            problems.push(p);
+        }
+    }
     Ok(Report {
         problems,
         fingerprint: shared.fingerprint(),
@@ -976,15 +999,73 @@ pub fn check_shared(shared: &SharedRoster, ctx: &Context) -> Vec<Problem> {
                     .on(usize::from(*r)),
             );
         }
-        if let crate::roster_share::SharedLook::Wear(p) = look {
-            out.extend(
-                check_shared_player(p)
-                    .into_iter()
-                    .map(|q| q.on(usize::from(*r))),
+        if usize::from(*r) >= players {
+            out.push(
+                Problem::range(
+                    "looks",
+                    i64::from(*r),
+                    [0, players as i64 - 1],
+                    "look record",
+                )
+                .on(usize::from(*r)),
             );
+        }
+        match look {
+            crate::roster_share::SharedLook::As { index, .. } => {
+                if usize::from(*index) >= players {
+                    out.push(
+                        Problem::range(
+                            "looks",
+                            i64::from(*index),
+                            [0, players as i64 - 1],
+                            "look model index",
+                        )
+                        .on(usize::from(*r)),
+                    );
+                }
+            }
+            crate::roster_share::SharedLook::Wear(p) => {
+                if usize::from(p.record) >= players {
+                    out.push(
+                        Problem::range(
+                            "looks",
+                            i64::from(p.record),
+                            [0, players as i64 - 1],
+                            "worn model record",
+                        )
+                        .on(usize::from(*r)),
+                    );
+                }
+                out.extend(
+                    check_shared_player(p)
+                        .into_iter()
+                        .map(|q| q.on(usize::from(*r))),
+                );
+                if let Some((dp, _)) = ctx.disc {
+                    match p.build(dp) {
+                        Ok(wear) => {
+                            let base = ctx.base.and_then(|b| b.get(usize::from(p.source)));
+                            out.extend(
+                                check_values(
+                                    &wear,
+                                    Held::of(usize::from(p.source), false),
+                                    &limits,
+                                    base,
+                                )
+                                .into_iter()
+                                .map(|q| q.on(usize::from(*r))),
+                            );
+                        }
+                        Err(e) => {
+                            out.push(Problem::new("looks", p.record, e).on(usize::from(*r)));
+                        }
+                    }
+                }
+            }
         }
     }
     let mut seen_anims = std::collections::BTreeSet::new();
+    let max_source = players.max(FIRST_ADDED);
     for (r, a) in &shared.anims {
         if !seen_anims.insert(*r) {
             out.push(
@@ -996,14 +1077,30 @@ pub fn check_shared(shared: &SharedRoster, ctx: &Context) -> Vec<Problem> {
                 .on(usize::from(*r)),
             );
         }
+        if usize::from(*r) >= players {
+            out.push(
+                Problem::range(
+                    "animations",
+                    i64::from(*r),
+                    [0, players as i64 - 1],
+                    "animation record",
+                )
+                .on(usize::from(*r)),
+            );
+        }
         for (what, record) in [
             ("moves source", a.moves_record),
             ("shot source", a.shot_record),
         ] {
-            if record >= players.max(FIRST_ADDED) {
+            if record >= max_source {
                 out.push(
-                    Problem::range("animations", record as i64, [0, players as i64 - 1], what)
-                        .on(usize::from(*r)),
+                    Problem::range(
+                        "animations",
+                        i64::try_from(record).unwrap_or(i64::MAX),
+                        [0, max_source as i64 - 1],
+                        what,
+                    )
+                    .on(usize::from(*r)),
                 );
             }
         }
@@ -1019,11 +1116,32 @@ pub fn check_shared(shared: &SharedRoster, ctx: &Context) -> Vec<Problem> {
         }
     }
     let mut seen_gamecube = std::collections::BTreeSet::new();
-    for (r, _) in &shared.gamecube {
+    for (r, id) in &shared.gamecube {
         if !seen_gamecube.insert(*r) {
             out.push(
                 Problem::new("gamecube", *r, "duplicate gamecube record in shared roster")
                     .on(usize::from(*r)),
+            );
+        }
+        if usize::from(*r) >= players {
+            out.push(
+                Problem::range(
+                    "gamecube",
+                    i64::from(*r),
+                    [0, players as i64 - 1],
+                    "gamecube record",
+                )
+                .on(usize::from(*r)),
+            );
+        }
+        if !matches!(CharId::parse(id), Ok(CharId::GameCube(_))) {
+            out.push(
+                Problem::new(
+                    "gamecube",
+                    id.as_str(),
+                    format!("invalid gamecube character id {id:?}"),
+                )
+                .on(usize::from(*r)),
             );
         }
     }
@@ -1076,8 +1194,12 @@ pub fn check_shared(shared: &SharedRoster, ctx: &Context) -> Vec<Problem> {
             match shared.rebuild_players(dp) {
                 Ok((rebuilt, _)) => {
                     for sp in &shared.players {
-                        let p = &rebuilt[usize::from(sp.record)];
-                        let gamecube = shared.gamecube.iter().any(|(r, _)| *r == sp.record);
+                        let Some(p) = rebuilt.get(usize::from(sp.record)) else {
+                            continue;
+                        };
+                        let gamecube = shared.gamecube.iter().any(|(r, id)| {
+                            *r == sp.record && matches!(CharId::parse(id), Ok(CharId::GameCube(_)))
+                        });
                         let held = Held::of(usize::from(sp.source), gamecube);
                         let base = ctx.base.and_then(|b| b.get(usize::from(sp.source)));
                         out.extend(
@@ -1137,11 +1259,9 @@ pub fn check_match(m: &MatchRoster, records: &[usize], ctx: &Context) -> Vec<Pro
             .find(|s| usize::from(s.record) == record);
         // A created record the roster leaves alone is the creator's saved
         // baller (or the disc's template): Create A Baller's rules.
-        let gamecube = m
-            .roster
-            .gamecube
-            .iter()
-            .any(|(r, _)| usize::from(*r) == record);
+        let gamecube = m.roster.gamecube.iter().any(|(r, id)| {
+            usize::from(*r) == record && matches!(CharId::parse(id), Ok(CharId::GameCube(_)))
+        });
         let held = match shared {
             Some(s) => Held::of(usize::from(s.source), gamecube),
             None if (TEMPLATE_RECORD..FIRST_ADDED).contains(&record) => Held::Created,
@@ -1828,5 +1948,101 @@ mod tests {
             found.iter().any(|p| p.message.contains("not the roster's")),
             "{found:?}"
         );
+    }
+
+    #[test]
+    fn shared_roster_checks_wear_values_bounds_and_gamecube_ids() {
+        let (dp, dt) = tables();
+        let ctx = Context {
+            disc: Some((&dp, &dt)),
+            base: Some(&dp),
+            limits: Limits::for_base(Base::Original),
+        };
+        let bad = SharedRoster {
+            players_len: DISC_RECORDS as u16,
+            teams_len: 49,
+            looks: vec![
+                (
+                    300,
+                    crate::roster_share::SharedLook::As {
+                        index: 300,
+                        team: 0,
+                    },
+                ),
+                (
+                    0,
+                    crate::roster_share::SharedLook::Wear(Box::new(SharedPlayer {
+                        record: 0,
+                        source: 0,
+                        // model_height_in 90 vs height_in 78: valid alone in check_shared_player,
+                        // illegal when rebuilt and passed through check_values.
+                        fields: vec![(10, 90)],
+                        ..Default::default()
+                    })),
+                ),
+            ],
+            anims: vec![(
+                300,
+                crate::roster_edits::AnimProfile {
+                    moves_record: 999,
+                    shot_record: 0,
+                    rows: [None, None, None],
+                    gait: (0, 200, false),
+                },
+            )],
+            gamecube: vec![(300, "vol2:0".into()), (1, String::new())],
+            ..Default::default()
+        };
+        let found = check_shared(&bad, &ctx);
+        assert!(
+            found.iter().any(|p| p.field == "modelHeightIn"),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().any(|p| p.message.contains("look record")),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().any(|p| p.message.contains("look model index")),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().any(|p| p.message.contains("animation record")),
+            "{found:?}"
+        );
+        assert!(
+            found
+                .iter()
+                .any(|p| p.allowed == Some([0, FIRST_ADDED as i64 - 1])),
+            "{found:?}"
+        );
+        assert!(
+            found
+                .iter()
+                .any(|p| p.message.contains("invalid gamecube character id")),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().any(|p| p.message.contains("gamecube record")),
+            "{found:?}"
+        );
+
+        // check_file aligns Held::of with applied.gamecube: v3gc character wearing a vol2 model
+        // uses Held::Created and surfaces the size failure instead of disagreeing with check_shared.
+        let file = RosterFile::parse(
+            r#"{"players": [{"slot": null, "character": "v3gc:mario", "model": "vol2:0",
+                "team": "vol2:0", "edits": {"heightIn": 64, "weightLb": 150}}]}"#,
+        )
+        .unwrap();
+        let report = check_file(
+            &file,
+            (&dp, &dt),
+            (&dp, &dt),
+            &BTreeMap::new(),
+            Base::Original,
+        )
+        .unwrap();
+        assert!(!report.legal());
+        assert!(report.problems.iter().any(|p| p.field == "heightIn"));
     }
 }

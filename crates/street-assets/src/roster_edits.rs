@@ -177,7 +177,15 @@ impl CharId {
         };
         match game.to_ascii_lowercase().as_str() {
             "vol2" => Ok(Self::Vol2(number()?)),
-            "created" => Ok(Self::Created(number()?)),
+            "created" => {
+                let n = number()?;
+                if n >= CREATED_SLOTS {
+                    return Err(format!(
+                        "{id:?}: created slot {n} is outside 0..{CREATED_SLOTS}"
+                    ));
+                }
+                Ok(Self::Created(n))
+            }
             g @ ("v3gc" | "v1gc") if !key.is_empty() => {
                 Ok(Self::GameCube(format!("{g}:{}", key.to_ascii_lowercase())))
             }
@@ -189,8 +197,8 @@ impl CharId {
     pub fn record(&self) -> Option<usize> {
         match *self {
             Self::Vol2(r) => Some(r),
-            Self::Created(n) => Some(TEMPLATE_RECORD + n),
-            Self::GameCube(_) => None,
+            Self::Created(n) if n < CREATED_SLOTS => TEMPLATE_RECORD.checked_add(n),
+            Self::Created(_) | Self::GameCube(_) => None,
         }
     }
 }
@@ -267,15 +275,20 @@ pub fn apply(
                 .get(*r)
                 .cloned()
                 .ok_or_else(|| format!("vol2:{r} is past the {} records", base.len())),
-            CharId::Created(n) => Ok(created.get(n).map_or_else(
-                || {
-                    notes.push(format!(
-                        "created:{n} is not in this save; starting from the create-a-player record"
-                    ));
-                    template.clone()
-                },
-                |c| c.player.clone(),
-            )),
+            CharId::Created(n) => {
+                if *n >= CREATED_SLOTS {
+                    return Err(format!("created:{n} is outside 0..{CREATED_SLOTS}"));
+                }
+                Ok(created.get(n).map_or_else(
+                    || {
+                        notes.push(format!(
+                            "created:{n} is not in this save; starting from the create-a-player record"
+                        ));
+                        template.clone()
+                    },
+                    |c| c.player.clone(),
+                ))
+            }
             CharId::GameCube(id) => Ok(gamecube_start(&template, id, notes)),
         }
     };
@@ -311,7 +324,11 @@ pub fn apply(
         let team = match (entry.slot, &entry.team) {
             // An added player joins its team; a replacing one stays on the
             // slot's (whose roster lists it) unless the edits move it.
-            (None, Some(team)) => Some(team_number(team).map_err(what)? as i16),
+            (None, Some(team)) => {
+                let t = i16::try_from(team_number(team).map_err(what)?)
+                    .map_err(|_| what("team number out of range".into()))?;
+                Some(t)
+            }
             (Some(slot), _) if !team_edited => Some(base[slot].team),
             _ => None,
         };
@@ -368,7 +385,11 @@ pub fn apply(
         }
         p.index = record;
         if entry.slot.is_none() {
-            players.resize(record, template.clone());
+            while players.len() < record {
+                let mut gap = template.clone();
+                gap.index = players.len();
+                players.push(gap);
+            }
             players.push(p.clone());
         } else {
             players[record] = p.clone();
@@ -449,10 +470,14 @@ fn anim_profile(
             return Ok(fallback);
         };
         let id = CharId::parse(value)?;
-        match id.record() {
-            Some(r) if r < records || matches!(id, CharId::Created(_)) => Ok(r),
-            Some(r) => Err(format!("{key}: vol2:{r} is past the {records} records")),
-            None => {
+        match id {
+            CharId::Created(n) if n < CREATED_SLOTS => TEMPLATE_RECORD
+                .checked_add(n)
+                .ok_or_else(|| format!("{key}: created:{n} record overflow")),
+            CharId::Created(n) => Err(format!("{key}: created:{n} is outside 0..{CREATED_SLOTS}")),
+            CharId::Vol2(r) if r < records => Ok(r),
+            CharId::Vol2(r) => Err(format!("{key}: vol2:{r} is past the {records} records")),
+            CharId::GameCube(_) => {
                 notes.push(format!(
                     "animations.{key}: {value} is preview-only; playing {}'s",
                     entry.character
@@ -1126,5 +1151,27 @@ mod tests {
         assert_eq!(players[10].height_in, 80);
         assert_eq!(players[10].model_height_in, 80);
         assert_eq!(players[10].portrait, 5);
+    }
+
+    #[test]
+    fn rejects_created_slot_out_of_range_and_numbers_gap_records() {
+        assert!(CharId::parse("created:10").is_err());
+        assert_eq!(CharId::Created(10).record(), None);
+        assert_eq!(CharId::Created(9).record(), Some(TEMPLATE_RECORD + 9));
+        let (mut players, _) = table();
+        let file = RosterFile::parse(
+            r#"{"players": [{"slot": null, "character": "vol2:1", "team": "vol2:0"}]}"#,
+        )
+        .unwrap();
+        apply(&file, &mut players, &BTreeMap::new()).unwrap();
+        for (idx, p) in players.iter().enumerate().take(FIRST_ADDED).skip(240) {
+            assert_eq!(p.index, idx);
+        }
+        let bad_team = RosterFile::parse(
+            r#"{"players": [{"slot": null, "character": "vol2:1", "team": "vol2:40000"}]}"#,
+        )
+        .unwrap();
+        let (mut players, _) = table();
+        assert!(apply(&bad_team, &mut players, &BTreeMap::new()).is_err());
     }
 }

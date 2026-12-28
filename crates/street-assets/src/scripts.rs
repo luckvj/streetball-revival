@@ -223,8 +223,11 @@ pub fn finisher_bodies(data: &[u8], animations: std::ops::Range<u32>) -> Result<
                 continue;
             }
             let address = elf.word(table + i * 20 + 4)?;
+            let next_addr = address
+                .checked_add(1)
+                .ok_or_else(|| Error::format("finisher address overflow"))?;
             let end = registry
-                .range((address + 1)..)
+                .range(next_addr..)
                 .next()
                 .map(|(&a, _)| a)
                 .ok_or_else(|| Error::format("finisher lacks registry boundary"))?;
@@ -243,6 +246,9 @@ pub fn finisher_bodies(data: &[u8], animations: std::ops::Range<u32>) -> Result<
                     pending.insert(instruction.next);
                 }
                 visited.insert(pc, instruction);
+                if visited.len() > 4096 {
+                    return Err(Error::format("finisher inspection instruction limit"));
+                }
             }
             let mut spans = Vec::new();
             let (mut tick, mut frame) = (0, 0);
@@ -521,7 +527,8 @@ impl MoveScripts {
     /// The generic team's fixed row for slot `slot` of `category` (0
     /// shots, 1 dunks, 2 tricks; `FUN_001d9e60`), if it has one.
     pub fn generic_row(&self, category: usize, slot: usize) -> Option<usize> {
-        self.generic_rows[category]
+        self.generic_rows
+            .get(category)?
             .get(slot)
             .filter(|&&row| row != u16::MAX)
             .map(|&row| usize::from(row))
@@ -737,8 +744,15 @@ pub fn script_fades(data: &[u8], address: u32) -> Result<bool> {
 /// test can hold a rewrite constant against the table it came from.
 pub fn executable_words(data: &[u8], address: u32, count: usize) -> Result<Vec<u32>> {
     let elf = Executable::new(data)?;
-    (0..count as u32)
-        .map(|i| elf.word(address + i * 4))
+    (0..count)
+        .map(|i| {
+            let off = u32::try_from(i)
+                .ok()
+                .and_then(|i| i.checked_mul(4))
+                .and_then(|o| address.checked_add(o))
+                .ok_or_else(|| Error::format("executable word address overflow"))?;
+            elf.word(off)
+        })
         .collect()
 }
 
@@ -752,7 +766,10 @@ pub fn executable_constant(data: &[u8], address: u32) -> Result<u32> {
     let (op, rs, rt, imm) = (word >> 26, word >> 21 & 31, word >> 16 & 31, word & 0xffff);
     match op {
         0x0f => {
-            let next = elf.word(address + 4)?;
+            let next_addr = address
+                .checked_add(4)
+                .ok_or_else(|| Error::format("executable constant address overflow"))?;
+            let next = elf.word(next_addr)?;
             let ori = next >> 26 == 0x0d && next >> 21 & 31 == rt && next >> 16 & 31 == rt;
             Ok(imm << 16 | if ori { next & 0xffff } else { 0 })
         }
@@ -878,8 +895,11 @@ fn inspect_script(
         .get(&address)
         .ok_or_else(|| Error::format(format!("script {address:#x} absent from registry")))?
         .clone();
+    let next_addr = address
+        .checked_add(1)
+        .ok_or_else(|| Error::format("script address overflow"))?;
     let end = registry
-        .range((address + 1)..)
+        .range(next_addr..)
         .next()
         .map(|(&a, _)| a)
         .ok_or_else(|| Error::format("script has no next registry boundary"))?;
@@ -971,7 +991,9 @@ pub(crate) fn decode(
     pc: u32,
 ) -> Result<Instruction> {
     let op = elf.byte(pc)?;
-    let p = pc + 1;
+    let p = pc
+        .checked_add(1)
+        .ok_or_else(|| Error::format("script address overflow"))?;
     let mut n = 0;
     let mut result = Instruction {
         next: p,
@@ -1033,8 +1055,13 @@ pub(crate) fn decode(
             n = 1;
         }
         0x98 | 0x99 => loop {
-            let value = elf.word(p + n)?;
-            n += 4;
+            let at = p
+                .checked_add(n)
+                .ok_or_else(|| Error::format("script address overflow"))?;
+            let value = elf.word(at)?;
+            n = n
+                .checked_add(4)
+                .ok_or_else(|| Error::format("script operand overflow"))?;
             if value >= 1144 {
                 result.branches.push(value);
                 break;
@@ -1356,5 +1383,29 @@ mod tests {
         payload[126..128].copy_from_slice(&[0x8e, 0xf8]);
         let exe = executable(&payload);
         assert_eq!(self_toss_timing(&exe, 0x1000).unwrap(), None);
+    }
+
+    #[test]
+    fn executable_helpers_and_generic_row_guard_overflow_and_bounds() {
+        let exe = executable(&[0x81]);
+        assert!(executable_words(&exe, u32::MAX - 2, 2).is_err());
+        assert!(executable_constant(&exe, u32::MAX).is_err());
+        let scripts = MoveScripts {
+            shots: Vec::new(),
+            dunks: Vec::new(),
+            tricks: Vec::new(),
+            layup_finishes: Vec::new(),
+            default_shots: Vec::new(),
+            default_dunks: Vec::new(),
+            default_tricks: Vec::new(),
+            dunk_flags: Vec::new(),
+            row_scripts: Vec::new(),
+            generic_rows: [vec![1], vec![2], vec![3]],
+        };
+        assert_eq!(scripts.generic_row(0, 0), Some(1));
+        assert_eq!(scripts.generic_row(3, 0), None);
+        assert_eq!(scripts.generic_row(0, 9), None);
+        let elf = Executable::new(&exe).unwrap();
+        assert!(decode(&elf, &[], u32::MAX).is_err());
     }
 }
