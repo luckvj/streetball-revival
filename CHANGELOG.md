@@ -5,6 +5,22 @@ its version's part.
 
 ## Unreleased
 
+- **Harden crowd group limits, mesh skinning/net math, canonical/GameCube scaling, GLB/UI exports, viewer camera args, launcher projection, and server CLI/bind order (`street-assets/{crowd,canonical}.rs`, `street-render/{crowd,player,convert,net}.rs`, `street-export/{export,gamecube,glb,ui}.rs`, `street-viewer`, `street-launcher/src/court.rs`, `street-server`).**
+  Capped crowd group IDs at `4096` with checked arithmetic and guarded
+  indexing; required matching `weights.len()` alongside `joints.len()` in
+  `player::spawn` and `convert::mesh`; guarded Verlet net links and ball
+  collisions against `NaN`/`Inf`/subnormal lengths; rejected non-finite or
+  `<= 1e-3` hip heights and rig scales in `canonical::rebind` and `gamecube`;
+  deduplicated `--only vol2:` IDs and warned on invalid entries in `export`;
+  hardened `glb` (`floats` alignment and finite bounds, `finish` `u32::try_from`,
+  `weights` overflow rescale and joint-index bounds, empty skins/primitives,
+  positive finite `clip.fps`); checked `usize` math and slice bounds in
+  `ui::crop`; validated `--at`/`--view`/`--focus`, clamped camera pitch, and
+  switched `street-viewer` zoom to exponential scaling; guarded `next_pointer`,
+  `Camera::project`, zero-size screens, and `norm` in `street-launcher`; and
+  matched `street-server` flags before consuming values, checked
+  `--max-matches`, and bound UDP before loading the disc.
+
 - **Guard `look` font/position/slider lookups, `boards` event/logo/star handling, `hud` trick bounds and School replay prompt alignment, `cab_view` scroll/swatch highlights, and `rewards_view` label alpha (`look.rs`, `boards.rs`, `hud.rs`, `cab_view.rs`, `rewards_view.rs`).**
   Replaced unchecked `look.fonts[...]` indexing and `position().unwrap()` with
   safe lookups and reused `rect_crop` for the legacy slider crop; guarded

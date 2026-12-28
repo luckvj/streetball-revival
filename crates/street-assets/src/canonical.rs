@@ -174,7 +174,7 @@ pub fn rebind(c: &Character, vol2: &Skeleton) -> Result<Rebound> {
         .map(|(lo, _)| lo[1])
         .ok_or_else(|| Error::format(format!("{}: no vertices", c.id)))?;
     let hip = s_root[1] - floor;
-    if hip <= 1e-3 {
+    if !hip.is_finite() || hip <= 1e-3 {
         return Err(Error::format(format!("{}: root at the soles", c.id)));
     }
     let k = VOL2_HIP / hip;

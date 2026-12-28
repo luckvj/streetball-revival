@@ -518,7 +518,7 @@ pub fn seats(plan: &str, textures: &str) -> Vec<Seat> {
             role: role(w[0]),
             rotation_degrees: [number(w[1]), number(w[2]), number(w[3])],
             position: [number(w[4]), number(w[5]), number(w[6])],
-            group: w[7].parse().unwrap_or(0),
+            group: w[7].parse().ok().filter(|&g| g < 4096).unwrap_or(0),
             colour: colour.to_be_bytes(),
             textures: picks.next().unwrap_or([0, 0]),
         });

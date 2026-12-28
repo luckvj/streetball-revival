@@ -190,11 +190,24 @@ pub fn characters(opts: &Options, hires: &dyn Hires) -> Result<Report, Error> {
     let wanted: Vec<usize> = if opts.only.is_empty() {
         (0..players.len()).collect()
     } else {
-        opts.only
-            .iter()
-            .filter_map(|id| id.strip_prefix("vol2:")?.parse().ok())
-            .filter(|&r: &usize| r < players.len())
-            .collect()
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        for id in &opts.only {
+            match id
+                .strip_prefix("vol2:")
+                .and_then(|s| s.parse::<usize>().ok())
+            {
+                Some(r) if r < players.len() => {
+                    if seen.insert(r) {
+                        out.push(r);
+                    }
+                }
+                _ => warnings.push(format!(
+                    "--only: ignoring unknown or out-of-range id {id:?}"
+                )),
+            }
+        }
+        out
     };
 
     // Portraits (one sheet per XAPORTS entry).

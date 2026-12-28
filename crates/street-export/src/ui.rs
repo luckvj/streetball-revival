@@ -72,13 +72,24 @@ fn texture_json(t: &ssh::Texture, file: &str) -> Value {
 }
 
 fn crop(t: &ssh::Texture, x: u32, y: u32, w: u32, h: u32) -> Option<ssh::Texture> {
-    if w == 0 || h == 0 || x + w > t.width || y + h > t.height {
+    if w == 0 || h == 0 || x.checked_add(w)? > t.width || y.checked_add(h)? > t.height {
         return None;
     }
-    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for row in y..y + h {
-        let at = ((row * t.width + x) * 4) as usize;
-        rgba.extend_from_slice(&t.rgba[at..at + (w * 4) as usize]);
+    let tw = usize::try_from(t.width).ok()?;
+    let th = usize::try_from(t.height).ok()?;
+    if t.rgba.len() < tw.checked_mul(th)?.checked_mul(4)? {
+        return None;
+    }
+    let uw = usize::try_from(w).ok()?;
+    let uh = usize::try_from(h).ok()?;
+    let ux = usize::try_from(x).ok()?;
+    let uy = usize::try_from(y).ok()?;
+    let row_bytes = uw.checked_mul(4)?;
+    let mut rgba = Vec::with_capacity(row_bytes.checked_mul(uh)?);
+    for row in uy..uy.checked_add(uh)? {
+        let at = row.checked_mul(tw)?.checked_add(ux)?.checked_mul(4)?;
+        let end = at.checked_add(row_bytes)?;
+        rgba.extend_from_slice(t.rgba.get(at..end)?);
     }
     Some(ssh::Texture {
         name: t.name.clone(),

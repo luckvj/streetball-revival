@@ -77,6 +77,16 @@ fn parse(args: &[String]) -> Result<Options, String> {
             o.trust_roster_mods = true;
             continue;
         }
+        // Check removed/unknown flags before consuming a value argument.
+        match flag.as_str() {
+            "--mode" | "--play-to" | "--shot-clock" | "--difficulty" | "--seed" => {
+                return Err(format!(
+                    "{flag} is gone: a match takes the rules of the game that makes it"
+                ));
+            }
+            "--port" | "--bind" | "--max-matches" | "--vol2" | "--roster-db" => {}
+            _ => return Err(format!("unknown option {flag}")),
+        }
         let value = it
             .next()
             .ok_or_else(|| format!("{flag} needs a value"))?
@@ -88,16 +98,16 @@ fn parse(args: &[String]) -> Result<Options, String> {
         match flag.as_str() {
             "--port" => o.port = u16::try_from(number(value)?).map_err(|_| "bad port")?,
             "--bind" => o.bind = value.to_string(),
-            // The match's creator sets its rules; the server makes none.
-            "--mode" | "--play-to" | "--shot-clock" | "--difficulty" | "--seed" => {
-                return Err(format!(
-                    "{flag} is gone: a match takes the rules of the game that makes it"
-                ));
+            "--max-matches" => {
+                let n = usize::try_from(number(value)?).map_err(|_| "bad --max-matches")?;
+                if n == 0 {
+                    return Err("--max-matches must be at least 1".into());
+                }
+                o.max_matches = n;
             }
-            "--max-matches" => o.max_matches = number(value)? as usize,
             "--vol2" => o.vol2 = Some(value.into()),
             "--roster-db" => o.roster_dbs.push(value.into()),
-            _ => return Err(format!("unknown option {flag}")),
+            _ => unreachable!(),
         }
     }
     Ok(o)
@@ -213,17 +223,17 @@ fn main() -> ExitCode {
         eprintln!("{NO_DISC}");
         return ExitCode::FAILURE;
     };
-    let (disc, original) = match read_disc(&path) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("street-server: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
     let transport = match UdpTransport::bind((o.bind.as_str(), o.port)) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("street-server: cannot listen on {}:{}: {e}", o.bind, o.port);
+            return ExitCode::FAILURE;
+        }
+    };
+    let (disc, original) = match read_disc(&path) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("street-server: {e}");
             return ExitCode::FAILURE;
         }
     };

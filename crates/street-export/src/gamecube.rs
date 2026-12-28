@@ -408,7 +408,11 @@ fn v3_libraries(
     // Hip heights of the rigs, from a stock character and Mario.
     let hip_of = |disc: &mut GcDisc, c: &CharacterInfo| -> Result<f32, Error> {
         let ch = lib.assemble(disc, &c.key, Look::Home)?;
-        Ok(VOL2_HIP / canonical::rebind(&ch, vol2)?.scale)
+        let scale = canonical::rebind(&ch, vol2)?.scale;
+        if !scale.is_finite() || scale <= 1e-3 {
+            return Err(format!("{}: invalid rig scale {scale}", c.key).into());
+        }
+        Ok(VOL2_HIP / scale)
     };
     let stock = lib
         .characters
@@ -502,6 +506,9 @@ fn v1_libraries(
         .ok_or("Street V1: no league player to measure the rig by")?;
     let ch = lib.assemble(disc, &stock.key, Look::Home)?;
     let r = canonical::rebind(&ch, vol2)?;
+    if !r.scale.is_finite() || r.scale <= 1e-3 {
+        return Err(format!("Street V1: invalid rig scale {}", r.scale).into());
+    }
     let baker = Baker::new(&ch.skeleton, vol2, VOL2_HIP / r.scale);
     let mut libs = Vec::new();
     for (file, name) in [("anibot.ani", "base"), ("anifront.ani", "front")] {

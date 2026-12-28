@@ -472,7 +472,8 @@ pub fn spawn(
                     })
                 })
                 .clone();
-            let skinned = mesh.joints.len() == mesh.positions.len();
+            let skinned = mesh.joints.len() == mesh.positions.len()
+                && mesh.weights.len() == mesh.positions.len();
             let mut child = commands.spawn((
                 Name::new(format!(
                     "{}:{}",

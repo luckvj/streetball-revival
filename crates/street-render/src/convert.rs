@@ -94,7 +94,7 @@ pub fn mesh(m: &eagl::Mesh, skinned: bool) -> Mesh {
     if m.normals.len() == m.positions.len() {
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.clone());
     }
-    if skinned && m.joints.len() == m.positions.len() {
+    if skinned && m.joints.len() == m.positions.len() && m.weights.len() == m.positions.len() {
         mesh.insert_attribute(
             Mesh::ATTRIBUTE_JOINT_INDEX,
             VertexAttributeValues::Uint16x4(m.joints.clone()),

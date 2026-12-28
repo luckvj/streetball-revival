@@ -55,6 +55,7 @@ impl Builder {
         bounds: bool,
         target: Option<u32>,
     ) -> usize {
+        assert!(width > 0 && data.len().is_multiple_of(width));
         let bytes: Vec<u8> = data.iter().flat_map(|v| v.to_le_bytes()).collect();
         let view = self.view(&bytes, target);
         let count = data.len() / width;
@@ -64,7 +65,7 @@ impl Builder {
             "count": count,
             "type": kind,
         });
-        if bounds && count > 0 {
+        if bounds && count > 0 && data.iter().all(|v| v.is_finite()) {
             let mut lo = vec![f32::INFINITY; width];
             let mut hi = vec![f32::NEG_INFINITY; width];
             for v in data.chunks_exact(width) {
@@ -164,14 +165,17 @@ impl Builder {
             text.push(b' ');
         }
         let total = 12 + 8 + text.len() + 8 + bin.len();
+        let total_u32 = u32::try_from(total).expect("GLB exceeds 4 GiB limit");
+        let text_u32 = u32::try_from(text.len()).expect("GLB JSON exceeds 4 GiB limit");
+        let bin_u32 = u32::try_from(bin.len()).expect("GLB BIN exceeds 4 GiB limit");
         let mut out = Vec::with_capacity(total);
         out.extend_from_slice(b"glTF");
         out.extend_from_slice(&2u32.to_le_bytes());
-        out.extend_from_slice(&(total as u32).to_le_bytes());
-        out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        out.extend_from_slice(&total_u32.to_le_bytes());
+        out.extend_from_slice(&text_u32.to_le_bytes());
         out.extend_from_slice(b"JSON");
         out.extend_from_slice(&text);
-        out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        out.extend_from_slice(&bin_u32.to_le_bytes());
         out.extend_from_slice(b"BIN\0");
         out.extend_from_slice(&bin);
         out
@@ -188,12 +192,25 @@ fn normalised(q: [f32; 4]) -> [f32; 4] {
 }
 
 /// Weights summing to 1 (glTF requires it), unused joints at 0.
-fn weights(w: [f32; 4], j: [u16; 4]) -> ([f32; 4], [u16; 4]) {
+fn weights(w: [f32; 4], j: [u16; 4], joint_count: usize) -> ([f32; 4], [u16; 4]) {
     let mut w = w.map(|v| if v.is_finite() && v > 0.0 { v } else { 0.0 });
-    let mut j = j;
-    let sum: f32 = w.iter().sum();
-    if sum <= 1e-6 {
-        return ([1.0, 0.0, 0.0, 0.0], [j[0], 0, 0, 0]);
+    let mut j = j.map(|idx| {
+        if usize::from(idx) < joint_count {
+            idx
+        } else {
+            0
+        }
+    });
+    let mut sum: f32 = w.iter().sum();
+    if !sum.is_finite() {
+        let max = w.iter().copied().fold(0.0f32, f32::max);
+        if max > 0.0 {
+            w = w.map(|v| v / max);
+            sum = w.iter().sum();
+        }
+    }
+    if !sum.is_finite() || sum <= 1e-6 {
+        return ([1.0, 0.0, 0.0, 0.0], [0, 0, 0, 0]);
     }
     for k in 0..4 {
         w[k] /= sum;
@@ -208,11 +225,6 @@ fn weights(w: [f32; 4], j: [u16; 4]) -> ([f32; 4], [u16; 4]) {
 pub fn character(c: &Character) -> Vec<u8> {
     let mut b = Builder::default();
     let mut nodes = b.armature(&c.name, &c.joints, c.scale, c.turn);
-    let mesh_node = nodes.len();
-    nodes[0]["children"]
-        .as_array_mut()
-        .expect("armature children")
-        .push(mesh_node.into());
 
     let images: Vec<Value> = c.images.iter().map(|i| b.image(i)).collect();
     let textures: Vec<Value> = (0..images.len())
@@ -299,7 +311,7 @@ pub fn character(c: &Character) -> Vec<u8> {
             p.weights
                 .iter()
                 .zip(&p.joints)
-                .map(|(&w, &j)| weights(w, j))
+                .map(|(&w, &j)| weights(w, j, c.joints.len()))
                 .unzip()
         } else {
             (vec![[1.0, 0.0, 0.0, 0.0]; n], vec![[0; 4]; n])
@@ -319,10 +331,6 @@ pub fn character(c: &Character) -> Vec<u8> {
         }));
     }
 
-    let ibm: Vec<f32> = c.joints.iter().flat_map(|j| j.inverse_bind).collect();
-    let ibm = b.floats(&ibm, 16, "MAT4", false, None);
-    nodes.push(json!({ "name": format!("{} mesh", c.name), "mesh": 0, "skin": 0 }));
-
     let mut extras = Map::new();
     extras.insert("id".into(), c.id.clone().into());
     extras.insert(
@@ -337,16 +345,30 @@ pub fn character(c: &Character) -> Vec<u8> {
     let mut root = json!({
         "scene": 0,
         "scenes": [{ "name": c.name, "nodes": [0], "extras": extras }],
-        "nodes": nodes,
-        "meshes": [{ "name": c.name, "primitives": primitives }],
-        "skins": [{
-            "name": c.skeleton,
-            "inverseBindMatrices": ibm,
-            "joints": (1..=c.joints.len()).collect::<Vec<_>>(),
-            "skeleton": 0,
-        }],
         "materials": materials,
     });
+    if !primitives.is_empty() {
+        let mesh_node = nodes.len();
+        nodes[0]["children"]
+            .as_array_mut()
+            .expect("armature children")
+            .push(mesh_node.into());
+        let mut node = json!({ "name": format!("{} mesh", c.name), "mesh": 0 });
+        if !c.joints.is_empty() {
+            let ibm: Vec<f32> = c.joints.iter().flat_map(|j| j.inverse_bind).collect();
+            let ibm = b.floats(&ibm, 16, "MAT4", false, None);
+            node["skin"] = 0.into();
+            root["skins"] = json!([{
+                "name": c.skeleton,
+                "inverseBindMatrices": ibm,
+                "joints": (1..=c.joints.len()).collect::<Vec<_>>(),
+                "skeleton": 0,
+            }]);
+        }
+        nodes.push(node);
+        root["meshes"] = json!([{ "name": c.name, "primitives": primitives }]);
+    }
+    root["nodes"] = Value::Array(nodes);
     if !images.is_empty() {
         root["images"] = Value::Array(images);
         root["textures"] = Value::Array(textures);
@@ -364,7 +386,9 @@ pub fn library(l: &Library) -> Vec<u8> {
     let mut times: HashMap<(usize, u32), usize> = HashMap::new();
     let mut animations = Vec::new();
     for clip in &l.clips {
-        animations.push(animation(&mut b, &mut times, clip));
+        if let Some(a) = animation(&mut b, &mut times, clip) {
+            animations.push(a);
+        }
     }
     let root = json!({
         "scene": 0,
@@ -379,7 +403,14 @@ pub fn library(l: &Library) -> Vec<u8> {
     b.finish(root)
 }
 
-fn animation(b: &mut Builder, times: &mut HashMap<(usize, u32), usize>, clip: &Clip) -> Value {
+fn animation(
+    b: &mut Builder,
+    times: &mut HashMap<(usize, u32), usize>,
+    clip: &Clip,
+) -> Option<Value> {
+    if !clip.fps.is_finite() || clip.fps <= 0.0 {
+        return None;
+    }
     let frames = clip.frames.max(1);
     let input = *times
         .entry((frames, clip.fps.to_bits()))
@@ -428,12 +459,12 @@ fn animation(b: &mut Builder, times: &mut HashMap<(usize, u32), usize>, clip: &C
             "target": { "node": 1 + joint, "path": "translation" },
         }));
     }
-    json!({
+    Some(json!({
         "name": clip.name,
         "samplers": samplers,
         "channels": channels,
         "extras": { "frames": clip.frames, "fps": clip.fps },
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -535,5 +566,36 @@ mod tests {
         let bytes = super::library(&empty_tracks);
         let (doc, _, _) = gltf::import_slice(&bytes).unwrap();
         assert_eq!(doc.animations().next().unwrap().channels().count(), 0);
+    }
+
+    #[test]
+    fn weights_handles_overflow_and_bad_joint_and_animation_skips_bad_fps() {
+        let (w, j) = weights([f32::MAX, f32::MAX, 0.0, 0.0], [1, 99, 0, 0], 4);
+        assert!((w[0] - 0.5).abs() < 1e-5 && (w[1] - 0.5).abs() < 1e-5);
+        assert_eq!(j, [1, 0, 0, 0]);
+
+        let (w, j) = weights([0.0; 4], [99, 0, 0, 0], 4);
+        assert_eq!((w, j), ([1.0, 0.0, 0.0, 0.0], [0, 0, 0, 0]));
+
+        let mut b = Builder::default();
+        let idx = b.floats(&[0.0, f32::NAN, 1.0], 1, "SCALAR", true, None);
+        assert!(b.accessors[idx].get("min").is_none());
+        assert!(b.accessors[idx].get("max").is_none());
+
+        let mut times = HashMap::new();
+        assert!(
+            animation(
+                &mut b,
+                &mut times,
+                &Clip {
+                    name: "bad".into(),
+                    fps: 0.0,
+                    frames: 2,
+                    rotations: Vec::new(),
+                    translations: Vec::new(),
+                },
+            )
+            .is_none()
+        );
     }
 }

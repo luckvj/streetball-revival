@@ -73,6 +73,9 @@ impl Arena {
     /// One frame of the arena over `screen`, the pointer at `pointer` (none
     /// off the window: it stays where it was) after `dt` seconds.
     pub fn draw(&mut self, painter: &egui::Painter, screen: Rect, pointer: Option<Pos2>, dt: f32) {
+        if screen.width() <= 0.0 || screen.height() <= 0.0 {
+            return;
+        }
         self.pointer = next_pointer(self.pointer, screen, pointer, dt);
         let eye = [
             EYE[0] + self.pointer.x * REACH.x,
@@ -390,7 +393,7 @@ impl Camera {
     fn project(&self, p: V3) -> Option<(Pos2, f32)> {
         let d = sub(p, self.eye);
         let z = dot(d, self.fwd);
-        if z < 0.2 {
+        if !z.is_finite() || z < 0.2 {
             return None;
         }
         let x = dot(d, self.right) / z * self.scale;
@@ -847,11 +850,22 @@ fn cross(a: V3, b: V3) -> V3 {
 
 fn norm(a: V3) -> V3 {
     let l = dot(a, a).sqrt();
+    if !l.is_finite() || l <= 1e-6 {
+        return [0.0, 0.0, 1.0];
+    }
     a.map(|v| v / l)
 }
 
 fn next_pointer(current: Vec2, screen: Rect, pointer: Option<Pos2>, dt: f32) -> Vec2 {
+    let current = if current.x.is_finite() && current.y.is_finite() {
+        current
+    } else {
+        Vec2::ZERO
+    };
     if let Some(p) = pointer
+        && dt.is_finite()
+        && p.x.is_finite()
+        && p.y.is_finite()
         && screen.width() > 0.0
         && screen.height() > 0.0
     {
@@ -859,7 +873,7 @@ fn next_pointer(current: Vec2, screen: Rect, pointer: Option<Pos2>, dt: f32) -> 
             (p.x - screen.left()) / screen.width() - 0.5,
             0.5 - (p.y - screen.top()) / screen.height(),
         );
-        return current + (want - current) * (dt * 6.0).min(1.0);
+        return current + (want - current) * (dt * 6.0).clamp(0.0, 1.0);
     }
     current
 }
@@ -906,5 +920,22 @@ mod tests {
         let after = next_pointer(current, zero, Some(Pos2::new(10.0, 20.0)), 1.0 / 60.0);
         assert_eq!(after, current);
         assert!(after.is_finite());
+    }
+
+    #[test]
+    fn next_pointer_project_and_norm_guard_non_finite_and_negative_inputs() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let cur = Vec2::new(0.2, -0.1);
+        assert_eq!(
+            next_pointer(cur, screen, Some(Pos2::new(0.0, 0.0)), -1.0),
+            cur
+        );
+        assert_eq!(
+            next_pointer(Vec2::splat(f32::NAN), screen, None, 0.016),
+            Vec2::ZERO
+        );
+        let cam = Camera::new(EYE, LOOK, screen);
+        assert!(cam.project([f32::NAN, 0.0, 0.0]).is_none());
+        assert_eq!(norm([0.0, 0.0, 0.0]), [0.0, 0.0, 1.0]);
     }
 }

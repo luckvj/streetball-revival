@@ -316,7 +316,13 @@ impl Director {
     /// `rand() % 100 + 100` times. `frames` is per model (body first), per
     /// animation record.
     pub fn new(seats: &[Seat], frames: Vec<Vec<usize>>, seed: u32) -> Director {
-        let count = seats.iter().map(|s| s.group + 1).max().unwrap_or(0);
+        const MAX_GROUPS: usize = 4096;
+        let count = seats
+            .iter()
+            .filter_map(|s| s.group.checked_add(1))
+            .filter(|&n| n <= MAX_GROUPS)
+            .max()
+            .unwrap_or(0);
         let mut present = [false; 5];
         for s in seats {
             present[s.role.min(4)] = true;
@@ -334,8 +340,10 @@ impl Director {
             count
         ];
         for s in seats {
-            groups[s.group].role = s.role;
-            groups[s.group].node = graph.start(s.role);
+            if let Some(g) = groups.get_mut(s.group) {
+                g.role = s.role;
+                g.node = graph.start(s.role);
+            }
         }
         let tracks = frames
             .iter()
@@ -588,7 +596,14 @@ pub fn spawn(
         }
     }
     let head_of = |seat: &Seat| head_model.get(seat.head).copied().flatten();
-    let groups = crowd.seats.iter().map(|s| s.group + 1).max().unwrap_or(0);
+    const MAX_GROUPS: usize = 4096;
+    let groups = crowd
+        .seats
+        .iter()
+        .filter_map(|s| s.group.checked_add(1))
+        .filter(|&n| n <= MAX_GROUPS)
+        .max()
+        .unwrap_or(0);
     let mut corners = Vec::new();
     let mut model_meshes = Vec::new();
     for (m, model) in models.iter().enumerate() {
@@ -678,6 +693,9 @@ pub fn spawn(
         // A role 4 seat gives its group a list of five walkers
         // (`FUN_0030ea48`); each seat of the group from then on joins it,
         // the last entry taking any beyond five (`FUN_0030e2c0`).
+        if seat.group >= groups {
+            continue;
+        }
         walking[seat.group] |= seat.role == 4;
         if walking[seat.group] {
             let mine: Vec<usize> = (0..walkers.len())

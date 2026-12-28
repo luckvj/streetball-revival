@@ -117,18 +117,28 @@ fn parse_args() -> Result<Args, String> {
                 args.anim = Some(value()?);
             }
             "--at" => {
-                args.at = value()?.parse().map_err(|e| format!("--at: {e}"))?;
+                let at: f32 = value()?.parse().map_err(|e| format!("--at: {e}"))?;
+                if !at.is_finite() || at < 0.0 {
+                    return Err("--at must be a finite non-negative number".into());
+                }
+                args.at = at;
             }
             "--view" => {
                 let [yaw, pitch, dist] = floats(value()?)?[..] else {
                     return Err("--view takes yaw,pitch,distance".into());
                 };
+                if !yaw.is_finite() || !pitch.is_finite() || !dist.is_finite() || dist <= 0.0 {
+                    return Err("--view values must be finite with positive distance".into());
+                }
                 args.view = Some((yaw, pitch, dist));
             }
             "--focus" => {
                 let [x, y, z] = floats(value()?)?[..] else {
                     return Err("--focus takes x,y,z".into());
                 };
+                if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                    return Err("--focus values must be finite".into());
+                }
                 args.focus = Vec3::new(x, y, z);
             }
             "-h" | "--help" => return Err(include_str!("usage.txt").into()),
@@ -327,7 +337,7 @@ fn spawn_camera(mut commands: Commands, view: Res<InitialView>) {
     let orbit = Orbit {
         focus: view.focus,
         yaw: view.yaw_deg.to_radians(),
-        pitch: view.pitch_deg.to_radians(),
+        pitch: view.pitch_deg.to_radians().clamp(-1.4, 1.5),
         distance: view.distance,
     };
     commands.spawn((
@@ -369,7 +379,7 @@ fn orbit_camera(
             MouseScrollUnit::Line => scroll.delta.y,
             MouseScrollUnit::Pixel => scroll.delta.y / 40.0,
         };
-        o.distance = (o.distance * (1.0 - notches * 0.1)).clamp(5.0, 2500.0);
+        o.distance = (o.distance * 0.9_f32.powf(notches)).clamp(5.0, 2500.0);
 
         let forward = Vec3::new(-o.yaw.sin(), 0.0, -o.yaw.cos());
         let right = Vec3::new(o.yaw.cos(), 0.0, -o.yaw.sin());

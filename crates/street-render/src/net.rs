@@ -192,7 +192,7 @@ fn step_net(
     for &(a, b, rest) in links {
         let d = points[b] - points[a];
         let len = d.length();
-        if len <= 0.0 {
+        if !len.is_finite() || len <= 1e-6 {
             continue;
         }
         let d = d * ((len - rest) / len * 0.5);
@@ -205,10 +205,13 @@ fn step_net(
     }
     for &(centre, radius) in balls {
         let reach = radius * BALL_SCALE;
+        if !centre.is_finite() || !reach.is_finite() || reach <= 0.0 {
+            continue;
+        }
         for p in points.iter_mut().skip(AROUND) {
             let v = *p - centre;
             let len = v.length();
-            if len < reach && len > 0.0 {
+            if len.is_finite() && len > 1e-6 && len < reach {
                 *p = centre + v * (reach / len);
             }
         }
@@ -371,5 +374,23 @@ mod tests {
                 .all(|(a, b)| a.distance(*b) < 0.05),
             "hidden collider must not push the net"
         );
+    }
+
+    #[test]
+    fn step_net_ignores_subnormal_and_non_finite_links_and_colliders() {
+        let rest = rest_points(Vec3::new(0.0, 10.0, 0.0));
+        let links = links(&rest);
+        let mut points = rest.clone();
+        let mut previous = rest.clone();
+        points[AROUND + 1] = points[AROUND] + Vec3::new(1e-40, 0.0, 0.0);
+        previous[AROUND + 1] = points[AROUND + 1];
+        let anchor = points[AROUND];
+        step_net(
+            &mut points,
+            &mut previous,
+            &links,
+            &[(Vec3::splat(f32::NAN), 1.0), (anchor, 1.0)],
+        );
+        assert!(points.iter().all(|p| p.is_finite()));
     }
 }
