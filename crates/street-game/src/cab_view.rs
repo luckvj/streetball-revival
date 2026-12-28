@@ -833,14 +833,16 @@ pub fn shoe_list(look: &Look, b: &CreatedBaller) -> (Vec<String>, usize) {
 /// The rows list 0x14 holds and the first shown: `count` rows through a
 /// window of `shown` (the layout's kind-10 rows), the cursor kept inside.
 pub fn scrolled(top: usize, cursor: usize, count: usize, shown: usize) -> usize {
-    if count <= shown {
+    if shown == 0 || count <= shown {
         return 0;
     }
-    let top = top.min(count - shown);
+    let cursor = cursor.min(count - 1);
+    let max_top = count - shown;
+    let top = top.min(max_top);
     if cursor < top {
         cursor
     } else if cursor >= top + shown {
-        cursor + 1 - shown
+        (cursor + 1 - shown).min(max_top)
     } else {
         top
     }
@@ -1109,11 +1111,25 @@ pub fn wizard_values(
             v.hidden.extend([6, 7]);
         }
         Step::Hair | Step::Facial => {
-            let n = if w.step == Step::Hair { 8 } else { 6 };
+            let (n, picked) = if w.step == Step::Hair {
+                (8, usize::from(b.hair_color))
+            } else {
+                (6, usize::from(b.facial_hair_color))
+            };
             for (k, &row) in side.iter().take(n).enumerate() {
                 let c = HAIR_COLOURS[k];
                 v.swatches
                     .push((row, [(c >> 16) as u8, (c >> 8) as u8, c as u8]));
+                if k == picked
+                    && let Some(at) = element(layout, 10, row).and_then(spot)
+                {
+                    outline(
+                        &mut v.boxes,
+                        Rect::from_corners(at - Vec2::splat(2.0), at + Vec2::new(21.0, 26.0)),
+                        2.0,
+                        [0xa5, 0x86, 0x0b, 0xff],
+                    );
+                }
             }
         }
         // Color A, B, C (`editplyr_clothes.txt` 3..5).
@@ -1617,5 +1633,7 @@ mod tests {
         assert_eq!(scrolled(0, 7, 18, 7), 1);
         assert_eq!(scrolled(5, 2, 18, 7), 2);
         assert_eq!(scrolled(20, 17, 18, 7), 11);
+        assert_eq!(scrolled(3, 5, 18, 0), 0);
+        assert_eq!(scrolled(0, 99, 18, 7), 11);
     }
 }

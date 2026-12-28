@@ -1226,8 +1226,10 @@ fn on_event(
             let team = team_of(player);
             // The trick scores at its script's end: the event names it.
             let script = Some(usize::from(script));
-            if let Some(s) = script {
-                hud.last_trick[player] = s;
+            if let Some(s) = script
+                && let Some(slot) = hud.last_trick.get_mut(player)
+            {
+                *slot = s;
             }
             hud.last_trick_points[team] = points as i32;
             if show_popups(&w.rules)
@@ -2145,7 +2147,7 @@ pub(crate) fn draw(
             &mut out,
             &atlas,
             p,
-            (at, align),
+            (at + school_shift, align),
             p.size,
             p.uv1.x - p.uv0.x,
             (false, false),
@@ -3763,5 +3765,36 @@ mod tests {
         let a = project_to_ndc(&t, &wide, Vec3::new(2.0, 0.0, 0.0)).unwrap();
         let b = project_to_ndc(&t, &narrow, Vec3::new(2.0, 0.0, 0.0)).unwrap();
         assert!(b.x > a.x);
+    }
+
+    #[test]
+    fn on_event_trick_ignores_out_of_range_player() {
+        let mut hud = HudState::default();
+        let hoop = |x: f32| street_sim::Hoop {
+            rim: [x, 11.75, 0.0],
+            rim_radius: 0.75,
+        };
+        let w = street_sim::World::new(
+            [hoop(37.0), hoop(-37.0)],
+            vec![street_sim::Player::new(0, [0.0, 0.0], 0.0)],
+            street_sim::Rules::default(),
+            1,
+        );
+        let word = |_: u16| String::new();
+        on_event(
+            &mut hud,
+            &w,
+            &Event::Trick {
+                player: 99,
+                level: 1,
+                script: 3,
+                fakeout: None,
+                points: 100,
+            },
+            None,
+            &word,
+            false,
+        );
+        assert!(hud.last_trick.is_empty());
     }
 }

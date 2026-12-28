@@ -604,16 +604,16 @@ pub fn start(mut commands: Commands, mut disc: ResMut<Disc>, mut images: ResMut<
     let slider = common
         .and_then(|s| s.into_iter().nth(2))
         .and_then(|s| s.textures.into_iter().next())
-        .map(|t| {
+        .and_then(|t| {
             let mut crop = |x: u32, y: u32, w: u32, h: u32| {
-                let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-                for row in y..y + h {
-                    let at = ((row * t.width + x) * 4) as usize;
-                    rgba.extend_from_slice(&t.rgba[at..at + (w * 4) as usize]);
-                }
-                images.add(image(w, h, rgba))
+                let c = rect_crop(&t, x, y, w, h)?;
+                Some(images.add(image(c.width, c.height, c.rgba)))
             };
-            [crop(4, 45, 175, 19), crop(8, 8, 8, 10), crop(8, 21, 8, 10)]
+            Some([
+                crop(4, 45, 175, 19)?,
+                crop(8, 8, 8, 10)?,
+                crop(8, 21, 8, 10)?,
+            ])
         });
     info!(
         "front-end look: {} fonts, {} layouts",
@@ -709,13 +709,28 @@ fn rect_crop(
     w: u32,
     h: u32,
 ) -> Option<street_assets::ssh::Texture> {
-    if x + w > t.width || y + h > t.height {
+    let x_end = x.checked_add(w)?;
+    let y_end = y.checked_add(h)?;
+    if x_end > t.width || y_end > t.height {
         return None;
     }
-    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for row in y..y + h {
-        let at = ((row * t.width + x) * 4) as usize;
-        rgba.extend_from_slice(&t.rgba[at..at + (w * 4) as usize]);
+    let tw = usize::try_from(t.width).ok()?;
+    let th = usize::try_from(t.height).ok()?;
+    let total = tw.checked_mul(th)?.checked_mul(4)?;
+    if t.rgba.len() < total {
+        return None;
+    }
+    let uw = usize::try_from(w).ok()?;
+    let uh = usize::try_from(h).ok()?;
+    let ux = usize::try_from(x).ok()?;
+    let uy = usize::try_from(y).ok()?;
+    let row_bytes = uw.checked_mul(4)?;
+    let out_len = row_bytes.checked_mul(uh)?;
+    let mut rgba = Vec::with_capacity(out_len);
+    for row in uy..uy.checked_add(uh)? {
+        let at = row.checked_mul(tw)?.checked_add(ux)?.checked_mul(4)?;
+        let end = at.checked_add(row_bytes)?;
+        rgba.extend_from_slice(t.rgba.get(at..end)?);
     }
     Some(street_assets::ssh::Texture {
         name: t.name.clone(),
@@ -1977,7 +1992,10 @@ pub fn build(
             );
         }
         Style::Layout(n) => {
-            let line = look.fonts[fonts::ENTRY].line_height as f32;
+            let line = look
+                .fonts
+                .get(fonts::ENTRY)
+                .map_or(20.0, |f| f.line_height as f32);
             let spots = look
                 .layouts
                 .get(n)
@@ -2047,19 +2065,40 @@ pub fn build(
         Style::Screen(_) => {
             if let Some(layout) = layout {
                 let registered_ids = screen_registered_row_element_ids(layout.class);
-                let (entries, dominant_tag): (Vec<&font::Element>, Option<u32>) = if let Some(ids) =
-                    registered_ids
-                {
-                    let mut matched = Vec::new();
-                    for &id in ids {
-                        if let Some(e) = layout.elements.iter().find(|e| e.kind == 19 && e.id == id)
-                        {
-                            matched.push(e);
+                let (entries, dominant_tag): (Vec<&font::Element>, Option<u32>) =
+                    if let Some(ids) = registered_ids {
+                        let mut matched = Vec::new();
+                        for &id in ids {
+                            if let Some(e) = layout
+                                .elements
+                                .iter()
+                                .find(|e| e.kind == 19 && e.id == id && e.position().is_some())
+                            {
+                                matched.push(e);
+                            }
                         }
-                    }
-                    if matched.len() <= 1
-                        && layout.elements.iter().filter(|e| e.kind == 19).count() > 1
-                    {
+                        if matched.len() <= 1
+                            && layout.elements.iter().filter(|e| e.kind == 19).count() > 1
+                        {
+                            let mut e: Vec<_> = layout
+                                .elements
+                                .iter()
+                                .filter(|e| e.kind == 19 && e.position().is_some())
+                                .collect();
+                            e.sort_by_key(|e| e.position().map(|(x, y)| (y, x)));
+                            (e, None)
+                        } else {
+                            let tag = match layout.class {
+                                3 => Some(19),
+                                5 => Some(0),
+                                6 => Some(5),
+                                56 => Some(0),
+                                102..=104 => Some(0),
+                                _ => None,
+                            };
+                            (matched, tag)
+                        }
+                    } else {
                         let mut e: Vec<_> = layout
                             .elements
                             .iter()
@@ -2067,31 +2106,14 @@ pub fn build(
                             .collect();
                         e.sort_by_key(|e| e.position().map(|(x, y)| (y, x)));
                         (e, None)
-                    } else {
-                        let tag = match layout.class {
-                            3 => Some(19),
-                            5 => Some(0),
-                            6 => Some(5),
-                            56 => Some(0),
-                            102..=104 => Some(0),
-                            _ => None,
-                        };
-                        (matched, tag)
-                    }
-                } else {
-                    let mut e: Vec<_> = layout
-                        .elements
-                        .iter()
-                        .filter(|e| e.kind == 19 && e.position().is_some())
-                        .collect();
-                    e.sort_by_key(|e| e.position().map(|(x, y)| (y, x)));
-                    (e, None)
-                };
+                    };
                 for (k, item) in view.items.iter().enumerate() {
                     let Some(e) = entries.get(k).or_else(|| entries.last()) else {
                         continue;
                     };
-                    let (x, y) = e.position().unwrap();
+                    let Some((x, y)) = e.position() else {
+                        continue;
+                    };
                     let font = e.props.get(&13).copied().unwrap_or(fonts::ENTRY as u32) as usize;
                     let line = look.fonts.get(font).map_or(20.0, |f| f.line_height as f32);
                     let node = layout.elements.iter().find(|node| {
@@ -2106,8 +2128,10 @@ pub fn build(
                     } else {
                         let extra = k.saturating_sub(entries.len().saturating_sub(1));
                         let calc_y = f32::from(y) + extra as f32 * line;
-                        if calc_y > 380.0 && !entries.is_empty() {
-                            let (first_x, first_y) = entries[0].position().unwrap();
+                        if calc_y > 380.0
+                            && let Some((first_x, first_y)) =
+                                entries.first().and_then(|e| e.position())
+                        {
                             (
                                 f32::from(first_x) + 160.0,
                                 f32::from(first_y) + (extra - 1) as f32 * line,
@@ -2190,7 +2214,7 @@ pub fn build(
                 .unwrap_or((fonts::SMALL, (vec![0.0], 0.0)));
             let narrow = if width > room { room / width } else { 1.0 };
             let from = out.len();
-            let line = (look.fonts[font].line_height as f32 * 0.86).round();
+            let line = (look.fonts.get(font).map_or(20.0, |f| f.line_height as f32) * 0.86).round();
             let rows = (((LIST_BOTTOM - LIST_Y) / line) as usize).max(1);
             let first = view
                 .cursor
@@ -3111,5 +3135,17 @@ mod tests {
         turn_quarter(&mut tex);
         assert_eq!((tex.width, tex.height), (3, 2));
         assert_eq!(tex.in_palette(&palette).rgba, tex.rgba);
+    }
+
+    #[test]
+    fn rect_crop_returns_none_on_truncated_texture() {
+        let short = street_assets::ssh::Texture {
+            name: "s".into(),
+            width: 179,
+            height: 64,
+            rgba: vec![0; 16],
+            indices: None,
+        };
+        assert!(rect_crop(&short, 4, 45, 175, 19).is_none());
     }
 }

@@ -541,25 +541,9 @@ fn hookups(report: &Report, disc: &Disc, gm: &Gm) -> Vec<Item> {
         if let Some(pp) = report.shown.iter().find_map(|n| match *n {
             Notice::Progress(pp) => Some(pp),
             _ => None,
-        }) {
-            let why = match EVENTS[ev].kind {
-                EventKind::Pickup => gm.text(0x5d0d),
-                EventKind::Tournament => gm.text(0x5d0e),
-                EventKind::StreetChallenge if EVENTS[ev].court == 10 => gm.text(0x5d10),
-                EventKind::StreetChallenge => "",
-            };
-            out.push(Item {
-                label: Some(Line::new(
-                    gm.text(0x5d04).replace("%1d", &pp.to_string()),
-                    3,
-                    LABEL,
-                )),
-                // The placement's gap after a label (`FUN_00262ba8`'s last
-                // loop: 4 after a line whose `+0x18` is not 0xff).
-                gap: 4.0,
-                value: Line::new(gm.text(0x5d05).replace("%1s", why), 2, LABEL),
-                starred: false,
-            });
+        }) && let Some(item) = legend_progress_item(ev, pp, gm)
+        {
+            out.push(item);
         }
         if let Some(item) = reputation_item(report, gm) {
             out.push(item);
@@ -576,6 +560,28 @@ fn hookups(report: &Report, disc: &Disc, gm: &Gm) -> Vec<Item> {
         ));
     }
     out
+}
+
+fn legend_progress_item(ev: usize, pp: u32, gm: &Gm) -> Option<Item> {
+    let event = EVENTS.get(ev)?;
+    let label_text = gm.text(0x5d04).replace("%1d", &pp.to_string());
+    let why = match event.kind {
+        EventKind::Pickup => Some(gm.text(0x5d0d)),
+        EventKind::Tournament => Some(gm.text(0x5d0e)),
+        EventKind::StreetChallenge if event.court == 10 => Some(gm.text(0x5d10)),
+        EventKind::StreetChallenge => None,
+    };
+    Some(match why {
+        Some(why) => Item {
+            label: Some(Line::new(label_text, 3, LABEL)),
+            // The placement's gap after a label (`FUN_00262ba8`'s last
+            // loop: 4 after a line whose `+0x18` is not 0xff).
+            gap: 4.0,
+            value: Line::new(gm.text(0x5d05).replace("%1s", why), 2, LABEL),
+            starred: false,
+        },
+        None => Item::alone(label_text),
+    })
 }
 
 fn reputation_item(report: &Report, gm: &Gm) -> Option<Item> {
@@ -697,7 +703,9 @@ pub fn plan(report: &Report, disc: &Disc, look: Option<&Look>, gm: Option<&Gm>) 
             }) {
                 out.push(Board::DevPoints {
                     dev,
-                    tournament: EVENTS[ev].kind == EventKind::Tournament,
+                    tournament: EVENTS
+                        .get(ev)
+                        .is_some_and(|e| e.kind == EventKind::Tournament),
                 });
             }
             out.extend(paginate(look, gm, true, hookups(report, disc, gm)));
@@ -1325,7 +1333,12 @@ fn board_pieces(
     let team_parts = |t: usize| {
         let team = setup.teams.get(t).and_then(|&k| disc.teams.get(k));
         let logo = team.and_then(|tm| {
-            art.and_then(|a| a.logos.get(usize::try_from(tm.logo).unwrap_or(0)).cloned())
+            art.and_then(|a| {
+                usize::try_from(tm.logo)
+                    .ok()
+                    .and_then(|i| a.logos.get(i))
+                    .cloned()
+            })
         });
         (logo, teams.1[t].clone(), teams.0[t].clone())
     };
@@ -1740,13 +1753,15 @@ pub fn star(
     for e in &parts {
         commands.entity(e).despawn();
     }
-    *shown = wanted;
     let (Some(slot), Some(scene)) = (wanted, scene) else {
+        *shown = None;
         return;
     };
     let Some(assets) = scene.players.get(slot) else {
+        *shown = None;
         return;
     };
+    *shown = wanted;
     let size = STAR_RECT.size();
     let target = images.add(Image::new_target_texture(
         (size.x * 2.0) as u32,
@@ -2011,5 +2026,37 @@ mod tests {
         let lost = reputation_item(&make(std::cmp::Ordering::Less, false), &gm).unwrap();
         assert_eq!(lost.value.text, "REP DOWN");
         assert!(lost.starred);
+    }
+
+    #[test]
+    fn legend_progress_guards_oob_and_omits_blank_street_challenge_reason() {
+        let mut texts = HashMap::new();
+        let mut words = vec![String::new(); 0x11];
+        words[0x04] = "+%1d Progress Points".into();
+        words[0x05] = "For %1s".into();
+        words[0x0d] = "Pickup".into();
+        words[0x0e] = "Tournament".into();
+        words[0x10] = "Rucker '78".into();
+        texts.insert("bealegendrewards2.txt".into(), words);
+        let gm = Gm {
+            layouts: Vec::new(),
+            texts,
+            white: Handle::default(),
+            stars: None,
+            stars_image: None,
+            panel: None,
+            bars: None,
+            tile: None,
+            frame: None,
+        };
+        assert!(legend_progress_item(EVENTS.len() + 5, 1, &gm).is_none());
+        if let Some(ev) = EVENTS
+            .iter()
+            .position(|e| e.kind == EventKind::StreetChallenge && e.court != 10)
+        {
+            let item = legend_progress_item(ev, 2, &gm).unwrap();
+            assert!(item.label.is_none());
+            assert_eq!(item.value.text, "+2 Progress Points");
+        }
     }
 }

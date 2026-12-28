@@ -225,7 +225,14 @@ pub fn big_picture(card: &Card) -> usize {
     k.max(0) as usize
 }
 
-/// A card's back in `XARWDBK` (`FUN_002c2fb8`'s tail, archive slot 3):
+fn apply_alpha(pieces: &mut [Piece], alpha: u8) {
+    let a = f32::from(alpha) / 255.0;
+    for p in pieces {
+        p.colour = p.colour.with_alpha(p.colour.alpha() * a);
+    }
+}
+
+/// The card's back in `XARWDBK` (`FUN_002c2fb8`'s tail, archive slot 3):
 /// only the legends' have one, picture 0x67 (Nelly's) 0x22, those under
 /// 0x1f less 1, the rest less 0x42. The original skips it in French.
 pub fn back_picture(card: &Card) -> Option<usize> {
@@ -663,10 +670,10 @@ pub fn pieces(
             }
         }
         if let Some(at) = spot(10) {
-            let mut colour = GOLD;
-            colour[3] = look::row_pulse(ticks);
+            let from = out.len();
             let words = format!("{} / {}", v + 1, all.len());
-            place(&mut out, labels, look, images, 2, &words, colour, at, 1 | 4);
+            place(&mut out, labels, look, images, 2, &words, GOLD, at, 1 | 4);
+            apply_alpha(&mut out[from..], look::row_pulse(ticks));
         }
         if all.len() > 1
             && let Some(pm) = look.prematch.as_ref()
@@ -704,8 +711,7 @@ pub fn pieces(
     }
     // The tab's name on the strip's node, and its shoulders.
     if let Some(at) = spot(27) {
-        let mut colour = GOLD;
-        colour[3] = look::row_pulse(ticks);
+        let from = out.len();
         place(
             &mut out,
             labels,
@@ -713,10 +719,11 @@ pub fn pieces(
             images,
             2,
             &poster(TAB_NAME[s.tab.min(TROPHIES)]),
-            colour,
+            GOLD,
             at,
             1 | 4,
         );
+        apply_alpha(&mut out[from..], look::row_pulse(ticks));
     }
     look::shoulder_tabs(&mut out, look, layout, (28, 35), (24, 33));
     let reward_art = art.reward_art.as_ref();
@@ -1128,5 +1135,13 @@ mod tests {
         assert_eq!(recipient_window(10, 6), 0..7);
         assert_eq!(recipient_window(10, 7), 1..8);
         assert_eq!(recipient_window(10, 9), 3..10);
+    }
+
+    #[test]
+    fn apply_alpha_scales_piece_colour_without_baking_texture_alpha() {
+        let mut p = Piece::new(Handle::default(), Rect::new(0.0, 0.0, 1.0, 1.0));
+        p.colour = Color::srgba(1.0, 0.8, 0.2, 0.5);
+        apply_alpha(std::slice::from_mut(&mut p), 128);
+        assert!((p.colour.alpha() - 0.5 * (128.0 / 255.0)).abs() < 1e-4);
     }
 }

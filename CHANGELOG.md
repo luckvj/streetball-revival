@@ -5,6 +5,18 @@ its version's part.
 
 ## Unreleased
 
+- **Guard `look` font/position/slider lookups, `boards` event/logo/star handling, `hud` trick bounds and School replay prompt alignment, `cab_view` scroll/swatch highlights, and `rewards_view` label alpha (`look.rs`, `boards.rs`, `hud.rs`, `cab_view.rs`, `rewards_view.rs`).**
+  Replaced unchecked `look.fonts[...]` indexing and `position().unwrap()` with
+  safe lookups and reused `rect_crop` for the legacy slider crop; guarded
+  `EVENTS.get(ev)` and omitted blank `"For "` lines on non-`'78` Street
+  Challenges, stopped negative `tm.logo` from falling back to logo `0`, and
+  deferred latching `boards::star`'s `*shown` until `scene.players.get(slot)`
+  succeeds; bounds-checked `hud.last_trick.get_mut(player)` and applied
+  `school_shift` to the `REWIND` sprite; guarded `cab_view::scrolled` for
+  `shown == 0` and out-of-range cursors and outlined the active Hair/Facial
+  Hair colour swatch; and applied `row_pulse` to `Piece::colour` alpha in
+  `rewards_view` instead of baking pulsing alpha into the `Labels` cache key.
+
 - **Harden speech parsing/queueing, resampler EOF, and in-game SFX playback/cues (`speech.rs`, `resample.rs`, `sfx.rs`).**
   Checked `SpeechHeader::parse` offset shifts in `u64` and guarded
   `HeaderTable::parse`/`Commentary::open` header slot arithmetic against
