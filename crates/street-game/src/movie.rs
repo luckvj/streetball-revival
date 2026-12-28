@@ -340,7 +340,7 @@ fn step(p: &mut Playing, now: f64, images: &mut Assets<Image>) -> bool {
         show = Some(f.1);
     }
     // The last frame's time reached: over, on the clock.
-    if p.frames_total > 0 && due + 1 >= p.frames_total {
+    if p.frames_total > 0 && due.saturating_add(1) >= p.frames_total {
         p.ended = true;
     }
     if let Some(rgba) = show

@@ -2171,7 +2171,7 @@ fn navigate(
             keep_options(&mut save, &opts, &sound, &pads, &setup);
         }
         if matches!(page, Page::NewCareer(_)) {
-            editing.baller = None;
+            clear_editing(&mut editing);
             menus.premade_team = None;
         }
         if matches!(page, Page::EditTeam(_)) {
@@ -2806,6 +2806,7 @@ fn navigate(
                             menus.save_to_card();
                         }
                         Err(e) => {
+                            clear_editing(&mut editing);
                             message.0 = e;
                             menus.cue = Some(crate::audio::cue::MENU_REFUSE);
                         }
@@ -2999,8 +3000,13 @@ fn navigate(
                             && save.story.update_team(u.slot, p)
                         {
                             save.store();
-                            message.0 =
-                                format!("{} joins your team.", disc.players[usize::from(p)].name());
+                            message.0 = format!(
+                                "{} joins your team.",
+                                disc.players
+                                    .get(usize::from(p))
+                                    .map(|p| p.name())
+                                    .unwrap_or_default()
+                            );
                             menus.save_to_card();
                         }
                         leave = true;
@@ -3552,8 +3558,7 @@ fn exit_to_main(
     // What the pages over Main held: a game made ready (Be A Legend's, the
     // League Challenge's), a baller being made, the screens' leaving saves.
     running.0 = None;
-    editing.baller = None;
-    editing.start = None;
+    clear_editing(editing);
     menus.wizard_career = None;
     menus.premade_team = None;
     menus.update = None;
@@ -3710,14 +3715,18 @@ fn delete_entry(
     let done = || "Delete successful.".to_owned();
     match kind {
         0 => {
-            let active =
-                save.story.records.users.get(row).is_some_and(|user| {
-                    save.story.league_user.as_deref() == Some(user.name.as_str())
-                });
-            let school_active =
-                save.story.records.users.get(row).is_some_and(|user| {
-                    save.story.school_user.as_deref() == Some(user.name.as_str())
-                });
+            let active = save.story.records.users.get(row).is_some_and(|user| {
+                save.story
+                    .league_user
+                    .as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(&user.name))
+            });
+            let school_active = save.story.records.users.get(row).is_some_and(|user| {
+                save.story
+                    .school_user
+                    .as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(&user.name))
+            });
             save.story.records.delete_user(row);
             if school_active {
                 save.story.select_school_user(None);
@@ -3855,48 +3864,31 @@ fn apply_settings(
     pads.vibration = s.vibration;
 }
 
-#[derive(Resource)]
-struct ReloadData;
+fn clear_editing(editing: &mut ballers::Editing) {
+    let committed = editing.committed.take();
+    *editing = ballers::Editing {
+        committed,
+        ..Default::default()
+    };
+}
 
-/// Game Data's Load, at the card's Loading end: the file's game data in
-/// place of the active one, the models reset from the user's disc before
-/// its edits. A file that does not read back leaves the data as it is (the
-/// card's "Load failed." says so).
-fn reload_data(world: &mut World) {
-    if world.remove_resource::<ReloadData>().is_none() {
-        return;
-    }
-    let path = world.resource::<story::Save>().path.clone();
-    let result = std::fs::read(&path)
-        .map_err(|e| e.to_string())
-        .and_then(|bytes| {
-            street_sim::story::Story::read(&bytes)
-                .ok_or_else(|| "The save file is damaged or unsupported.".into())
-        });
-    let Ok(mut data) = result else {
-        return;
-    };
-    let mut disc = world.resource_mut::<Disc>();
-    let loaded = match street_assets::db::players(&mut disc.iso) {
-        Ok(players) => {
-            data.sanitize(players.len(), disc.base_teams, disc.moves.len());
-            data.trophy_rewards();
-            crate::rewards::repair_card_unlocks_for(&disc.cards, &mut data);
-            disc.players = players;
-            ballers::apply_all(&mut disc, &data);
-            teams::apply_all(&mut disc, &data);
-            story::apply_progression_fields(&data, &mut disc);
-            Ok(())
-        }
-        Err(e) => Err(format!("Could not load players: {e}")),
-    };
-    if let Err(why) = loaded {
-        world.resource_mut::<Message>().0 = why;
-        return;
-    }
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+enum ReloadData {
+    Load,
+    Reset,
+}
+
+fn apply_loaded_story(world: &mut World, data: street_sim::story::Story) {
     let settings = data.settings.unwrap_or_default();
     world.resource_mut::<story::Save>().story = data;
     world.resource_mut::<options::Options>().0 = settings;
+    if let Some(mut sounds) = world.get_resource_mut::<crate::audio::Sounds>() {
+        sounds.trax(
+            settings.songs_off,
+            settings.sequential,
+            settings.interactive,
+        );
+    }
     {
         let mut sound = world.resource_mut::<AudioSettings>();
         sound.music = settings.music;
@@ -3908,11 +3900,84 @@ fn reload_data(world: &mut World) {
         let mut setup = world.resource_mut::<MatchSetup>();
         setup.rules.difficulty = street_sim::Difficulty::from_level(settings.difficulty);
         setup.teams = [0, 1];
+        setup.lineups = [[0; 3]; 2];
+        setup.seats.clear();
         setup.users.clear();
     }
-    world.resource_mut::<Menus>().data_deleted = false;
+    {
+        let mut menus = world.resource_mut::<Menus>();
+        menus.data_deleted = false;
+        menus.user_stages.clear();
+    }
     *world.resource_mut::<ballers::Editing>() = Default::default();
     *world.resource_mut::<teams::TeamEditing>() = Default::default();
+}
+
+/// Game Data's Load or Reset: the file's game data (or a fresh default
+/// save) in place of the active one, the models reset from the user's disc
+/// before its edits. On Load, `flow.read(ok)` runs only after the file and
+/// disc reload succeed.
+fn reload_data(world: &mut World) {
+    let Some(mode) = world.remove_resource::<ReloadData>() else {
+        return;
+    };
+    let (mut data, is_load) = match mode {
+        ReloadData::Load => {
+            let path = world.resource::<story::Save>().path.clone();
+            let result = if crate::card::Holds::of(&path) != crate::card::Holds::Data {
+                Err("No save data found.".into())
+            } else {
+                std::fs::read(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|bytes| {
+                        street_sim::story::Story::read(&bytes)
+                            .ok_or_else(|| "The save file is damaged or unsupported.".into())
+                    })
+            };
+            match result {
+                Ok(data) => (data, true),
+                Err(_) => {
+                    if let Some(flow) = world.resource_mut::<crate::card::Card>().flow.as_mut() {
+                        flow.read(false);
+                    }
+                    return;
+                }
+            }
+        }
+        ReloadData::Reset => (street_sim::story::Story::default(), false),
+    };
+    let loaded = {
+        let mut disc = world.resource_mut::<Disc>();
+        match street_assets::db::players(&mut disc.iso) {
+            Ok(players) => {
+                if is_load {
+                    data.sanitize(players.len(), disc.base_teams, disc.moves.len());
+                }
+                data.trophy_rewards();
+                crate::rewards::repair_card_unlocks_for(&disc.cards, &mut data);
+                disc.players = players;
+                ballers::apply_all(&mut disc, &data);
+                teams::apply_all(&mut disc, &data);
+                story::apply_progression_fields(&data, &mut disc);
+                Ok(())
+            }
+            Err(e) => Err(format!("Could not load players: {e}")),
+        }
+    };
+    if let Err(why) = loaded {
+        world.resource_mut::<Message>().0 = why;
+        if is_load {
+            if let Some(flow) = world.resource_mut::<crate::card::Card>().flow.as_mut() {
+                flow.read(false);
+            }
+            return;
+        }
+        data.trophy_rewards();
+    }
+    apply_loaded_story(world, data);
+    if is_load && let Some(flow) = world.resource_mut::<crate::card::Card>().flow.as_mut() {
+        flow.read(true);
+    }
 }
 
 /// The memory card's dialogs own the keys while it works (`FUN_00259380`'s
@@ -3953,15 +4018,10 @@ fn card_menu(
             crate::card::write(flow, &mut save);
         }
         Some(Work::Read) => {
-            let ok = crate::card::Holds::of(&save.path) == crate::card::Holds::Data;
-            if ok {
-                commands.insert_resource(ReloadData);
-            }
-            flow.read(ok);
+            commands.insert_resource(ReloadData::Load);
         }
         Some(Work::Reset) => {
-            save.story = Default::default();
-            save.story.trophy_rewards();
+            commands.insert_resource(ReloadData::Reset);
         }
         None => {}
     }
@@ -5564,7 +5624,7 @@ fn cab_ask_keys(
             menus.stack.pop();
             match (back_up, menus.top()) {
                 (true, (Page::NewCareer(_), at)) => show_premade(editing, disc, original, at),
-                _ => editing.baller = None,
+                _ => clear_editing(editing),
             }
         }
         CabAsk::Buy { .. } => {
@@ -8647,6 +8707,12 @@ enum PlayersOutcome {
     Left,
 }
 
+fn prune_player_devices(menus: &mut Menus, devices: &[Device]) {
+    for side in &mut menus.players.sides {
+        side.people.retain(|d| devices.contains(d));
+    }
+}
+
 /// Choose Players' presses (`FUN_00230e98` on the picker of the person
 /// whose turn it is, then the screen's `FUN_0026a860`): each controller
 /// drives its own side's picker, directions moving and Cross picking (or,
@@ -8662,6 +8728,9 @@ fn players_navigate(
     use crate::choose::Press;
     let mode = menus.players.mode;
     let anyone = setup.seats.is_empty();
+    if !anyone {
+        prune_player_devices(menus, devices);
+    }
     let (mut go_on, mut leave, mut refused) = (false, false, false);
     for &d in devices {
         let who = if anyone { Device::Keyboard } else { d };
@@ -10530,5 +10599,63 @@ mod tests {
         restore_return_page(&mut menus);
         assert_eq!(menus.top(), (Page::Rewards, 0));
         assert_eq!(menus.rewards, Default::default());
+    }
+
+    #[test]
+    fn delete_user_matches_league_and_school_case_insensitively() {
+        let mut story = street_sim::story::Story::default();
+        story.records.add_user("Alice").unwrap();
+        story.league_user = Some("alice".into());
+        story.school_user = Some("ALICE".into());
+        let mut save = story::Save {
+            path: std::path::PathBuf::new(),
+            story,
+            last_error: None,
+        };
+        let mut team_editing = teams::TeamEditing::default();
+        delete_entry(0, 0, &mut save, &mut team_editing, 40, None);
+        assert_eq!(save.story.league_user, None);
+        assert_eq!(save.story.school_user, None);
+    }
+
+    #[test]
+    fn clear_editing_resets_ledger_fields_and_preserves_committed() {
+        let saved = street_sim::story::CreatedBaller {
+            slot: 1,
+            first_name: "Saved".into(),
+            ..Default::default()
+        };
+        let mut editing = ballers::Editing {
+            baller: Some(street_sim::story::CreatedBaller::default()),
+            committed: Some(saved.clone()),
+            move_spent: 100,
+            skill_spend: 200,
+            bought: 300,
+            paid: 400,
+            worn: Some(2),
+            equipped: Some((1, 1, 0)),
+            ..Default::default()
+        };
+        clear_editing(&mut editing);
+        assert!(editing.baller.is_none());
+        assert_eq!(editing.committed, Some(saved));
+        assert_eq!(editing.move_spent, 0);
+        assert_eq!(editing.skill_spend, 0);
+        assert_eq!(editing.bought, 0);
+        assert_eq!(editing.paid, 0);
+        assert_eq!(editing.worn, None);
+        assert_eq!(editing.equipped, None);
+    }
+
+    #[test]
+    fn prune_player_devices_drops_disconnected_pads_from_sides() {
+        let mut world = World::new();
+        let pad = world.spawn_empty().id();
+        let mut menus = Menus::default();
+        menus.players.sides[0].people = vec![Device::Pad(pad), Device::Keyboard];
+        menus.players.sides[1].people = vec![Device::Pad(pad)];
+        prune_player_devices(&mut menus, &[Device::Keyboard]);
+        assert_eq!(menus.players.sides[0].people, vec![Device::Keyboard]);
+        assert!(menus.players.sides[1].people.is_empty());
     }
 }

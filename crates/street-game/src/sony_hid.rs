@@ -349,11 +349,12 @@ fn rumble(mut sony: ResMut<SonyPads>, mut requests: MessageReader<GamepadRumbleR
                 duration,
                 intensity,
                 ..
-            } => pad.rumbles.push((
-                now + *duration,
-                intensity.strong_motor,
-                intensity.weak_motor,
-            )),
+            } => {
+                if let Some(until) = now.checked_add(*duration) {
+                    pad.rumbles
+                        .push((until, intensity.strong_motor, intensity.weak_motor));
+                }
+            }
             GamepadRumbleRequest::Stop { .. } => pad.rumbles.clear(),
         }
     }
@@ -392,21 +393,35 @@ fn scan(tx: Sender<Message>) {
             {
                 return;
             }
-            std::thread::Builder::new()
+            let spawn_path = path.clone();
+            let spawn_reading = reading.clone();
+            let spawn_tx = tx.clone();
+            if std::thread::Builder::new()
                 .name("sony-pad".into())
                 .spawn(move || {
-                    hid::read_pad(&path, product, &motors, |report, bluetooth| {
-                        match parse(product, bluetooth, report) {
-                            Some(state) => tx.send(Message::Report(path.clone(), state)).is_ok(),
+                    hid::read_pad(
+                        &spawn_path,
+                        product,
+                        &motors,
+                        |report, bluetooth| match parse(product, bluetooth, report) {
+                            Some(state) => spawn_tx
+                                .send(Message::Report(spawn_path.clone(), state))
+                                .is_ok(),
                             None => true,
-                        }
-                    });
-                    let _ = tx.send(Message::Gone(path.clone()));
-                    if let Ok(mut r) = reading.lock() {
-                        r.remove(&path);
+                        },
+                    );
+                    let _ = spawn_tx.send(Message::Gone(spawn_path.clone()));
+                    if let Ok(mut r) = spawn_reading.lock() {
+                        r.remove(&spawn_path);
                     }
                 })
-                .ok();
+                .is_err()
+            {
+                let _ = tx.send(Message::Gone(path.clone()));
+                if let Ok(mut r) = reading.lock() {
+                    r.remove(&path);
+                }
+            }
         }
         std::thread::sleep(RESCAN);
     }

@@ -133,6 +133,9 @@ fn squeak_system(
     mut state: ResMut<SqueakState>,
 ) {
     let Some(mut fx) = fx else { return };
+    if sim.world.sequence.is_some() {
+        state.states.clear();
+    }
     let skip = tick.replay
         || sim.world.sequence.is_some()
         || !crate::intro::finished(intro)

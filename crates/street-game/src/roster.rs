@@ -166,8 +166,10 @@ pub fn with_save(disc: &mut Disc, story: &street_sim::story::Story) -> Result<Ve
             })
             .collect();
         roster_edits::set_created(created);
-        disc.players = db::players(&mut disc.iso).map_err(|e| e.to_string())?;
-        disc.teams = db::teams(&mut disc.iso).map_err(|e| e.to_string())?;
+        let players = db::players(&mut disc.iso).map_err(|e| e.to_string())?;
+        let teams = db::teams(&mut disc.iso).map_err(|e| e.to_string())?;
+        disc.players = players;
+        disc.teams = teams;
         disc.base_teams = disc.teams.len();
     }
     let mut lines = roster_edits::notes();
@@ -348,8 +350,10 @@ fn restore_local_overlays(disc: &mut Disc, story: &street_sim::story::Story) {
 }
 
 fn reload(disc: &mut Disc) -> Result<(), String> {
-    disc.players = db::players(&mut disc.iso).map_err(|e| e.to_string())?;
-    disc.teams = db::teams(&mut disc.iso).map_err(|e| e.to_string())?;
+    let players = db::players(&mut disc.iso).map_err(|e| e.to_string())?;
+    let teams = db::teams(&mut disc.iso).map_err(|e| e.to_string())?;
+    disc.players = players;
+    disc.teams = teams;
     disc.base_teams = disc.teams.len();
     Ok(())
 }

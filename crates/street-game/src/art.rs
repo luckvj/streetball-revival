@@ -239,8 +239,11 @@ pub fn start(
                     u32::try_from(w).ok()?,
                     u32::try_from(h).ok()?,
                 );
-                (w > 0 && h > 0 && x + w <= t.width && y + h <= t.height)
-                    .then(|| crop(t, x, y, w, h))
+                (w > 0
+                    && h > 0
+                    && x.checked_add(w).is_some_and(|e| e <= t.width)
+                    && y.checked_add(h).is_some_and(|e| e <= t.height))
+                .then(|| crop(t, x, y, w, h))
             };
             let logos_big = sheets
                 .iter()
@@ -489,8 +492,11 @@ pub fn start(
                         u32::try_from(w).ok()?,
                         u32::try_from(h).ok()?,
                     );
-                    (w > 0 && h > 0 && x + w <= t.width && y + h <= t.height)
-                        .then(|| images.add(convert::image(&crop(t, x, y, w, h))))
+                    (w > 0
+                        && h > 0
+                        && x.checked_add(w).is_some_and(|e| e <= t.width)
+                        && y.checked_add(h).is_some_and(|e| e <= t.height))
+                    .then(|| images.add(convert::image(&crop(t, x, y, w, h))))
                 };
                 let picture = frame(true);
                 Some(CourtArt {
@@ -649,6 +655,10 @@ fn people_badge(
 ) -> ssh::Texture {
     let mut t = hue_shift(base, shift);
     let (w, h) = (t.width as usize, t.height as usize);
+    let expected = w.checked_mul(h).and_then(|n| n.checked_mul(4));
+    if w <= 12 || h <= 12 || expected.is_none_or(|n| t.rgba.len() < n) {
+        return t;
+    }
     // The inside: the frame is 5 texels deep. The digit is the bright,
     // grey texels there; the black around it fills them in.
     let inside = |x: usize, y: usize| (6..w - 6).contains(&x) && (6..h - 6).contains(&y);
@@ -718,10 +728,46 @@ pub(crate) fn crop(t: &ssh::Texture, x: u32, y: u32, w: u32, h: u32) -> ssh::Tex
         w.min(t.width.saturating_sub(x)),
         h.min(t.height.saturating_sub(y)),
     );
-    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    let src_row = (t.width as usize).checked_mul(4);
+    let src_len = src_row.and_then(|r| r.checked_mul(t.height as usize));
+    let dst_row = (w as usize).checked_mul(4);
+    let dst_len = dst_row.and_then(|r| r.checked_mul(h as usize));
+    let (Some(src_row), Some(src_len), Some(dst_row), Some(dst_len)) =
+        (src_row, src_len, dst_row, dst_len)
+    else {
+        return ssh::Texture {
+            name: t.name.clone(),
+            width: 0,
+            height: 0,
+            rgba: Vec::new(),
+            indices: None,
+        };
+    };
+    if dst_len == 0 || t.rgba.len() < src_len {
+        return ssh::Texture {
+            name: t.name.clone(),
+            width: 0,
+            height: 0,
+            rgba: Vec::new(),
+            indices: None,
+        };
+    }
+    let mut rgba = Vec::with_capacity(dst_len);
+    let x_off = (x as usize).saturating_mul(4);
     for row in y..y + h {
-        let at = ((row * t.width + x) * 4) as usize;
-        rgba.extend_from_slice(&t.rgba[at..at + (w * 4) as usize]);
+        let Some(at) = (row as usize)
+            .checked_mul(src_row)
+            .and_then(|r| r.checked_add(x_off))
+        else {
+            break;
+        };
+        let Some(end) = at.checked_add(dst_row) else {
+            break;
+        };
+        let Some(slice) = t.rgba.get(at..end) else {
+            break;
+        };
+        rgba.extend_from_slice(slice);
     }
     ssh::Texture {
         name: t.name.clone(),

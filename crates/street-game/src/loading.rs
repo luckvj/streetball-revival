@@ -404,7 +404,7 @@ pub fn picture(disc: &mut Disc, images: &mut Assets<Image>, k: usize) -> Option<
 /// The top 15/16 of a whole 640x512 picture (the 640x480 that shows) at
 /// whatever resolution it comes in.
 fn top(mut t: ssh::Texture) -> Image {
-    let height = t.height * 15 / 16;
+    let height = (t.height * 15 / 16).max(1);
     t.rgba.truncate((t.width * height * 4) as usize);
     Image::new(
         Extent3d {

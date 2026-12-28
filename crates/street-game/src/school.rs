@@ -300,22 +300,25 @@ pub fn prepare(
     disc: &crate::setup::Disc,
     setup: &mut crate::setup::MatchSetup,
 ) -> Result<(), String> {
-    setup.rules = school_rules(&setup.rules);
-    setup.court = disc
+    let court = disc
         .courts
         .first()
         .map(|c| c.id.clone())
         .ok_or("the disc has no courts")?;
-    for (side, team) in [(0, NETS), (1, LAKERS)] {
-        let roster = disc
-            .teams
+    let team_roster = |team: usize| {
+        disc.teams
             .get(team)
-            .map(|t| t.roster.clone())
+            .map(|t| t.roster.as_slice())
             .filter(|r| r.len() >= 3)
-            .ok_or("the School's teams are missing")?;
-        setup.teams[side] = team;
-        setup.lineups[side] = std::array::from_fn(|k| roster[k]);
-    }
+            .map(|r| [r[0], r[1], r[2]])
+            .ok_or("the School's teams are missing")
+    };
+    let nets = team_roster(NETS)?;
+    let lakers = team_roster(LAKERS)?;
+    setup.rules = school_rules(&setup.rules);
+    setup.court = court;
+    setup.teams = [NETS, LAKERS];
+    setup.lineups = [nets, lakers];
     for seat in &mut setup.seats {
         seat.1 = 1;
     }

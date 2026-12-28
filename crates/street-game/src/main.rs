@@ -850,6 +850,9 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
                 .add_systems(Update, match_clock.before(app::ScreenshotSystems));
         } else if let Some(n) = args.at_transition {
             // Real seconds from the Nth transition's start.
+            app.world_mut()
+                .resource_mut::<transition::Transition>()
+                .record_starts = true;
             app.init_resource::<app::ScreenshotClock>().add_systems(
                 Update,
                 (move |t: Res<transition::Transition>,

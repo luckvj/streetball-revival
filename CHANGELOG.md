@@ -5,6 +5,23 @@ its version's part.
 
 ## Unreleased
 
+- **Harden rendering bounds, effects, story preparation, save load/reset, and menu state (`street-game/{art,ballfx,banner,boot,bracket_view,head_turn,loading,main,menu,movie,prompts,roster,school,screen_fx,sony_hid,squeak,story,trails,transition}.rs`).**
+  Made `roster` reload/`with_save`, `school::prepare`, and `story::prepare` /
+  `prepare_league` atomic; capped/deduplicated `screen_fx::queue`, ignored
+  negative `meter_full`, and cleared `staged` on missing script; used checked
+  rumble deadlines and spawn-failure cleanup in `sony_hid`; cleared `squeak`
+  state during staged sequences; clamped `story` `tier` to `255` and switched
+  direct table indexing to `.get()`; switched `trails` and `ballfx` to finite
+  bounded stepping, moved `ballfx` to `active_view` (15 params), and cleared
+  `streamer`/`trail` on replay/disabled/dead-ball/over/teleport; gated
+  `Transition::starts` recording behind `--at-transition`; checked texture
+  bounds and allocations in `art`, `bracket_view`, `banner`, and `boot`; added
+  minor guards in `movie`, `loading`, `head_turn`, and `prompts`; and updated
+  `menu.rs` with case-insensitive user deletion, `ChoosePlayers` disconnect
+  pruning, full `ReloadData::{Load,Reset}` reporting success only after reload
+  completes and clearing `seats`/`lineups`/`user_stages`, `clear_editing`
+  cleanup on cancel/error paths, and checked `.get()` on `UpdateStage::Accept`.
+
 - **Harden `crowd`, `clip`, `gc_discs`, `gcdisc`, `vif`, and `lzari` bounds and finite guards (`street-assets/{crowd,clip,gc_discs,gcdisc,vif,lzari}.rs`).**
   Added checked `Animation::pose`, checked part vertex ranges, a cumulative
   animation-byte cap, and safer `seats` parsing (no unchecked `with_capacity`,

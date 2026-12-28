@@ -122,13 +122,27 @@ fn picture(disc: &mut Disc, images: &mut Assets<Image>) -> Option<Handle<Image>>
     let sheet = street_assets::fe::sheet(&mut disc.iso, PICTURE).ok()?;
     let t = sheet.textures.first()?;
     let t = street_render::hires::swap(t);
+    if t.width == 0 || t.height == 0 {
+        return None;
+    }
+    let src_row = (t.width as usize).checked_mul(4)?;
+    let src_len = src_row.checked_mul(t.height as usize)?;
+    if t.rgba.len() < src_len {
+        return None;
+    }
     // The part that shows, at the pack's scale.
     let scale = t.width as f32 / 512.0;
-    let (w, h) = ((SHOWN.x * scale) as u32, (SHOWN.y * scale) as u32);
-    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h.min(t.height) {
-        let row = (y * t.width * 4) as usize;
-        let line = &t.rgba[row..row + (w.min(t.width) * 4) as usize];
+    let out_w = ((SHOWN.x * scale) as u32).min(t.width);
+    let out_h = ((SHOWN.y * scale) as u32).min(t.height);
+    if out_w == 0 || out_h == 0 {
+        return None;
+    }
+    let out_row = (out_w as usize).checked_mul(4)?;
+    let out_len = out_row.checked_mul(out_h as usize)?;
+    let mut rgba = Vec::with_capacity(out_len);
+    for y in 0..out_h {
+        let row = (y as usize).checked_mul(src_row)?;
+        let line = t.rgba.get(row..row.checked_add(out_row)?)?;
         for px in line.as_chunks::<4>().0 {
             // Drawn opaque over the cleared frame.
             rgba.extend_from_slice(&[px[0], px[1], px[2], 0xff]);
@@ -136,8 +150,8 @@ fn picture(disc: &mut Disc, images: &mut Assets<Image>) -> Option<Handle<Image>>
     }
     Some(images.add(Image::new(
         Extent3d {
-            width: w.min(t.width),
-            height: h.min(t.height),
+            width: out_w,
+            height: out_h,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,

@@ -196,7 +196,7 @@ pub fn meter_weight(
                 .and_then(|(_, b)| b.current().map(|(r, _, _)| (r, b.rounds())))
                 .unwrap_or((0, 0));
             Some(street_sim::meter::legend_weight(
-                tier as u8,
+                tier.min(255) as u8,
                 ev.level,
                 round,
                 rounds,
@@ -315,14 +315,12 @@ pub fn prepare(
     if story.crew.len() < CREW_SIZE {
         return Err("pick your crew first".into());
     }
-    let event = &story::EVENTS[ev];
-    setup.rules = story::event_rules(ev, &setup.rules);
-    setup.court = court_of(disc, event.court)?;
-    seat_crew(setup, story);
+    let event = story::EVENTS.get(ev).ok_or("no such story event")?;
+    let court = court_of(disc, event.court)?;
     let (team, seed, round) = if event.kind == story::EventKind::Tournament {
         let b = story.tournament(ev);
         let (round, row, side) = b.current().ok_or("this tournament is over")?;
-        let opponent = b.rows[row].sides[1 - side];
+        let opponent = b.rows.get(row).ok_or("bracket row missing")?.sides[1 - side];
         let base = bracket_seed(&b);
         // `FUN_001e82f8`, your round; in double elimination the opponent's
         // entry past yours (`FUN_001e86e0`): the boss's is the last.
@@ -343,6 +341,9 @@ pub fn prepare(
     } else {
         (GENERIC_TEAM, None, 0)
     };
+    setup.rules = story::event_rules(ev, &setup.rules);
+    setup.court = court;
+    seat_crew(setup, story);
     setup.teams[OPPONENT_SIDE] = team;
     session.team_set(setup, OPPONENT_SIDE);
     let book = crate::lineup::Book::of(disc);
@@ -380,8 +381,8 @@ const GENERIC_TEAM: usize = 36;
 /// which only the computer's own matches turn.
 fn bracket_seed(b: &street_sim::bracket::Bracket) -> u32 {
     let first = b.round_rows(0).first().map_or(0, |&r| usize::from(r));
-    match b.rows[first].sides[1] {
-        Entrant::Crew(n) => n.wrapping_sub(1),
+    match b.rows.get(first).map(|r| r.sides[1]) {
+        Some(Entrant::Crew(n)) => n.wrapping_sub(1),
         _ => b.rng,
     }
 }
@@ -532,20 +533,34 @@ pub fn prepare_league(
         })
         .ok_or("Choose a team for the League Challenge first")?;
     let opponent = usize::from(opponent);
+    let reward = story::REGION_REWARDS
+        .get(region)
+        .ok_or("no such league region")?;
+    let court = court_of(disc, reward.1)?;
+    let mine_roster: [usize; CREW_SIZE] = disc
+        .teams
+        .get(team)
+        .and_then(|t| t.roster.get(..CREW_SIZE))
+        .ok_or("Choose a team for the League Challenge first")?
+        .try_into()
+        .expect("three crew records");
+    let opponent_roster: [usize; CREW_SIZE] = disc
+        .teams
+        .get(opponent)
+        .and_then(|t| t.roster.get(..CREW_SIZE))
+        .ok_or("the league opponent has no roster to play")?
+        .try_into()
+        .expect("three opponent records");
     // Play It's constructor put the rules back (`FUN_002beef8` →
     // `FUN_001de450` → `FUN_001ded20`) and nothing on the League Challenge's
     // way sets them (`FUN_0026bdc8` sets the opponent and the court only):
     // Normal to 21 on the 24-second clock, the points table's type 0.
     setup.rules = Rules::from_setup(0, 2, 21, [0, 0], &setup.rules);
-    setup.court = court_of(disc, story::REGION_REWARDS[region].1)?;
-    setup.lineups[CAREER_SIDE] = std::array::from_fn(|k| disc.teams[team].roster[k]);
+    setup.court = court;
+    setup.lineups[CAREER_SIDE] = mine_roster;
     setup.teams[CAREER_SIDE] = team;
-    let roster = disc.teams[opponent]
-        .roster
-        .get(..CREW_SIZE)
-        .ok_or("the league opponent has no roster to play")?;
     setup.teams[OPPONENT_SIDE] = opponent;
-    setup.lineups[OPPONENT_SIDE] = roster.try_into().expect("three opponent records");
+    setup.lineups[OPPONENT_SIDE] = opponent_roster;
     Ok(())
 }
 
@@ -584,7 +599,10 @@ pub fn new_career_items(progress: &story::Story, disc: &Disc) -> Vec<String> {
             let made = progress.ballers.iter().any(|b| usize::from(b.slot) == slot);
             format!(
                 "{:<20} {}",
-                disc.players[record].name(),
+                disc.players
+                    .get(record)
+                    .map(|p| p.name())
+                    .unwrap_or_default(),
                 if made { "Created" } else { "Premade" }
             )
         })
@@ -704,9 +722,11 @@ pub fn apply_progression_fields(progress: &story::Story, disc: &mut Disc) {
 /// yet: the Generic Ballers (the disc's filler crew).
 pub fn recruit_pool(disc: &Disc, story: &story::Story) -> Vec<u16> {
     let mut out = story.unlocked_players.clone();
-    for &r in &disc.teams[36].roster {
-        if !out.contains(&(r as u16)) {
-            out.push(r as u16);
+    if let Some(team) = disc.teams.get(36) {
+        for &r in &team.roster {
+            if !out.contains(&(r as u16)) {
+                out.push(r as u16);
+            }
         }
     }
     out.sort_unstable();
@@ -904,7 +924,12 @@ pub fn hub_items(progress: &story::Story, disc: &Disc) -> Vec<String> {
             .crew
             .iter()
             .take(CREW_SIZE)
-            .map(|&r| disc.players[r as usize].name())
+            .map(|&r| {
+                disc.players
+                    .get(r as usize)
+                    .map(|p| p.name())
+                    .unwrap_or_default()
+            })
             .collect();
         // The star's nickname beside the name.
         if let (Some(first), Some(nick)) = (names.first_mut(), nickname_of(progress, disc)) {
@@ -939,7 +964,9 @@ pub fn hub_items(progress: &story::Story, disc: &Disc) -> Vec<String> {
 /// A player's row: name and height (narrow enough to leave the skills
 /// panel clear).
 fn player_row(disc: &Disc, record: u16) -> String {
-    let p = &disc.players[usize::from(record)];
+    let Some(p) = disc.players.get(usize::from(record)) else {
+        return String::new();
+    };
     format!(
         "{:<14} {}'{}\"",
         p.name(),
@@ -994,7 +1021,8 @@ pub fn update_items(
         }
         S::Slot => {
             let incoming = pick
-                .map(|p| disc.players[usize::from(p)].name())
+                .and_then(|p| disc.players.get(usize::from(p)))
+                .map(|p| p.name())
                 .unwrap_or_default();
             let mut list: Vec<String> = progress
                 .crew
@@ -1045,7 +1073,10 @@ pub fn league_region_items(progress: &story::Story, disc: &Disc) -> Vec<String> 
             let played = (0..need).filter(|&k| progress.league_done(r, k)).count();
             let tail = format!(
                 "legends: {}",
-                disc.teams[REGION_REWARDS[r].0 as usize].full_name()
+                disc.teams
+                    .get(REGION_REWARDS[r].0 as usize)
+                    .map(|t| t.full_name())
+                    .unwrap_or_default()
             );
             format!("{:<13} {} / {}  {}", REGION_NAMES[r], played, need, tail)
         })
@@ -1054,10 +1085,14 @@ pub fn league_region_items(progress: &story::Story, disc: &Disc) -> Vec<String> 
 
 /// One region's matches, with the won ones ticked.
 pub fn league_match_items(progress: &story::Story, region: usize, disc: &Disc) -> Vec<String> {
-    REGION_MATCHES[region]
+    let (Some(matches), Some(reward)) = (REGION_MATCHES.get(region), REGION_REWARDS.get(region))
+    else {
+        return Vec::new();
+    };
+    matches
         .iter()
         .copied()
-        .chain(std::iter::once(REGION_REWARDS[region].0))
+        .chain(std::iter::once(reward.0))
         .enumerate()
         .map(|(k, team)| {
             let mark = if progress.league_done(region, k) {
@@ -1065,13 +1100,17 @@ pub fn league_match_items(progress: &story::Story, region: usize, disc: &Disc) -
             } else {
                 "[ ]"
             };
-            let locked = if k == REGION_MATCHES[region].len() && !progress.league_boss_open(region)
-            {
+            let locked = if k == matches.len() && !progress.league_boss_open(region) {
                 " (locked until every regional league team is beaten)"
             } else {
                 ""
             };
-            format!("{mark} {}{locked}", disc.teams[team as usize].full_name())
+            let name = disc
+                .teams
+                .get(team as usize)
+                .map(|t| t.full_name())
+                .unwrap_or_default();
+            format!("{mark} {name}{locked}")
         })
         .collect()
 }
@@ -1097,8 +1136,10 @@ pub fn completed_items(
         out.push(format!("{} Reward Points", story::LEAGUE_DONE_RP[level]));
     } else {
         out.push("You have completed Be A Legend Mode.".into());
-        if let Some(&star) = progress.crew.first() {
-            out.push(disc.players[usize::from(star)].name());
+        if let Some(&star) = progress.crew.first()
+            && let Some(p) = disc.players.get(usize::from(star))
+        {
+            out.push(p.name());
         }
         out.push(format!(
             "Win / Loss Record:  {} - {}",

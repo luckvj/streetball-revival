@@ -403,12 +403,23 @@ pub struct ReplayArt {
 impl ReplayArt {
     pub fn new(sheet: &street_assets::ssh::Sheet, images: &mut Assets<Image>) -> Option<Self> {
         let t = sheet.textures.first()?;
+        let expected = (t.width as usize)
+            .checked_mul(t.height as usize)
+            .and_then(|n| n.checked_mul(4))?;
+        if t.width == 0 || t.height == 0 || t.rgba.len() < expected {
+            return None;
+        }
         let at = |u: u32, v: u32| -> [u8; 4] {
-            let k = ((v.min(t.height - 1) * t.width + u.min(t.width - 1)) * 4) as usize;
+            let k =
+                (v.min(t.height - 1) as usize * t.width as usize + u.min(t.width - 1) as usize) * 4;
             [t.rgba[k], t.rgba[k + 1], t.rgba[k + 2], t.rgba[k + 3]]
         };
         let mut make = |w: u32, h: u32, f: &dyn Fn(u32, u32) -> [u8; 4]| {
-            let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+            let cap = (w as usize)
+                .checked_mul(h as usize)
+                .and_then(|n| n.checked_mul(4))
+                .unwrap_or(0);
+            let mut rgba = Vec::with_capacity(cap);
             for y in 0..h {
                 for x in 0..w {
                     rgba.extend_from_slice(&f(x, y));

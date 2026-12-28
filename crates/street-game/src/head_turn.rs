@@ -39,7 +39,7 @@ pub(crate) fn world_of(
             None => return Some(m),
         }
     }
-    Some(m)
+    None
 }
 
 pub fn turn_heads(

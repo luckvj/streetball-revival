@@ -166,10 +166,22 @@ impl ScreenFx {
 
     /// `FUN_00310810`: the request queued, the quad shown.
     fn push(&mut self, frames: i32, hide: bool, target: [f32; 4]) {
+        const MAX_QUEUE: usize = 8;
         self.request.frames = frames;
         self.request.hide = hide;
         self.request.target = target;
-        self.queue.push_back(self.request);
+        let same_tail = self.queue.back().is_some_and(|back| {
+            back.frames == self.request.frames
+                && back.hide == self.request.hide
+                && back.blend == self.request.blend
+                && back.target == self.request.target
+        });
+        if !same_tail {
+            while self.queue.len() >= MAX_QUEUE {
+                self.queue.pop_front();
+            }
+            self.queue.push_back(self.request);
+        }
         self.tint.shown = true;
     }
 
@@ -216,7 +228,10 @@ impl ScreenFx {
         if now == 1 && before == 0 {
             self.push(30, false, [0.0; 4]);
         }
-        self.push_row(now.max(0) as usize);
+        if now < 0 {
+            return;
+        }
+        self.push_row(now as usize);
     }
 
     /// `FUN_00311708` (slot 64): a gamebreaker's start: the blur, and for a
@@ -334,6 +349,8 @@ impl ScreenFx {
         self.script = Some(script);
         if let Some(timeline) = scripts.get(script) {
             self.staged = timeline.effect_layers(clock);
+        } else {
+            self.staged = [None; EFFECT_PLAYERS];
         }
     }
 
@@ -683,5 +700,48 @@ mod tests {
         assert!(fx.flash_at_script_end);
         fx.stage_scripts(&w, None, &[]);
         assert!(!fx.flash_at_script_end);
+    }
+
+    #[test]
+    fn push_caps_queue_and_meter_full_ignores_negative_ready_and_missing_script_clears_staged() {
+        let mut fx = ScreenFx::default();
+        for i in 0..20 {
+            fx.push(30 + i, false, [i as f32; 4]);
+        }
+        assert!(fx.queue.len() <= 8);
+
+        let hoops = [
+            street_sim::Hoop {
+                rim: [36.95, 11.75, 0.0],
+                rim_radius: 0.75,
+            },
+            street_sim::Hoop {
+                rim: [-36.96, 11.75, 0.0],
+                rim_radius: 0.75,
+            },
+        ];
+        let mut w = street_sim::World::new(hoops, Vec::new(), street_sim::Rules::default(), 1);
+        fx.queue.clear();
+        fx.meter_full(&w);
+        assert!(fx.queue.is_empty());
+
+        fx.staged[0] = Some(street_assets::timeline::EffectLayer {
+            blend: 1,
+            rgba: [10, 20, 30, 40],
+        });
+        w.sequence = Some(street_sim::gamebreaker::Sequence {
+            script: 99,
+            shooter: 0,
+            team: 0,
+            level: 2,
+            frame: 0,
+            held: 0,
+            actors: [None; 7],
+            native_clocks: [None; 7],
+            resume_pending: false,
+            finishing: 0,
+        });
+        fx.stage_scripts(&w, None, &[]);
+        assert!(fx.staged.iter().all(Option::is_none));
     }
 }

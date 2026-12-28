@@ -550,34 +550,44 @@ pub fn start(
 }
 
 fn crop(t: &ssh::Texture, x: u32, y: u32, w: u32, h: u32) -> ssh::Texture {
-    let (w, h) = (
-        w.min(t.width.saturating_sub(x)),
-        h.min(t.height.saturating_sub(y)),
-    );
-    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for row in y..y + h {
-        let at = ((row * t.width + x) * 4) as usize;
-        rgba.extend_from_slice(&t.rgba[at..at + (w * 4) as usize]);
-    }
-    ssh::Texture {
-        name: t.name.clone(),
-        width: w,
-        height: h,
-        rgba,
-        indices: None,
-    }
+    crate::art::crop(t, x, y, w, h)
 }
 
 /// Turned a quarter turn: the picture's right edge becomes its top.
 fn stand_up(t: &ssh::Texture) -> ssh::Texture {
     let (w, h) = (t.width, t.height);
-    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    let Some(total) = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|n| n.checked_mul(4))
+    else {
+        return ssh::Texture {
+            name: t.name.clone(),
+            width: 0,
+            height: 0,
+            rgba: Vec::new(),
+            indices: None,
+        };
+    };
+    if total == 0 || t.rgba.len() < total {
+        return ssh::Texture {
+            name: t.name.clone(),
+            width: 0,
+            height: 0,
+            rgba: Vec::new(),
+            indices: None,
+        };
+    }
+    let mut rgba = vec![0u8; total];
     for y in 0..h {
         for x in 0..w {
-            let src = ((y * w + x) * 4) as usize;
+            let src = (y as usize * w as usize + x as usize) * 4;
             // (x, y) to (y, w - 1 - x) in an h-wide picture.
-            let dst = (((w - 1 - x) * h + y) * 4) as usize;
-            rgba[dst..dst + 4].copy_from_slice(&t.rgba[src..src + 4]);
+            let dst = ((w - 1 - x) as usize * h as usize + y as usize) * 4;
+            if let (Some(src_px), Some(dst_px)) =
+                (t.rgba.get(src..src + 4), rgba.get_mut(dst..dst + 4))
+            {
+                dst_px.copy_from_slice(src_px);
+            }
         }
     }
     ssh::Texture {

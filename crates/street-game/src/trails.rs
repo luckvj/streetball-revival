@@ -189,12 +189,22 @@ fn sweep(
         }
         return;
     }
-    clock.0 += time.delta_secs();
-    let mut samples = 0;
-    while clock.0 >= 1.0 / RATE {
-        clock.0 -= 1.0 / RATE;
-        samples += 1;
+    let dt = time.delta_secs();
+    if dt.is_finite() && dt > 0.0 {
+        clock.0 += dt;
     }
+    let step = 1.0 / RATE;
+    let samples = if clock.0.is_finite() && clock.0 >= step {
+        let n = (clock.0 / step).floor();
+        let capped = n.min(LENGTH as f32) as usize;
+        clock.0 = (clock.0 - n * step).clamp(0.0, step);
+        capped
+    } else {
+        if !clock.0.is_finite() {
+            clock.0 = 0.0;
+        }
+        0
+    };
     if samples == 0 {
         return;
     }

@@ -252,8 +252,9 @@ impl Plugin for BallFxPlugin {
 }
 
 /// A new match's sparks: none out.
-fn reset(mut sparks: ResMut<Sparks>) {
+fn reset(mut sparks: ResMut<Sparks>, mut fx: ResMut<BallFx>) {
     *sparks = Sparks::default();
+    *fx = BallFx::default();
 }
 
 /// One frame of the sparks after the gameplay, from the ball on screen, its
@@ -346,6 +347,36 @@ fn spawn(
     ));
 }
 
+fn active_view(
+    active: Option<&crate::view::ActiveCamera>,
+    picture: street_sim::records::Picture,
+    fallback: Option<&GlobalTransform>,
+) -> Option<(Transform, f32)> {
+    if let Some(active) = active {
+        Some(crate::view::camera_pose(active, picture))
+    } else {
+        fallback.map(|g| (g.compute_transform(), std::f32::consts::FRAC_PI_4))
+    }
+}
+
+fn advance_fx_frames(clock: &mut f32, dt: f32) -> usize {
+    if dt.is_finite() && dt > 0.0 {
+        *clock += dt;
+    }
+    let step = 1.0 / RATE;
+    if clock.is_finite() && *clock >= step {
+        let n = (*clock / step).floor();
+        let capped = n.min(4.0) as usize;
+        *clock = (*clock - n * step).clamp(0.0, step);
+        capped
+    } else {
+        if !clock.is_finite() {
+            *clock = 0.0;
+        }
+        0
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn step(
     time: Res<Time>,
@@ -355,7 +386,11 @@ fn step(
     replay: Res<Replay>,
     intro: Option<Res<crate::intro::MatchIntro>>,
     cheats: Res<crate::setup::MatchCheats>,
-    options: Option<Res<crate::options::Options>>,
+    (options, picture, active): (
+        Option<Res<crate::options::Options>>,
+        Option<Res<crate::options::PictureOverride>>,
+        Option<Res<crate::view::ActiveCamera>>,
+    ),
     ball: Query<&Transform, (With<BallView>, Without<SparkSprite>)>,
     camera: Query<&GlobalTransform, With<SidelineCamera>>,
     mut sparks: Query<
@@ -378,17 +413,13 @@ fn step(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    fx.clock += time.delta_secs();
-    let mut frames = 0;
-    while fx.clock >= 1.0 / RATE {
-        fx.clock -= 1.0 / RATE;
-        frames += 1;
-    }
+    let frames = advance_fx_frames(&mut fx.clock, time.delta_secs());
     let Ok(ball) = ball.single() else {
         return;
     };
     let at = ball.translation;
     let w = &sim.world;
+    let picture = crate::options::picture(options.as_deref(), picture.as_deref());
     let effects_on = crate::options::effects_on(options);
     let replaying = replay.playing.is_some() || !crate::intro::finished(intro);
     let glow = if replaying || !effects_on {
@@ -396,29 +427,37 @@ fn step(
     } else {
         glow(w)
     };
-    let (facing, eye) = camera
-        .single()
-        .map(|c| (c.rotation(), c.translation()))
+    let (facing, eye) = active_view(active.as_deref(), picture, camera.single().ok())
+        .map(|(t, _)| (t.rotation, t.translation))
         .unwrap_or_default();
-    if !effects_on || replaying {
+    let teleported = fx.last.is_some_and(|l| l.distance(at) > 10.0)
+        || matches!(
+            w.phase,
+            street_sim::Phase::DeadBall { .. } | street_sim::Phase::Over { .. }
+        );
+    if !effects_on || replaying || teleported {
         for (mut trail, _, _) in &mut trail {
             trail.past.clear();
         }
-    }
-    for _ in 0..frames.min(4) {
-        // The ball's way this frame.
-        let moved = fx.last.map_or(Vec3::ZERO, |l| at - l);
-        fx.last = Some(at);
-        // The streamer keeps the ball's way whether it shows or not.
         for (mut s, _, _) in &mut streamers {
-            if moved.length() > 1e-4 {
-                s.past.insert(0, (at, moved.normalize()));
-                s.past.truncate(STREAMER_POINTS);
+            s.past.clear();
+        }
+        fx.last = Some(at);
+    }
+    let moved = fx.last.map_or(Vec3::ZERO, |l| at - l);
+    for _ in 0..frames {
+        // The streamer keeps the ball's way whether it shows or not.
+        if effects_on && !replaying && !teleported {
+            for (mut s, _, _) in &mut streamers {
+                if moved.length() > 1e-4 {
+                    s.past.insert(0, (at, moved.normalize()));
+                    s.past.truncate(STREAMER_POINTS);
+                }
+                s.phase = streamer_phase_step(s.phase);
             }
-            s.phase = streamer_phase_step(s.phase);
         }
         // The trail: a point a frame while a special pass flies.
-        let on = effects_on && !replaying && trailing(w, &sim.pass_style);
+        let on = effects_on && !replaying && !teleported && trailing(w, &sim.pass_style);
         for (mut trail, _, _) in &mut trail {
             if on {
                 trail.past.insert(0, at);
@@ -427,6 +466,9 @@ fn step(
                 trail.past.clear();
             }
         }
+    }
+    if frames > 0 {
+        fx.last = Some(at);
     }
     for (sprite, mut t, mut vis, material) in &mut sparks {
         let p = pool.pool[sprite.0];
@@ -681,5 +723,16 @@ mod tests {
             world.resource::<Sparks>().last,
             Some(Vec3::new(3.5, 9.25, -1.5))
         );
+    }
+
+    #[test]
+    fn advance_fx_frames_handles_non_finite_and_caps_large_deltas() {
+        let mut clock = f32::NAN;
+        assert_eq!(advance_fx_frames(&mut clock, 0.016), 0);
+        assert_eq!(clock, 0.0);
+        assert_eq!(advance_fx_frames(&mut clock, f32::INFINITY), 0);
+        assert_eq!(clock, 0.0);
+        assert_eq!(advance_fx_frames(&mut clock, 10.0), 4);
+        assert!(clock.is_finite() && (0.0..=1.0 / RATE).contains(&clock));
     }
 }

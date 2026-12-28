@@ -333,7 +333,7 @@ pub fn xbox_picture(rgba: &[u8], width: u32, frames: &[Rect], fonts: &[Font]) ->
             }
             // The large font's letters fill the button to its ring.
             let ink = letters(large, letter, top, bottom)
-                .filter(|i| i.height <= fh - 10)
+                .filter(|i| fh >= 10 && i.height <= fh - 10)
                 .or_else(|| letters(small, letter, top, bottom));
             if let Some(ink) = ink {
                 let x = fx as i32 + (fw as i32 - ink.width as i32) / 2;
@@ -351,6 +351,9 @@ pub fn xbox_picture(rgba: &[u8], width: u32, frames: &[Rect], fonts: &[Font]) ->
         let Some((fx, fy, fw, fh)) = frame(k) else {
             continue;
         };
+        if fw < 6 {
+            continue;
+        }
         let (x0, x1) = (fx + 3, fx + fw - 3);
         let mut rows = Vec::new();
         let (mut lx0, mut ly0, mut lx1, mut ly1) = (u32::MAX, u32::MAX, 0, 0);

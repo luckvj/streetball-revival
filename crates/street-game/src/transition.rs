@@ -715,6 +715,8 @@ pub struct Transition {
     pub clock: f64,
     /// The screen class the menus showed last update.
     pub(crate) last: Option<(u16, usize)>,
+    /// Whether `begin` records transition start times (`--at-transition`).
+    pub record_starts: bool,
     /// When each transition of the run began (real seconds), for a
     /// screenshot timed from one (`--at-transition`).
     pub starts: Vec<f64>,
@@ -783,7 +785,9 @@ impl Transition {
         if change.whoosh {
             self.sound = Some((now, 0));
         }
-        self.starts.push(now);
+        if self.record_starts {
+            self.starts.push(now);
+        }
         self.armed = change.titles() && self.titled;
         self.phase = Phase::Leaving { since: now, change };
     }
@@ -1799,5 +1803,15 @@ mod tests {
         app.update();
         let after = app.world().resource::<Transition>();
         assert!(!matches!(after.phase, Phase::Holding { .. }));
+    }
+
+    #[test]
+    fn begin_records_starts_only_when_enabled() {
+        let mut t = Transition::default();
+        t.begin(Change::new(0x03, 0x05, Kind::Forward, false, None), 1.5);
+        assert!(t.starts.is_empty());
+        t.record_starts = true;
+        t.begin(Change::new(0x03, 0x05, Kind::Forward, false, None), 2.5);
+        assert_eq!(t.starts, vec![2.5]);
     }
 }
