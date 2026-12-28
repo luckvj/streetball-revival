@@ -106,7 +106,10 @@ impl Patch {
 
     /// The offset of channel `c`'s data in a bank (tags 0x88 and up).
     pub fn data_offset(&self, c: u16) -> Option<u32> {
-        self.tags.get(&(0x88 + c as u8)).copied()
+        u8::try_from(c)
+            .ok()
+            .and_then(|c| 0x88u8.checked_add(c))
+            .and_then(|tag| self.tags.get(&tag).copied())
     }
 }
 
@@ -145,5 +148,22 @@ mod tests {
             h.push(0xff);
             assert!(Patch::parse(&h).is_err(), "channels={bad:#x}");
         }
+    }
+
+    #[test]
+    fn data_offset_rejects_channel_overflow_and_truncation() {
+        let mut tags = BTreeMap::new();
+        tags.insert(0x88, 0x42);
+        let patch = Patch {
+            channels: 1,
+            rate: DEFAULT_RATE,
+            samples: 1,
+            codec: Codec::Vag,
+            looping: None,
+            tags,
+        };
+        assert_eq!(patch.data_offset(0), Some(0x42));
+        assert_eq!(patch.data_offset(0x78), None);
+        assert_eq!(patch.data_offset(0x100), None);
     }
 }

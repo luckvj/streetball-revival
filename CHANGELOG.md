@@ -5,6 +5,22 @@ its version's part.
 
 ## Unreleased
 
+- **Harden AEMS, `SCHl`, `PathFinder`, patch, bank, music, and speech guards (`street-audio/{aems,schl,path,patch,bank,music,speech}.rs`).**
+  Replaced mutual `run_sends -> fire -> run_sends` recursion with an iterative
+  drain (preserving the 64-message cap), widened/checked/saturated node math
+  (`COUNTER`, `DEMUX`, `SUB`, `TABLE16`, `LOOKUP`, `envelope`, `timer`, `lfo`,
+  and `ramp`), capped `SUM`/`SCALE`/`MAX`/`MIN` loops at `c.inputs.len()`,
+  fixed `random_pick` shuffle mode 2 wrap and `i16::MAX` reset, and added
+  checked parser math plus `MAX_PARSED_ELEMENTS` budget in `aems.rs`; checked
+  `Stream::at` bounds/payload slices, `Reader::fill` EOF stickiness, and
+  per-channel `max_n` budget in `schl.rs`; guarded `event >= self.events`,
+  table validation, and `counts.clear()` on `Cue::Stop` in `path.rs`; checked
+  `Patch::data_offset` tag math and cumulative multichannel `Bank::clip`
+  samples; tightened `pathsong` whitespace and quote-aware `//` stripping in
+  `music.rs`; and preserved 1:1 `h.lines` indexing, first-wins duplicate
+  `(kind, id)` resolution, explicit `0x2002` matching, and pre-RNG
+  `checked_line_start` filtering in `speech.rs`.
+
 - **Harden turbo ownership, restart holds, brackets, staged clocks, `head::normalize`, and `World::install` (`street-sim/{turbo,control,lib,bracket,gamebreaker,head,disc}.rs`).**
   Preserved self-trick passers as turbo holders in `update_turbo_owner`;
   cleared `control.hold` on all six restart/reset paths and called

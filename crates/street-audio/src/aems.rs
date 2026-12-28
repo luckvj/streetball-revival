@@ -28,6 +28,15 @@ fn bad(what: &str) -> Error {
     Error::Format(format!("AEMS: {what}"))
 }
 
+const MAX_PARSED_ELEMENTS: usize = 1 << 20;
+
+fn charge(budget: &mut usize, count: usize) -> Result<()> {
+    *budget = budget
+        .checked_sub(count)
+        .ok_or_else(|| bad("parsed table budget exceeded"))?;
+    Ok(())
+}
+
 /// Little-endian reads over a file, with bounds checks.
 #[derive(Clone, Copy)]
 struct Bytes<'a>(&'a [u8]);
@@ -40,15 +49,17 @@ impl Bytes<'_> {
             .ok_or_else(|| bad("read past the end"))
     }
     fn u16(&self, at: usize) -> Result<u16> {
-        Ok(u16::from_le_bytes([self.u8(at)?, self.u8(at + 1)?]))
+        let end = at.checked_add(1).ok_or_else(|| bad("read past the end"))?;
+        Ok(u16::from_le_bytes([self.u8(at)?, self.u8(end)?]))
     }
     fn i16(&self, at: usize) -> Result<i16> {
         Ok(self.u16(at)? as i16)
     }
     fn u32(&self, at: usize) -> Result<u32> {
+        let end = at.checked_add(4).ok_or_else(|| bad("read past the end"))?;
         let b = self
             .0
-            .get(at..at + 4)
+            .get(at..end)
             .ok_or_else(|| bad("read past the end"))?;
         Ok(u32::from_le_bytes(b.try_into().unwrap()))
     }
@@ -56,10 +67,19 @@ impl Bytes<'_> {
         Ok(self.u32(at)? as i32)
     }
     /// A `{u32 offset, i16 count}` list of u32 indices.
-    fn list(&self, at: usize) -> Result<Vec<u32>> {
-        let (start, n) = (self.u32(at)? as usize, self.i16(at + 4)?);
-        (0..n.max(0) as usize)
-            .map(|k| self.u32(start + 4 * k))
+    fn list(&self, at: usize, budget: &mut usize) -> Result<Vec<u32>> {
+        let count_at = at.checked_add(4).ok_or_else(|| bad("read past the end"))?;
+        let (start, n) = (self.u32(at)? as usize, self.i16(count_at)?);
+        let len = n.max(0) as usize;
+        charge(budget, len)?;
+        (0..len)
+            .map(|k| {
+                let off = k
+                    .checked_mul(4)
+                    .and_then(|d| start.checked_add(d))
+                    .ok_or_else(|| bad("read past the end"))?;
+                self.u32(off)
+            })
             .collect()
     }
 }
@@ -111,6 +131,7 @@ impl EventMap {
         if data.get(..2) != Some(b"AE") {
             return Err(bad("not an AEM event map"));
         }
+        let mut budget = MAX_PARSED_ELEMENTS;
         let (np, ns, ne, ng) = (b.u16(8)?, b.u16(0xa)?, b.u16(0xc)?, b.u16(0xe)?);
         let (pa, sa, ev, gl) = (
             b.u32(0x10)? as usize,
@@ -118,9 +139,28 @@ impl EventMap {
             b.u32(0x18)? as usize,
             b.u32(0x1c)? as usize,
         );
+        let check_span = |start: usize, count: usize, stride: usize, what: &str| -> Result<()> {
+            count
+                .checked_mul(stride)
+                .and_then(|n| start.checked_add(n))
+                .filter(|&end| end <= data.len())
+                .map(|_| ())
+                .ok_or_else(|| bad(what))
+        };
+        check_span(pa, np as usize, 0x18, "AEM param actions out of bounds")?;
+        check_span(sa, ns as usize, 0x10, "AEM start actions out of bounds")?;
+        check_span(ev, ne as usize, 0x20, "AEM events out of bounds")?;
+        check_span(gl, ng as usize, 8, "AEM globals out of bounds")?;
+        charge(&mut budget, np as usize)?;
+        charge(&mut budget, ns as usize)?;
+        charge(&mut budget, ne as usize)?;
+        charge(&mut budget, ng as usize)?;
         let param_actions = (0..np as usize)
             .map(|i| {
-                let o = pa + 0x18 * i;
+                let o = i
+                    .checked_mul(0x18)
+                    .and_then(|d| pa.checked_add(d))
+                    .ok_or_else(|| bad("AEM param actions out of bounds"))?;
                 Ok(ParamAction {
                     min: b.i32(o)?,
                     max: b.i32(o + 4)?,
@@ -134,7 +174,10 @@ impl EventMap {
             .collect::<Result<_>>()?;
         let start_actions = (0..ns as usize)
             .map(|i| {
-                let o = sa + 0x10 * i;
+                let o = i
+                    .checked_mul(0x10)
+                    .and_then(|d| sa.checked_add(d))
+                    .ok_or_else(|| bad("AEM start actions out of bounds"))?;
                 Ok(Target {
                     bank: b.u16(o)?,
                     module: b.u16(o + 2)?,
@@ -144,19 +187,39 @@ impl EventMap {
             .collect::<Result<_>>()?;
         let events = (0..ne as usize)
             .map(|e| {
-                let o = ev + 0x20 * e;
+                let o = e
+                    .checked_mul(0x20)
+                    .and_then(|d| ev.checked_add(d))
+                    .ok_or_else(|| bad("AEM events out of bounds"))?;
                 let n = b.i16(o)?.max(0) as usize;
                 let pp = b.u32(o + 4)? as usize;
+                check_span(pp, n, 8, "AEM event params out of bounds")?;
+                charge(&mut budget, n)?;
+                let params = (0..n)
+                    .map(|k| {
+                        let off = k
+                            .checked_mul(8)
+                            .and_then(|d| pp.checked_add(d))
+                            .ok_or_else(|| bad("AEM event params out of bounds"))?;
+                        b.list(off, &mut budget)
+                    })
+                    .collect::<Result<_>>()?;
                 Ok(EventDef {
-                    params: (0..n).map(|k| b.list(pp + 8 * k)).collect::<Result<_>>()?,
-                    start: b.list(o + 8)?,
-                    update: b.list(o + 0x10)?,
-                    release: b.list(o + 0x18)?,
+                    params,
+                    start: b.list(o + 8, &mut budget)?,
+                    update: b.list(o + 0x10, &mut budget)?,
+                    release: b.list(o + 0x18, &mut budget)?,
                 })
             })
             .collect::<Result<_>>()?;
         let globals = (0..ng as usize)
-            .map(|k| b.list(gl + 8 * k))
+            .map(|k| {
+                let off = k
+                    .checked_mul(8)
+                    .and_then(|d| gl.checked_add(d))
+                    .ok_or_else(|| bad("AEM globals out of bounds"))?;
+                b.list(off, &mut budget)
+            })
             .collect::<Result<_>>()?;
         Ok(EventMap {
             param_actions,
@@ -289,29 +352,68 @@ impl Program {
         {
             return Err(bad("ABK module table out of bounds"));
         }
+        let mut budget = MAX_PARSED_ELEMENTS;
+        charge(&mut budget, count)?;
         let mut modules = Vec::with_capacity(count);
         for m in 0..count {
-            let o = at + stride * m;
+            let o = m
+                .checked_mul(stride)
+                .and_then(|d| at.checked_add(d))
+                .ok_or_else(|| bad("ABK module table out of bounds"))?;
             let n = b.i16(o + 4)?.max(0) as usize;
             let mut p = b.u32(o + 0xc)? as usize;
             let max_nodes = data.len().saturating_sub(p) / 12;
             if n > max_nodes {
                 return Err(bad("ABK node table out of bounds"));
             }
+            charge(&mut budget, n)?;
             let mut nodes = Vec::with_capacity(n);
             for _ in 0..n {
-                let k = b.u8(p + 4)?;
+                let p4 = p.checked_add(4).ok_or_else(|| bad("read past the end"))?;
+                let k = b.u8(p4)?;
                 let size = node_size(k);
                 if size == 0 {
                     return Err(bad(&format!("node kind {k:#x}")));
                 }
+                let node_end = p
+                    .checked_add(size)
+                    .ok_or_else(|| bad("read past the end"))?;
+                if node_end > data.len() {
+                    return Err(bad("read past the end"));
+                }
                 let outs = b.u8(p + 6)? as usize;
                 let io = b.u32(p + 8)? as usize;
+                if !outs
+                    .checked_mul(8)
+                    .and_then(|len| io.checked_add(len))
+                    .is_some_and(|e| e <= data.len())
+                {
+                    return Err(bad("ABK outputs table out of bounds"));
+                }
+                charge(&mut budget, outs)?;
                 let outputs = (0..outs)
                     .map(|j| {
-                        let (list, len) = (b.u32(io + 8 * j)? as usize, b.i16(io + 8 * j + 4)?);
-                        (0..len.max(0) as usize)
-                            .map(|c| Ok((b.u16(list + 4 * c)?, b.u16(list + 4 * c + 2)?)))
+                        let slot_at = j
+                            .checked_mul(8)
+                            .and_then(|d| io.checked_add(d))
+                            .ok_or_else(|| bad("read past the end"))?;
+                        let (list, len) = (b.u32(slot_at)? as usize, b.i16(slot_at + 4)?);
+                        let len = len.max(0) as usize;
+                        charge(&mut budget, len)?;
+                        (0..len)
+                            .map(|c| {
+                                let pair = c
+                                    .checked_mul(4)
+                                    .and_then(|d| list.checked_add(d))
+                                    .ok_or_else(|| bad("read past the end"))?;
+                                Ok((
+                                    b.u16(pair)?,
+                                    b.u16(
+                                        pair.checked_add(2)
+                                            .ok_or_else(|| bad("read past the end"))?,
+                                    )?,
+                                ))
+                            })
                             .collect::<Result<Vec<_>>>()
                     })
                     .collect::<Result<_>>()?;
@@ -327,9 +429,9 @@ impl Program {
                     words,
                     table: Vec::new(),
                 };
-                node.table = table(&b, &node)?;
+                node.table = table(&b, &node, &mut budget)?;
                 nodes.push(node);
-                p += size;
+                p = node_end;
             }
             modules.push(Module {
                 id: b.u16(o)?,
@@ -342,14 +444,29 @@ impl Program {
         // at 0x1a.
         let streams = match b.u32(0x34)? as usize {
             0 => Vec::new(),
-            s => (0..b.i16(0x1a)?.max(0) as usize)
-                .map(|k| {
-                    Ok(StreamEntry {
-                        offset: b.u32(s + 0xc * k + 4)?,
-                        looping: b.u8(s + 0xc * k + 3)? & 1 != 0,
+            s => {
+                let len = b.i16(0x1a)?.max(0) as usize;
+                charge(&mut budget, len)?;
+                (0..len)
+                    .map(|k| {
+                        let base = k
+                            .checked_mul(0xc)
+                            .and_then(|d| s.checked_add(d))
+                            .ok_or_else(|| bad("ABK stream table out of bounds"))?;
+                        Ok(StreamEntry {
+                            offset: b.u32(
+                                base.checked_add(4)
+                                    .ok_or_else(|| bad("read past the end"))?,
+                            )?,
+                            looping: b.u8(base
+                                .checked_add(3)
+                                .ok_or_else(|| bad("read past the end"))?)?
+                                & 1
+                                != 0,
+                        })
                     })
-                })
-                .collect::<Result<_>>()?,
+                    .collect::<Result<_>>()?
+            }
         };
         Ok(Program {
             version,
@@ -361,21 +478,36 @@ impl Program {
 }
 
 /// Reads the table a node points at.
-fn table(b: &Bytes, n: &Node) -> Result<Vec<i32>> {
+fn table(b: &Bytes, n: &Node, budget: &mut usize) -> Result<Vec<i32>> {
     let at = |i: usize| n.w(i) as u32 as usize;
+    let offset = |base: usize, k: usize, stride: usize| -> Result<usize> {
+        k.checked_mul(stride)
+            .and_then(|d| base.checked_add(d))
+            .ok_or_else(|| bad("read past the end"))
+    };
     Ok(match n.kind {
         kind::PLAY => {
             // A {offset, count} pair, each entry a u32 whose low half is the sound.
             let list = at(0);
-            let (start, len) = (b.u32(list)? as usize, b.i16(list + 4)?);
-            (0..len.max(0) as usize)
-                .map(|k| b.u16(start + 4 * k).map(i32::from))
+            let count_at = list
+                .checked_add(4)
+                .ok_or_else(|| bad("read past the end"))?;
+            let (start, len) = (b.u32(list)? as usize, b.i16(count_at)?);
+            let len = len.max(0) as usize;
+            charge(budget, len)?;
+            (0..len)
+                .map(|k| b.u16(offset(start, k, 4)?).map(i32::from))
                 .collect::<Result<_>>()?
         }
         kind::ENVELOPE => {
             let len = n.h(1, 1).max(0) as usize;
-            (0..2 * len)
-                .map(|k| b.i32(at(0) + 4 * k))
+            let count = len
+                .checked_mul(2)
+                .ok_or_else(|| bad("envelope table too large"))?;
+            charge(budget, count)?;
+            let base = at(0);
+            (0..count)
+                .map(|k| b.i32(offset(base, k, 4)?))
                 .collect::<Result<_>>()?
         }
         kind::RANDOM if n.w(2) != 0 => {
@@ -384,30 +516,52 @@ fn table(b: &Bytes, n: &Node) -> Result<Vec<i32>> {
                 return Err(bad("random table too large"));
             }
             let len = span as usize;
+            charge(budget, len)?;
+            let base = at(2);
             (0..len)
-                .map(|k| b.u8(at(2) + k).map(i32::from))
+                .map(|k| b.u8(offset(base, k, 1)?).map(i32::from))
                 .collect::<Result<_>>()?
         }
         kind::TABLE16 => {
             let len = n.h(1, 0).max(0) as usize;
+            charge(budget, len)?;
+            let base = at(0);
             (0..len)
-                .map(|k| b.i16(at(0) + 2 * k).map(i32::from))
+                .map(|k| b.i16(offset(base, k, 2)?).map(i32::from))
                 .collect::<Result<_>>()?
         }
         kind::EDGE => {
             let len = n.w(0).max(0) as usize;
+            charge(budget, len)?;
+            let base = at(1);
+            if len > b.0.len().saturating_sub(base) / 2 {
+                return Err(bad("edge table out of bounds"));
+            }
             (0..len)
-                .map(|k| b.i16(at(1) + 2 * k).map(i32::from))
+                .map(|k| b.i16(offset(base, k, 2)?).map(i32::from))
                 .collect::<Result<_>>()?
         }
         kind::LOOKUP => {
             let len = n.w(1).max(0) as usize;
             let size = n.w(4);
+            let stride = match size {
+                4 => 4,
+                2 => 2,
+                _ => 1,
+            };
+            let base = at(0);
+            if len > b.0.len().saturating_sub(base) / stride {
+                return Err(bad("lookup table out of bounds"));
+            }
+            charge(budget, len)?;
             (0..len)
-                .map(|k| match size {
-                    4 => b.i32(at(0) + 4 * k),
-                    2 => b.i16(at(0) + 2 * k).map(i32::from),
-                    _ => b.u8(at(0) + k).map(|v| i32::from(v as i8)),
+                .map(|k| {
+                    let off = offset(base, k, stride)?;
+                    match size {
+                        4 => b.i32(off),
+                        2 => b.i16(off).map(i32::from),
+                        _ => b.u8(off).map(|v| i32::from(v as i8)),
+                    }
                 })
                 .collect::<Result<_>>()?
         }
@@ -489,8 +643,8 @@ struct Cell {
     /// Demux outputs; shuffle counts; edge history; delay line; sent values.
     extra: Vec<i32>,
     /// Ramp: the step and accumulator (`0x34d758`).
-    step: i64,
-    acc: i64,
+    step: i128,
+    acc: i128,
     /// Player: the voice playing, its sound, the last trigger and the
     /// settings sent.
     voice: Option<u32>,
@@ -681,7 +835,13 @@ impl Engine {
 
     /// Fires event `msg[0]` with parameters `msg[1..]`; returns its handle
     /// for [`update`](Self::update) and [`release`](Self::release).
-    pub fn fire(&mut self, msg: &[i32], mixer: &mut impl Mixer) -> Option<i32> {
+    pub fn fire(&mut self, msg: &[i32], _mixer: &mut impl Mixer) -> Option<i32> {
+        let out = self.fire_inner(msg);
+        self.run_sends();
+        out
+    }
+
+    fn fire_inner(&mut self, msg: &[i32]) -> Option<i32> {
         let event = *msg.first()?;
         let def = self.map.events.get(usize::try_from(event).ok()?)?.clone();
         let serial = self.serial;
@@ -694,20 +854,19 @@ impl Engine {
         for g in 0..self.globals.len() {
             self.apply_global(g);
         }
-        self.run_sends(mixer);
         (started || set).then_some(serial)
     }
 
     /// Updates a fired event's parameters and pulses its update triggers.
-    pub fn update(&mut self, handle: i32, msg: &[i32], mixer: &mut impl Mixer) {
+    pub fn update(&mut self, handle: i32, msg: &[i32], _mixer: &mut impl Mixer) {
         self.steer(handle, msg, false);
-        self.run_sends(mixer);
+        self.run_sends();
     }
 
     /// Sends an event's release: parameters, then its release triggers.
-    pub fn release(&mut self, handle: i32, msg: &[i32], mixer: &mut impl Mixer) {
+    pub fn release(&mut self, handle: i32, msg: &[i32], _mixer: &mut impl Mixer) {
         self.steer(handle, msg, true);
-        self.run_sends(mixer);
+        self.run_sends();
     }
 
     fn steer(&mut self, handle: i32, msg: &[i32], release: bool) {
@@ -843,16 +1002,16 @@ impl Engine {
             }
             self.slots[si] = Some(slot);
         }
-        self.run_sends(mixer);
+        self.run_sends();
     }
 
-    fn run_sends(&mut self, mixer: &mut impl Mixer) {
-        // A sent event may send more; the game's events are shallow, but cap it.
+    fn run_sends(&mut self) {
+        // A sent event may send more; drain iteratively up to the cap without recursion.
         for _ in 0..64 {
             let Some(msg) = self.sends.pop_front() else {
                 break;
             };
-            self.fire(&msg, mixer);
+            self.fire_inner(&msg);
         }
     }
 
@@ -945,15 +1104,15 @@ impl Engine {
                 if v < n.w(0) || v > n.w(1) {
                     if gate > 0 && s[1] == 0 {
                         if n.w(2) as u8 == 0 {
-                            s[0] -= 1;
-                            if s[0] < n.w(0) {
+                            if s[0] <= n.w(0) {
                                 s[0] = n.w(1);
+                            } else {
+                                s[0] -= 1;
                             }
+                        } else if s[0] >= n.w(1) {
+                            s[0] = n.w(0);
                         } else {
                             s[0] += 1;
-                            if s[0] > n.w(1) {
-                                s[0] = n.w(0);
-                            }
                         }
                     }
                 } else {
@@ -976,20 +1135,26 @@ impl Engine {
             kind::DEMUX => {
                 let (k, v) = (inp(c, 0), inp(c, 1));
                 for (i, o) in c.extra.iter_mut().enumerate() {
-                    *o = if i as i32 == k - 1 { v } else { 0 };
+                    *o = if i as i64 == i64::from(k) - 1 { v } else { 0 };
                 }
             }
             kind::SUM => {
-                let sum = (0..n.w(0).max(0) as usize).fold(0i32, |a, i| a.wrapping_add(inp(c, i)));
+                let count = (n.w(0).max(0) as usize).min(c.inputs.len());
+                let sum = (0..count).fold(0i32, |a, i| a.wrapping_add(inp(c, i)));
                 c.state[0] = sum.min(n.w(1));
             }
-            kind::SUB => c.state[0] = (inp(c, 0) - inp(c, 1)).max(n.w(0)),
+            kind::SUB => c.state[0] = inp(c, 0).wrapping_sub(inp(c, 1)).max(n.w(0)),
             kind::SCALE => {
-                let mut v = inp(c, 0);
-                for i in 1..n.w(1).max(1) as usize {
-                    v = div64(i64::from(v) * i64::from(inp(c, i)), n.w(0));
+                let count = n.w(1).max(1) as usize;
+                if count > c.inputs.len() {
+                    c.state[0] = 0;
+                } else {
+                    let mut v = inp(c, 0);
+                    for i in 1..count {
+                        v = div64(i64::from(v) * i64::from(inp(c, i)), n.w(0));
+                    }
+                    c.state[0] = v;
                 }
-                c.state[0] = v;
             }
             kind::MUL => c.state[0] = inp(c, 0).wrapping_mul(inp(c, 1)).min(n.w(0)),
             kind::DIV => {
@@ -1007,12 +1172,17 @@ impl Engine {
                     i32::from(n.h(1, 0)),
                 );
                 let v = inp(c, 0).clamp(lo, hi.max(lo));
-                let idx = if hi != lo {
-                    (v - lo) * (len - 1) / (hi - lo)
+                let idx = if hi > lo {
+                    (i64::from(v) - i64::from(lo)) * (i64::from(len) - 1)
+                        / (i64::from(hi) - i64::from(lo))
                 } else {
                     0
                 };
-                c.state[0] = n.table.get(idx.max(0) as usize).copied().unwrap_or(0);
+                c.state[0] = usize::try_from(idx)
+                    .ok()
+                    .and_then(|i| n.table.get(i))
+                    .copied()
+                    .unwrap_or(0);
             }
             kind::TIMER => timer(n, c),
             kind::DELAY => {
@@ -1027,9 +1197,18 @@ impl Engine {
             }
             kind::LFO => lfo(n, c),
             kind::PASS => c.state[0] = inp(c, 0),
-            kind::MAX => c.state[0] = (0..n.w(0).max(0) as usize).fold(0, |a, i| a.max(inp(c, i))),
+            kind::MAX => {
+                let count = (n.w(0).max(0) as usize).min(c.inputs.len());
+                c.state[0] = (0..count).fold(0, |a, i| a.max(inp(c, i)));
+            }
             kind::MIN => {
-                c.state[0] = (0..n.w(0).max(0) as usize).fold(i32::MAX, |a, i| a.min(inp(c, i)))
+                let raw = n.w(0).max(0) as usize;
+                let count = raw.min(c.inputs.len());
+                let mut out = (0..count).fold(i32::MAX, |a, i| a.min(inp(c, i)));
+                if raw > c.inputs.len() {
+                    out = out.min(0);
+                }
+                c.state[0] = out;
             }
             kind::EDGE => {
                 for i in 0..c.extra.len() {
@@ -1058,8 +1237,14 @@ impl Engine {
             kind::LOOKUP => {
                 let (lo, hi) = (n.w(2), n.w(3));
                 let v = inp(c, 0).clamp(lo, hi.max(lo));
-                let idx = (v - lo) * n.w(1) / (hi - lo + 1).max(1);
-                c.state[0] = n.table.get(idx.max(0) as usize).copied().unwrap_or(0);
+                let denom = (i64::from(hi) - i64::from(lo) + 1).max(1);
+                let idx = i128::from(i64::from(v) - i64::from(lo)) * i128::from(n.w(1))
+                    / i128::from(denom);
+                c.state[0] = usize::try_from(idx)
+                    .ok()
+                    .and_then(|i| n.table.get(i))
+                    .copied()
+                    .unwrap_or(0);
             }
             kind::RAMP => ramp(c),
             kind::ANY => {
@@ -1095,26 +1280,28 @@ impl Engine {
             2 if !c.extra.is_empty() => {
                 // state[2] is the round; `extra` counts each value's uses. A
                 // value is free while its count differs from the round
-                // (`0x34ccd8`); when none is, the round moves on.
+                // (`0x34ccd8`); when none is, the round moves on. Reset counts
+                // when `i16` wraps so `extra` stays consistent with `state[2]`.
                 let last = (i64::from(hi) - i64::from(lo)).max(0) as usize;
-                let mut r = (self.random() % span) as usize;
+                let count = last.min(c.extra.len() - 1) + 1;
+                let mut r = (self.random() % span) as usize % count;
                 for _ in 0..=c.extra.len() + 1 {
                     let round = i32::from(c.state[2] as i16);
-                    let pick = (r..=last.min(c.extra.len() - 1))
-                        .chain(0..r.min(c.extra.len()))
-                        .find(|&i| c.extra[i] != round);
+                    let pick = (r..count).chain(0..r).find(|&i| c.extra[i] != round);
                     if let Some(i) = pick {
-                        c.extra[i] += 1;
+                        c.extra[i] = round;
                         c.state[0] = lo.wrapping_add(i as i32);
                         return;
                     }
                     if c.state[0] == lo.wrapping_add(r as i32) {
-                        r += 1;
+                        r = (r + 1) % count;
                     }
-                    if hi < r as i32 {
-                        r = lo.max(0) as usize;
+                    if round == i32::from(i16::MAX) {
+                        c.extra.fill(0);
+                        c.state[2] = 1;
+                    } else {
+                        c.state[2] = i32::from((c.state[2] as i16).wrapping_add(1));
                     }
-                    c.state[2] = i32::from((c.state[2] as i16).wrapping_add(1));
                 }
             }
             _ => {}
@@ -1283,11 +1470,14 @@ fn envelope(n: &Node, c: &mut Cell) {
     };
     if run {
         if s[2] < running {
-            s[1] += TICK_MS;
+            s[1] = s[1].saturating_add(TICK_MS);
             let (ms, to) = point(s[2]);
             if s[1] < ms {
                 let frac = (i64::from(s[1]) << 32) / i64::from(ms.max(1));
-                s[0] = s[3] + ((frac * i64::from(to - s[3])) >> 32) as i32;
+                let diff = i128::from(to) - i128::from(s[3]);
+                s[0] = (i128::from(s[3]) + ((i128::from(frac) * diff) >> 32))
+                    .clamp(i128::from(i32::MIN), i128::from(i32::MAX))
+                    as i32;
             } else {
                 s[1] = 0;
                 s[3] = to;
@@ -1298,7 +1488,7 @@ fn envelope(n: &Node, c: &mut Cell) {
             s[0] = 0;
         }
     }
-    c.step = i64::from(gate);
+    c.step = i128::from(gate);
 }
 
 /// The timer (`0x34d300`): input 0 rising restarts it; output 0 pulses
@@ -1325,7 +1515,7 @@ fn timer(n: &Node, c: &mut Cell) {
     }
     s[2] = gate;
     if s[1] >= 0 {
-        s[1] += TICK_MS;
+        s[1] = s[1].saturating_add(TICK_MS);
     }
 }
 
@@ -1343,8 +1533,12 @@ fn lfo(n: &Node, c: &mut Cell) {
     c.state[0] = match wave {
         0 => {
             let sin = ((phase as f64 / 65536.0 * std::f64::consts::TAU).sin() * 65536.0) as i64;
-            let v = ((sin * i64::from(depth)) >> 16) as i32;
-            if uni { (v + depth) >> 1 } else { v }
+            let v = (sin * i64::from(depth)) >> 16;
+            if uni {
+                ((v + i64::from(depth)) >> 1) as i32
+            } else {
+                v as i32
+            }
         }
         1 => {
             if phase > 0x7fff {
@@ -1352,11 +1546,13 @@ fn lfo(n: &Node, c: &mut Cell) {
             } else if uni {
                 0
             } else {
-                -depth
+                depth.saturating_neg()
             }
         }
-        2 if uni => ((u64::from(phase) * depth as u64) >> 16) as i32,
-        2 => (((u64::from(phase) * depth as u64) >> 15) as i32).wrapping_sub(depth),
+        2 if uni => ((i64::from(phase) * i64::from(depth)) >> 16)
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+        2 => (((i64::from(phase) * i64::from(depth)) >> 15) - i64::from(depth))
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
         3 => {
             let tri = if phase < 0x8000 {
                 phase
@@ -1365,9 +1561,10 @@ fn lfo(n: &Node, c: &mut Cell) {
             } as i64
                 * i64::from(depth);
             if uni {
-                (tri >> 15) as i32
+                (tri >> 15).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
             } else {
-                ((tri >> 14) as i32) - depth
+                ((tri >> 14) - i64::from(depth)).clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+                    as i32
             }
         }
         _ => c.state[0],
@@ -1385,8 +1582,10 @@ fn ramp(c: &mut Cell) {
     }
     // state: [1] the time set, [2] the start, [3] the target set.
     if target == c.state[3] && time == c.state[1] {
-        c.acc += c.step.wrapping_mul(i64::from(speed));
-        let v = (c.acc >> 36) as i32;
+        c.acc = c
+            .acc
+            .saturating_add(c.step.saturating_mul(i128::from(speed)));
+        let v = (c.acc >> 36).clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32;
         c.state[0] = if target <= out {
             v.max(target)
         } else {
@@ -1395,13 +1594,14 @@ fn ramp(c: &mut Cell) {
         return;
     }
     c.state[2] = out;
-    c.acc = i64::from(out) << 36;
+    c.acc = i128::from(out) << 36;
     c.state[3] = target;
     c.state[1] = time;
     if time < 1 {
         c.state[0] = target;
     } else {
-        c.step = ((i64::from(target - out) * i64::from(TICK_MS)) << 24) / i64::from(time);
+        c.step = (((i128::from(target) - i128::from(out)) * i128::from(TICK_MS)) << 24)
+            / i128::from(time);
     }
 }
 
@@ -1586,5 +1786,222 @@ mod tests {
         };
         let mut rc = Cell::default();
         e.random_pick(&rand_node, &mut rc);
+    }
+
+    #[test]
+    fn run_sends_drains_iteratively_and_caps_at_64() {
+        struct NoMixer;
+        impl Mixer for NoMixer {
+            fn start(&mut self, _: usize, _: Sound, _: VoiceParams) -> Option<u32> {
+                None
+            }
+            fn update(&mut self, _: u32, _: VoiceParams) {}
+            fn stop(&mut self, _: u32) {}
+            fn position(&mut self, _: u32) -> Option<(u32, u32)> {
+                None
+            }
+        }
+        let mut e = Engine::new(
+            EventMap {
+                param_actions: vec![],
+                start_actions: vec![],
+                events: vec![EventDef::default()],
+                globals: vec![],
+            },
+            1,
+        );
+        for _ in 0..200 {
+            e.sends.push_back(vec![0]);
+        }
+        e.run_sends();
+        assert_eq!(e.sends.len(), 136);
+        // Verify fire() calls run_sends iteratively without recursing.
+        let _ = e.fire(&[0], &mut NoMixer);
+        assert_eq!(e.sends.len(), 72);
+    }
+
+    #[test]
+    fn node_math_loops_shuffle_and_envelope_handle_extremes() {
+        struct NoMixer;
+        impl Mixer for NoMixer {
+            fn start(&mut self, _: usize, _: Sound, _: VoiceParams) -> Option<u32> {
+                None
+            }
+            fn update(&mut self, _: u32, _: VoiceParams) {}
+            fn stop(&mut self, _: u32) {}
+            fn position(&mut self, _: u32) -> Option<(u32, u32)> {
+                None
+            }
+        }
+        let mut e = Engine::new(
+            EventMap {
+                param_actions: vec![],
+                start_actions: vec![],
+                events: vec![],
+                globals: vec![],
+            },
+            42,
+        );
+        let mk = |k, words, table| Node {
+            kind: k,
+            hash: 0,
+            inputs: 2,
+            outputs: vec![],
+            words,
+            table,
+        };
+
+        // COUNTER wrap at i32::MIN / i32::MAX (v outside [lo, hi] triggers step).
+        let counter_down = mk(kind::COUNTER, vec![i32::MIN, i32::MAX - 1, 0], vec![]);
+        let mut c = Cell {
+            inputs: vec![1, i32::MAX],
+            state: [i32::MIN, 0, 0, 0, 0, 0, 0, 0],
+            ..Cell::default()
+        };
+        e.step(0, &[], &counter_down, &mut c, &mut NoMixer);
+        assert_eq!(c.state[0], i32::MAX - 1);
+
+        let counter_up = mk(kind::COUNTER, vec![i32::MIN + 1, i32::MAX, 1], vec![]);
+        let mut cu = Cell {
+            inputs: vec![1, i32::MIN],
+            state: [i32::MAX, 0, 0, 0, 0, 0, 0, 0],
+            ..Cell::default()
+        };
+        e.step(0, &[], &counter_up, &mut cu, &mut NoMixer);
+        assert_eq!(cu.state[0], i32::MIN + 1);
+
+        // DEMUX, SUB, TABLE16, LOOKUP, SUM/SCALE/MAX/MIN with huge bounds.
+        let demux = mk(kind::DEMUX, vec![1], vec![]);
+        let mut dc = Cell {
+            inputs: vec![i32::MIN, 9],
+            extra: vec![1],
+            ..Cell::default()
+        };
+        e.step(0, &[], &demux, &mut dc, &mut NoMixer);
+        assert_eq!(dc.extra, vec![0]);
+
+        let sub = mk(kind::SUB, vec![i32::MIN], vec![]);
+        let mut sc = Cell {
+            inputs: vec![i32::MIN, 1],
+            ..Cell::default()
+        };
+        e.step(0, &[], &sub, &mut sc, &mut NoMixer);
+        assert_eq!(sc.state[0], i32::MAX);
+
+        let table16 = mk(
+            kind::TABLE16,
+            vec![0, (i16::MIN as i32) << 16 | 4, i16::MAX as i32],
+            vec![10, 20, 30, 40],
+        );
+        let mut tc = Cell {
+            inputs: vec![i32::MAX],
+            ..Cell::default()
+        };
+        e.step(0, &[], &table16, &mut tc, &mut NoMixer);
+
+        let lookup = mk(kind::LOOKUP, vec![0, i32::MAX, i32::MIN, i32::MAX], vec![7]);
+        let mut lc = Cell {
+            inputs: vec![i32::MAX],
+            ..Cell::default()
+        };
+        e.step(0, &[], &lookup, &mut lc, &mut NoMixer);
+
+        let sum = mk(kind::SUM, vec![i32::MAX, i32::MAX], vec![]);
+        let mut sumc = Cell {
+            inputs: vec![2, 3],
+            ..Cell::default()
+        };
+        e.step(0, &[], &sum, &mut sumc, &mut NoMixer);
+        assert_eq!(sumc.state[0], 5);
+
+        let scale = mk(kind::SCALE, vec![1, i32::MAX], vec![]);
+        let mut scalec = Cell {
+            inputs: vec![5, 2],
+            ..Cell::default()
+        };
+        e.step(0, &[], &scale, &mut scalec, &mut NoMixer);
+        assert_eq!(scalec.state[0], 0);
+
+        let min_node = mk(kind::MIN, vec![i32::MAX], vec![]);
+        let mut minc = Cell {
+            inputs: vec![5, 2],
+            ..Cell::default()
+        };
+        e.step(0, &[], &min_node, &mut minc, &mut NoMixer);
+        assert_eq!(minc.state[0], 0);
+
+        // Envelope & timer & LFO & ramp at signed extremes.
+        let env = mk(
+            kind::ENVELOPE,
+            vec![0, (1 << 16) | 1, i32::MIN],
+            vec![i32::MAX, i32::MAX],
+        );
+        let mut ec = Cell {
+            inputs: vec![1],
+            state: [i32::MIN, i32::MAX - 1, 0, i32::MIN, 0, 0, 0, 0],
+            step: 1,
+            ..Cell::default()
+        };
+        envelope(&env, &mut ec);
+        assert_eq!(ec.state[2], 1);
+
+        let tmr = mk(kind::TIMER, vec![i32::MAX], vec![]);
+        let mut tmc = Cell {
+            inputs: vec![1, i32::MAX],
+            state: [0, i32::MAX - 1, 1, 0, 0, 0, 0, 0],
+            ..Cell::default()
+        };
+        timer(&tmr, &mut tmc);
+        assert_eq!(tmc.state[1], i32::MAX);
+        timer(&tmr, &mut tmc);
+        assert_eq!(tmc.state[0], 1);
+
+        for wave in 0..=3i32 {
+            for uni in [0i32, 1i32] {
+                let lfo_node = mk(kind::LFO, vec![wave | (uni << 16)], vec![]);
+                let mut lfc = Cell {
+                    inputs: vec![10, i32::MIN],
+                    ..Cell::default()
+                };
+                lfo(&lfo_node, &mut lfc);
+            }
+        }
+
+        let mut rc = Cell {
+            inputs: vec![1, 0x1000, i32::MAX],
+            state: [i32::MIN, 0, 0, 0, 0, 0, 0, 0],
+            ..Cell::default()
+        };
+        ramp(&mut rc);
+        ramp(&mut rc);
+        assert_eq!(rc.state[0], i32::MAX);
+
+        // Shuffle mode 2 resets consistently across i16::MAX wrap and negative bounds.
+        let shuffle = mk(kind::RANDOM, vec![-5, -3, 0, 2], vec![]);
+        let mut shc = Cell {
+            state: [-5, 0, i32::from(i16::MAX), 0, 0, 0, 0, 0],
+            extra: vec![i32::from(i16::MAX); 3],
+            ..Cell::default()
+        };
+        e.random_pick(&shuffle, &mut shc);
+        assert!((-5..=-3).contains(&shc.state[0]));
+        assert_eq!(shc.state[2], 1);
+        assert_eq!(shc.extra.iter().filter(|&&v| v == 1).count(), 1);
+    }
+
+    #[test]
+    fn event_map_rejects_aliased_list_amplification() {
+        let mut data = vec![0u8; 0x100];
+        data[0..2].copy_from_slice(b"AE");
+        // 100 globals all pointing to the same {offset=0x40, count=30000} list (> MAX_PARSED_ELEMENTS).
+        data[0x0e..0x10].copy_from_slice(&100u16.to_le_bytes());
+        data[0x1c..0x20].copy_from_slice(&0x20u32.to_le_bytes());
+        data.resize(0x20 + 100 * 8 + 4 * 30_000, 0);
+        for k in 0..100usize {
+            let o = 0x20 + k * 8;
+            data[o..o + 4].copy_from_slice(&(0x20u32 + 800).to_le_bytes());
+            data[o + 4..o + 6].copy_from_slice(&30_000i16.to_le_bytes());
+        }
+        assert!(EventMap::parse(&data).is_err());
     }
 }

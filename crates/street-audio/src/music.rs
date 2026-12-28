@@ -59,13 +59,29 @@ pub const TITLE_SONG: &str = "/MUSIC/FE_MUSIC/INTRO.ASF";
 
 pub const PATHSONG: &str = "/CSCRIPTS/PATHSONG.CFG";
 
+fn strip_comment(line: &str) -> &str {
+    let mut in_quote = false;
+    let bytes = line.as_bytes();
+    for i in 0..bytes.len() {
+        match bytes[i] {
+            b'"' => in_quote = !in_quote,
+            b'/' if !in_quote && bytes.get(i + 1) == Some(&b'/') => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
 /// Parses `PATHSONG.CFG`: lines `pathsong <folder> <flags> "title" "artist"
 /// "album"`; `//` starts a comment.
 pub fn songs(cfg: &str) -> Vec<Song> {
     let mut out = Vec::new();
     for line in cfg.lines() {
-        let line = line.split("//").next().unwrap_or("").trim();
-        let Some(rest) = line.strip_prefix("pathsong") else {
+        let line = strip_comment(line).trim();
+        let Some(rest) = line
+            .strip_prefix("pathsong")
+            .filter(|r| r.starts_with(char::is_whitespace))
+        else {
             continue;
         };
         let mut words = rest.split_whitespace();
@@ -101,5 +117,17 @@ mod tests {
             ("Get Up", "Someone")
         );
         assert_eq!(s[0].main(), "/MUSIC/GETUP/MAIN.MUS");
+    }
+
+    #[test]
+    fn ignores_prefix_lookalikes_and_preserves_slashes_in_quotes() {
+        let cfg = "pathsong2 bad 1 \"a\" \"b\" \"c\"\n\
+                   pathsong ok 7 \"A//B\" \"C // D\" \"E\" // trailing\n";
+        let s = songs(cfg);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].folder, "ok");
+        assert_eq!(s[0].title, "A//B");
+        assert_eq!(s[0].artist, "C // D");
+        assert_eq!(s[0].album, "E");
     }
 }

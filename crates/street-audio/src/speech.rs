@@ -645,8 +645,11 @@ fn gather(h: &SpeechHeader, branch: &EventBranch, packet: &Packet, sub: Option<u
     }
     let mut fresh = Vec::new();
     let mut oldest: Option<(usize, usize)> = None;
-    for (i, (_, metadata)) in h.lines.iter().enumerate() {
-        if !line_passes(branch, packet, metadata) || !h.enabled_for(i, sub) {
+    for (i, &(base, ref metadata)) in h.lines.iter().enumerate() {
+        if checked_line_start(base, sub, h.span).is_none()
+            || !line_passes(branch, packet, metadata)
+            || !h.enabled_for(i, sub)
+        {
             continue;
         }
         let age = h.age(i);
@@ -1155,6 +1158,48 @@ pub struct SelectedPlayerLine {
     pub choice: Choice,
 }
 
+fn build_player_maps(
+    headers: &HeaderTable,
+) -> (
+    BTreeMap<u16, Vec<PlayerLine>>,
+    BTreeMap<u16, Vec<PlayerLine>>,
+) {
+    let mut voices = BTreeMap::new();
+    let mut shot_voices = BTreeMap::new();
+    for h in &headers.headers {
+        let is_shot = match h.kind {
+            0x2002 => false,
+            0x2003 => true,
+            _ => continue,
+        };
+        let lines = h
+            .lines
+            .iter()
+            .map(|(start, metadata)| {
+                let start = u16::try_from(start >> 8).ok();
+                PlayerLine {
+                    category: metadata.first().copied().unwrap_or(0xff),
+                    mood: metadata.get(1).copied().unwrap_or(0xff),
+                    start: start.unwrap_or(u16::MAX),
+                    stream: start.and_then(|start| {
+                        if is_shot {
+                            crate::speech_lookup::lookup_shot(h.id, start)
+                        } else {
+                            crate::speech_lookup::lookup(h.id, start)
+                        }
+                    }),
+                }
+            })
+            .collect();
+        if is_shot {
+            shot_voices.entry(h.id).or_insert(lines);
+        } else {
+            voices.entry(h.id).or_insert(lines);
+        }
+    }
+    (voices, shot_voices)
+}
+
 impl PlayerSpeech {
     /// Reads the voices' headers (a `c0 fb` archive) and the event, and
     /// resolves each line with the game's per-voice lookup (`0x1af230`,
@@ -1167,37 +1212,7 @@ impl PlayerSpeech {
     pub fn load<R: Read + Seek>(iso: &mut Iso<R>) -> Result<Self> {
         let headers = HeaderTable::parse(&iso.read(PLAYER_HEADERS)?, 0)?;
         let event = SpeechEvent::parse(&iso.read(PLAYER_EVENTS)?, PLAYER_EVENT)?;
-        let mut voices = BTreeMap::new();
-        let mut shot_voices = BTreeMap::new();
-        for h in &headers.headers {
-            let is_shot = match h.kind {
-                0x2002 => false,
-                0x2003 => true,
-                _ => continue,
-            };
-            let lines = h
-                .lines
-                .iter()
-                .filter_map(|(start, metadata)| {
-                    let start = u16::try_from(start >> 8).ok()?;
-                    Some(PlayerLine {
-                        category: metadata.first().copied().unwrap_or(0xff),
-                        mood: metadata.get(1).copied().unwrap_or(0xff),
-                        start,
-                        stream: if is_shot {
-                            crate::speech_lookup::lookup_shot(h.id, start)
-                        } else {
-                            crate::speech_lookup::lookup(h.id, start)
-                        },
-                    })
-                })
-                .collect();
-            if is_shot {
-                shot_voices.insert(h.id, lines);
-            } else {
-                voices.insert(h.id, lines);
-            }
-        }
+        let (voices, shot_voices) = build_player_maps(&headers);
         Ok(PlayerSpeech {
             voices,
             shot_voices,
@@ -1257,8 +1272,9 @@ impl PlayerSpeech {
             .choose(&request.packet(), &self.headers, random)?;
         let header = &self.headers.headers[choice.header];
         let (catalog, lines) = match header.kind {
+            0x2002 => (PlayerCatalog::Action, self.voices.get(&header.id)?),
             0x2003 => (PlayerCatalog::Shot, self.shot_voices.get(&header.id)?),
-            _ => (PlayerCatalog::Action, self.voices.get(&header.id)?),
+            _ => return None,
         };
         Some(SelectedPlayerLine {
             catalog,
@@ -2557,5 +2573,113 @@ mod tests {
         let taken = q.service(0, post_wrap + 1).expect("should serve newer");
         assert_eq!(taken.packet[0], 2);
         assert!(q.is_empty(), "pre-wrap older request should be superseded");
+    }
+
+    #[test]
+    fn player_maps_keep_line_indices_and_first_duplicate_and_gather_skips_overflow() {
+        let mk_header = |kind, id, lines: Vec<(u32, Vec<u8>)>| SpeechHeader {
+            name: "test.hdr".into(),
+            kind,
+            id,
+            slot: 0,
+            columns: vec![u32::MAX; 2],
+            enabled: vec![true; lines.len()],
+            lines,
+            ring: Vec::new(),
+            cursor: 0,
+            partitions: None,
+            sub_keys: 0,
+            sub_enabled: Vec::new(),
+            span: 10,
+        };
+        let (voices, _) = build_player_maps(&HeaderTable {
+            headers: vec![
+                mk_header(
+                    0x2002,
+                    1,
+                    vec![(u32::from(u16::MAX) << 9, vec![1, 2]), (0x0100, vec![3, 4])],
+                ),
+                mk_header(0x2002, 1, vec![(0x0200, vec![5, 6])]),
+            ],
+        });
+        let lines = voices.get(&1).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].stream, None);
+        assert_eq!(
+            (lines[1].category, lines[1].mood, lines[1].start),
+            (3, 4, 1)
+        );
+
+        // gather() skips overflowing line starts before RNG selection.
+        let h = mk_header(0x2002, 1, vec![(u32::MAX - 1, vec![]), (100, vec![])]);
+        let ev = SpeechEvent {
+            id: 1,
+            hold: 0,
+            priority: 1,
+            chance: 100,
+            word_predicates: Vec::new(),
+            repeat: 0,
+            branches: vec![EventBranch {
+                weight: 1,
+                chance: 100,
+                word_masks: Vec::new(),
+                kind: 0x2002,
+                key_type: 2,
+                key_word: 1,
+                masks: Vec::new(),
+                selectors: Vec::new(),
+            }],
+        };
+        let mut table = HeaderTable { headers: vec![h] };
+        table.headers[0].sub_keys = 5;
+        table.headers[0].sub_enabled = vec![true; 10];
+        let mut rng_before = PlayerSelectorRandom::new(0);
+        let mut rng_after = rng_before.clone();
+        let mut pkt = [0u32; 20];
+        pkt[1] = 2;
+        let choice = ev.choose(&pkt, &table, &mut rng_after).unwrap();
+        assert_eq!(choice.line, 1);
+        assert_eq!(choice.start, 120);
+        // If only overflowing lines exist, choose() returns None without consuming keyed draw.
+        let mut only_bad = HeaderTable {
+            headers: vec![mk_header(0x2002, 1, vec![(u32::MAX - 1, vec![])])],
+        };
+        only_bad.headers[0].sub_keys = 5;
+        only_bad.headers[0].sub_enabled = vec![true; 5];
+        let mut rng_a = PlayerSelectorRandom::new(0);
+        let _ = ev.order(&mut rng_a); // branch order draw
+        let _ = rng_a.mode0_index(100, u16::MAX); // branch chance draw only
+        rng_before = PlayerSelectorRandom::new(0);
+        assert!(ev.choose(&pkt, &only_bad, &mut rng_before).is_none());
+        assert_eq!(rng_before, rng_a);
+
+        // Unexpected header kind is rejected by select_request.
+        let ps = PlayerSpeech {
+            voices,
+            shot_voices: BTreeMap::new(),
+            headers: HeaderTable {
+                headers: vec![mk_header(0x9999, 1, vec![(0x0100, vec![])])],
+            },
+            event: Some(SpeechEvent {
+                branches: vec![EventBranch {
+                    kind: 0x9999,
+                    key_type: 0,
+                    ..ev.branches[0].clone()
+                }],
+                ..ev
+            }),
+        };
+        assert!(
+            ps.select_request(
+                PlayerRequest {
+                    voice: 1,
+                    category_mask: 0,
+                    shot_mask: 0,
+                    action_mask: 0,
+                },
+                &mut PlayerSelectorRandom::new(0),
+            )
+            .is_none()
+        );
     }
 }

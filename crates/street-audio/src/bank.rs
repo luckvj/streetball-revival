@@ -118,6 +118,23 @@ impl Bank {
             Codec::EaXa => adpcm::EA_XA_FRAME,
             Codec::Vag => adpcm::VAG_FRAME,
         };
+        let total = n
+            .checked_mul(usize::from(p.channels))
+            .ok_or_else(|| Error::Format(format!("bank sound {i} sample buffer overflow")))?;
+        if p.channels > 1 {
+            let max_bank_samples = self
+                .data
+                .len()
+                .saturating_sub(self.base)
+                .saturating_div(frame_bytes)
+                .saturating_add(2 * usize::from(p.channels))
+                .saturating_mul(adpcm::FRAME_SAMPLES);
+            if total > max_bank_samples {
+                return Err(Error::Format(format!(
+                    "bank sound {i} cumulative sample count {total} exceeds bank buffer"
+                )));
+            }
+        }
         let mut chans = Vec::with_capacity(p.channels as usize);
         for c in 0..p.channels {
             let off = p.data_offset(c).ok_or_else(|| {
@@ -219,6 +236,29 @@ mod tests {
             data: vec![0u8; 32],
             base: 0,
             sounds: vec![Some(bad_ch)],
+        };
+        assert!(bank.clip(0).is_err());
+    }
+
+    #[test]
+    fn clip_rejects_aliased_multichannel_amplification() {
+        let mut tags = std::collections::BTreeMap::new();
+        for c in 0..8u8 {
+            tags.insert(0x88 + c, 0);
+        }
+        // 160-byte bank fits 10 VAG frames (~336 samples with padding) once, not 8x.
+        let patch = Patch {
+            channels: 8,
+            rate: 22050,
+            samples: 336,
+            codec: Codec::Vag,
+            looping: None,
+            tags,
+        };
+        let bank = Bank {
+            data: vec![0u8; 160],
+            base: 0,
+            sounds: vec![Some(patch)],
         };
         assert!(bank.clip(0).is_err());
     }

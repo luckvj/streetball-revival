@@ -126,14 +126,22 @@ pub mod event {
     pub const END: u8 = 15;
 }
 
+const MAX_MPF_ENTRIES: usize = 1 << 20;
+
 fn u16_at(d: &[u8], at: usize) -> Result<u16> {
-    d.get(at..at + 2)
+    let end = at
+        .checked_add(2)
+        .ok_or_else(|| Error::Format(format!("PFDx: u16 at {at:#x} overflows")))?;
+    d.get(at..end)
         .map(|b| u16::from_le_bytes([b[0], b[1]]))
         .ok_or_else(|| Error::Format(format!("PFDx: u16 at {at:#x} past the end")))
 }
 
 fn u32_at(d: &[u8], at: usize) -> Result<u32> {
-    d.get(at..at + 4)
+    let end = at
+        .checked_add(4)
+        .ok_or_else(|| Error::Format(format!("PFDx: u32 at {at:#x} overflows")))?;
+    d.get(at..end)
         .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
         .ok_or_else(|| Error::Format(format!("PFDx: u32 at {at:#x} past the end")))
 }
@@ -145,18 +153,37 @@ impl Map {
         }
         let (tracks, sections, events, routers) = (d[0x0d], d[0x0e], d[0x0f], d[0x10]);
         let count = usize::from(u16_at(d, 0x12)?);
+        let header_end = count
+            .checked_mul(2)
+            .and_then(|n| 0x24usize.checked_add(n))
+            .filter(|&e| e <= d.len())
+            .ok_or_else(|| Error::Format("PFDx: node offset table past the end".into()))?;
         let offsets: Vec<usize> = (0..count)
             .map(|k| u16_at(d, 0x24 + 2 * k).map(|w| usize::from(w) * 4))
             .collect::<Result<_>>()?;
         let mut nodes = Vec::with_capacity(count);
-        let mut end = 0;
+        let mut end = header_end;
         for &at in &offsets {
+            if at < header_end {
+                return Err(Error::Format("PFDx: node offset overlaps header".into()));
+            }
             let w0 = u32_at(d, at)?;
-            let w1 = u32_at(d, at + 4)?;
+            let w1_at = at
+                .checked_add(4)
+                .ok_or_else(|| Error::Format("PFDx: node offset overflows".into()))?;
+            let w1 = u32_at(d, w1_at)?;
             let n = (w1 >> 8 & 0x1f) as usize;
+            let body_end = at
+                .checked_add(12)
+                .ok_or_else(|| Error::Format("PFDx: node offset overflows".into()))?;
+            let node_end = n
+                .checked_mul(4)
+                .and_then(|b| body_end.checked_add(b))
+                .filter(|&e| e <= d.len())
+                .ok_or_else(|| Error::Format("PFDx: node branches past the end".into()))?;
             let branches = (0..n)
                 .map(|k| {
-                    let w = u32_at(d, at + 12 + 4 * k)?;
+                    let w = u32_at(d, body_end + 4 * k)?;
                     Ok(Branch {
                         low: w as u8 as i8,
                         high: (w >> 8) as u8 as i8,
@@ -164,7 +191,7 @@ impl Map {
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
-            end = end.max(at + 12 + 4 * n);
+            end = end.max(node_end);
             nodes.push(Node {
                 segment: w0 as u16,
                 track: (w0 >> 16) as u8,
@@ -177,15 +204,27 @@ impl Map {
             });
         }
         // The event table follows the nodes, then the routers on a word.
-        let size = usize::from(tracks) * usize::from(events) * usize::from(sections);
+        let size = usize::from(tracks)
+            .checked_mul(usize::from(events))
+            .and_then(|n| n.checked_mul(usize::from(sections)))
+            .ok_or_else(|| Error::Format("PFDx: event table overflows".into()))?;
+        let table_end = end
+            .checked_add(size)
+            .ok_or_else(|| Error::Format("PFDx: event table overflows".into()))?;
         let table = d
-            .get(end..end + size)
+            .get(end..table_end)
             .ok_or_else(|| Error::Format("PFDx: event table past the end".into()))?
             .to_vec();
-        let mut at = (end + size).next_multiple_of(4);
-        let routers = (0..routers)
+        let mut at = table_end
+            .checked_next_multiple_of(4)
+            .ok_or_else(|| Error::Format("PFDx: router offset overflows".into()))?;
+        let routers = (0..usize::from(routers))
             .map(|k| {
-                let w = u32_at(d, at + 4 * usize::from(k))?;
+                let off = k
+                    .checked_mul(4)
+                    .and_then(|b| at.checked_add(b))
+                    .ok_or_else(|| Error::Format("PFDx: router offset overflows".into()))?;
+                let w = u32_at(d, off)?;
                 let node = (w >> 16) as u16;
                 Ok(Router {
                     flags: (w >> 8) as u8,
@@ -193,15 +232,46 @@ impl Map {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        at += 4 * routers.len();
+        at = routers
+            .len()
+            .checked_mul(4)
+            .and_then(|b| at.checked_add(b))
+            .ok_or_else(|| Error::Format("PFDx: transition offset overflows".into()))?;
         // The transition lists: offsets up to the first list's start.
-        let first = u32_at(d, at)? as usize * 4;
-        let marks: Vec<usize> = (0..(first.saturating_sub(at)) / 4)
-            .map(|k| u32_at(d, at + 4 * k).map(|w| w as usize * 4))
+        let first = (u32_at(d, at)? as usize)
+            .checked_mul(4)
+            .ok_or_else(|| Error::Format("PFDx: transition offset overflows".into()))?;
+        if first < at || first > d.len() || !(first - at).is_multiple_of(4) {
+            return Err(Error::Format(
+                "PFDx: invalid transition table offset".into(),
+            ));
+        }
+        let mark_count = (first - at) / 4;
+        if mark_count == 0 {
+            return Err(Error::Format("PFDx: no transition table".into()));
+        }
+        let marks: Vec<usize> = (0..mark_count)
+            .map(|k| {
+                let off = (u32_at(d, at + 4 * k)? as usize)
+                    .checked_mul(4)
+                    .ok_or_else(|| Error::Format("PFDx: transition mark overflows".into()))?;
+                if off > d.len() || !off.is_multiple_of(4) {
+                    return Err(Error::Format("PFDx: transition mark out of bounds".into()));
+                }
+                Ok(off)
+            })
             .collect::<Result<_>>()?;
+        let mut budget = MAX_MPF_ENTRIES;
         let transitions = marks
             .windows(2)
             .map(|w| {
+                if w[1] < w[0] || !(w[1] - w[0]).is_multiple_of(4) {
+                    return Err(Error::Format("PFDx: invalid transition span".into()));
+                }
+                let entries = (w[1] - w[0]) / 4;
+                budget = budget
+                    .checked_sub(entries)
+                    .ok_or_else(|| Error::Format("PFDx: transition table too large".into()))?;
                 (w[0]..w[1])
                     .step_by(4)
                     .map(|p| u32_at(d, p).map(|v| ((v >> 16) as u16, v as u16)))
@@ -213,10 +283,29 @@ impl Map {
             .last()
             .ok_or_else(|| Error::Format("PFDx: no transition table".into()))?;
         let per_track: Vec<usize> = (0..=usize::from(tracks))
-            .map(|k| u32_at(d, start + 4 * k).map(|w| w as usize * 4))
+            .map(|k| {
+                let slot = k
+                    .checked_mul(4)
+                    .and_then(|b| start.checked_add(b))
+                    .ok_or_else(|| Error::Format("PFDx: segment table offset overflows".into()))?;
+                let off = (u32_at(d, slot)? as usize)
+                    .checked_mul(4)
+                    .ok_or_else(|| Error::Format("PFDx: segment offset overflows".into()))?;
+                if off > d.len() || !off.is_multiple_of(4) {
+                    return Err(Error::Format("PFDx: segment offset out of bounds".into()));
+                }
+                Ok(off)
+            })
             .collect::<Result<_>>()?;
         let mut segments = Vec::new();
         for (track, w) in per_track.windows(2).enumerate() {
+            if w[1] < w[0] || !(w[1] - w[0]).is_multiple_of(8) {
+                return Err(Error::Format("PFDx: invalid segment span".into()));
+            }
+            let entries = (w[1] - w[0]) / 8;
+            budget = budget
+                .checked_sub(entries)
+                .ok_or_else(|| Error::Format("PFDx: segment table too large".into()))?;
             for p in (w[0]..w[1]).step_by(8) {
                 let (at, millis) = (u32_at(d, p)?, u32_at(d, p + 4)?);
                 let at = if track == 0 {
@@ -246,6 +335,9 @@ impl Map {
 
     /// The router for `event` on `track` (section 0).
     pub fn router(&self, track: u8, event: u8) -> Option<Router> {
+        if event >= self.events {
+            return None;
+        }
         let at = (usize::from(track) * usize::from(self.events) + usize::from(event))
             * usize::from(self.sections);
         self.table
@@ -493,7 +585,11 @@ impl Player {
         state.playing = target;
         match target {
             Some(n) => Cue::Play(n),
-            None => Cue::Stop,
+            None => {
+                state.after = None;
+                state.walk.counts.clear();
+                Cue::Stop
+            }
         }
     }
 }
@@ -631,5 +727,52 @@ mod tests {
         d[6] = 1; // tracks
         // table offsets left minimal; verify parse rejects bad offset cleanly
         assert!(Map::parse(&d).is_err());
+    }
+
+    #[test]
+    fn router_rejects_event_past_track_row_and_stop_clears_counts() {
+        let mut m = map();
+        m.tracks = 2;
+        m.events = 1;
+        m.table = vec![0, 1];
+        assert_eq!(m.router(0, 1), None);
+        assert_eq!(m.router(1, 0), Some(m.routers[1]));
+
+        let mut p = Player::new(map(), 7);
+        p.map.nodes[1].repeat = 2;
+        p.tracks[0].walk.counts.push((1, 2));
+        p.map.routers[1].node = None;
+        p.map.routers[1].flags = 0x40;
+        p.event(1);
+        assert_eq!(p.next(0), Cue::Stop);
+        assert!(p.tracks[0].walk.counts.is_empty());
+    }
+
+    #[test]
+    fn parse_rejects_header_overlap_and_reversed_transition_ranges() {
+        let mut d = vec![0u8; 0x60];
+        d[0..4].copy_from_slice(b"xDFP");
+        d[4] = 3;
+        d[5] = 4;
+        d[0x0d] = 1;
+        d[0x0e] = 1;
+        d[0x0f] = 1;
+        d[0x12..0x14].copy_from_slice(&1u16.to_le_bytes());
+        // Node offset 0 overlaps header.
+        d[0x24..0x26].copy_from_slice(&0u16.to_le_bytes());
+        assert!(Map::parse(&d).is_err());
+
+        // Zero nodes, reversed transition marks (mark0 = 0x2c, mark1 = 0x28).
+        let mut rev = vec![0u8; 0x40];
+        rev[0..4].copy_from_slice(b"xDFP");
+        rev[4] = 3;
+        rev[5] = 4;
+        rev[0x0d] = 1;
+        rev[0x0e] = 1;
+        rev[0x0f] = 0;
+        // table starts at 0x24 (empty), transition marks table at 0x24: [0x2c/4, 0x28/4].
+        rev[0x24..0x28].copy_from_slice(&(0x2cu32 / 4).to_le_bytes());
+        rev[0x28..0x2c].copy_from_slice(&(0x28u32 / 4).to_le_bytes());
+        assert!(Map::parse(&rev).is_err());
     }
 }

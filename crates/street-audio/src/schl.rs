@@ -37,30 +37,53 @@ pub struct Stream {
 }
 
 fn u32_at(data: &[u8], pos: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(data.get(pos..pos + 4)?.try_into().ok()?))
+    let end = pos.checked_add(4)?;
+    Some(u32::from_le_bytes(data.get(pos..end)?.try_into().ok()?))
 }
 
 impl Stream {
     /// The stream whose `SCHl` block is at `start`.
     pub fn at(data: &[u8], start: usize) -> Result<Self> {
-        if data.get(start..start + 4) != Some(b"SCHl") {
+        let tag_end = start
+            .checked_add(4)
+            .ok_or_else(|| Error::Format(format!("SCHl block at {start:#x} overflows")))?;
+        if data.get(start..tag_end) != Some(b"SCHl") {
             return Err(Error::Format(format!("no SCHl block at {start:#x}")));
         }
-        let size = u32_at(data, start + 4).unwrap_or(0) as usize;
+        let size = u32_at(data, tag_end)
+            .ok_or_else(|| Error::Format(format!("SCHl block at {start:#x} cut short")))?
+            as usize;
+        if size < 8 {
+            return Err(Error::Format(format!(
+                "SCHl block at {start:#x} has size {size}"
+            )));
+        }
+        let blocks = start
+            .checked_add(size)
+            .filter(|&end| end <= data.len())
+            .ok_or_else(|| Error::Format(format!("SCHl block at {start:#x} cut short")))?;
+        let payload_start = start
+            .checked_add(8)
+            .ok_or_else(|| Error::Format(format!("SCHl block at {start:#x} overflows")))?;
         let payload = data
-            .get(start + 8..)
+            .get(payload_start..blocks)
             .ok_or_else(|| Error::Format(format!("SCHl block at {start:#x} cut short")))?;
         let (patch, _) = Patch::parse(payload)?;
         if patch.codec != Codec::EaXa {
             return Err(Error::Format("SCHl stream is not XA".into()));
         }
-        let blocks = start + size.max(8);
         let mut pos = blocks;
-        while let (Some(tag), Some(len)) = (data.get(pos..pos + 4), u32_at(data, pos + 4)) {
+        while let Some(tag_end) = pos.checked_add(4) {
+            let (Some(tag), Some(len)) = (data.get(pos..tag_end), u32_at(data, tag_end)) else {
+                break;
+            };
             if len < 8 {
                 break;
             }
-            pos += len as usize;
+            let Some(next) = pos.checked_add(len as usize) else {
+                break;
+            };
+            pos = next;
             if tag == b"SCEl" {
                 break;
             }
@@ -114,8 +137,8 @@ impl Stream {
 /// Every stream in a file, in order.
 pub fn streams(data: &[u8]) -> Result<Vec<Stream>> {
     let mut out = Vec::new();
-    let mut pos = 0;
-    while pos + 8 <= data.len() {
+    let mut pos = 0usize;
+    while pos.checked_add(8).is_some_and(|e| e <= data.len()) {
         if &data[pos..pos + 4] == b"SCHl" {
             let s = Stream::at(data, pos)?;
             pos = s.end.max(pos + 8);
@@ -167,14 +190,22 @@ impl Reader {
             return false;
         }
         let data = &self.data;
-        while self.pos + 8 <= self.stream.end {
+        while self
+            .pos
+            .checked_add(8)
+            .is_some_and(|e| e <= self.stream.end)
+        {
             let tag = &data[self.pos..self.pos + 4];
             let len = u32_at(data, self.pos + 4).unwrap_or(0) as usize;
             if len < 8 {
+                self.pos = self.stream.end;
+                self.looping = false;
                 return false;
             }
             let here = self.pos;
             let Some(next_pos) = here.checked_add(len) else {
+                self.pos = self.stream.end;
+                self.looping = false;
                 return false;
             };
             self.pos = next_pos;
@@ -185,6 +216,8 @@ impl Reader {
                 continue;
             }
             let Some(n) = u32_at(data, here + 8) else {
+                self.pos = self.stream.end;
+                self.looping = false;
                 return false;
             };
             let n = n as usize;
@@ -192,23 +225,31 @@ impl Reader {
                 continue;
             }
             let Some(base) = here.checked_add(12 + 4 * ch) else {
+                self.pos = self.stream.end;
+                self.looping = false;
                 return false;
             };
-            let end = next_pos.min(data.len());
+            let end = next_pos.min(data.len()).min(self.stream.end);
             if base >= end {
                 continue;
             }
             // Each EA-XA frame is at least 15 bytes (1 header + 14 nibble bytes)
-            // for FRAME_SAMPLES samples; cap declared n to avoid OOM on crafted headers.
+            // for FRAME_SAMPLES samples; cap declared n across all channels so
+            // aliased offsets cannot amplify memory allocation.
             let max_n = end
                 .saturating_sub(base)
                 .saturating_div(15)
                 .saturating_add(1)
-                .saturating_mul(FRAME_SAMPLES);
+                .saturating_mul(FRAME_SAMPLES)
+                / ch;
             if n > max_n {
+                self.pos = self.stream.end;
+                self.looping = false;
                 return false;
             }
             let Some(total) = n.checked_mul(ch) else {
+                self.pos = self.stream.end;
+                self.looping = false;
                 return false;
             };
             self.block.clear();
@@ -324,5 +365,50 @@ mod tests {
         let mut reader = Reader::new(Arc::from(huge.clone()), huge_stream.clone(), false);
         assert_eq!(reader.next(), None);
         assert!(huge_stream.decode(&huge).samples.is_empty());
+    }
+
+    #[test]
+    fn schl_rejects_size_past_eof_and_stays_ended_after_bad_scdl() {
+        // Declared SCHl size runs past data.len(), with a PT payload sitting after it.
+        let mut bad = b"SCHl".to_vec();
+        bad.extend(128u32.to_le_bytes());
+        bad.extend([b'P', b'T', 5, 0, 0x85, 1, 0x10, 0xa0, 1, 0x0a, 0xff]);
+        assert!(Stream::at(&bad, 0).is_err());
+
+        // Short SCHl size must not let Patch::parse scan past block end into following bytes.
+        let mut short = b"SCHl".to_vec();
+        short.extend(12u32.to_le_bytes());
+        short.extend([b'P', b'T', 5, 0, 0x85, 1, 0x10, 0xa0, 1, 0x0a, 0xff]);
+        assert!(Stream::at(&short, 0).is_err());
+
+        // Bad SCDl followed by a valid SCDl must stay permanently ended (even when looping).
+        let mut data = Vec::new();
+        // First SCDl: 8 channels, declares n larger than total budget / 8.
+        data.extend(b"SCDl");
+        data.extend(80u32.to_le_bytes());
+        data.extend(200u32.to_le_bytes());
+        data.resize(80, 0);
+        // Valid-looking second SCDl after it.
+        let second = data.len();
+        data.extend(b"SCDl");
+        data.extend(64u32.to_le_bytes());
+        data.extend(1u32.to_le_bytes());
+        data.resize(second + 64, 0);
+        let s = Stream {
+            patch: Patch {
+                channels: 8,
+                rate: 22050,
+                samples: 10,
+                codec: Codec::EaXa,
+                looping: None,
+                tags: Default::default(),
+            },
+            start: 0,
+            blocks: 0,
+            end: data.len(),
+        };
+        let mut reader = Reader::new(Arc::from(data), s, true);
+        assert_eq!(reader.next(), None);
+        assert_eq!(reader.next(), None);
     }
 }
