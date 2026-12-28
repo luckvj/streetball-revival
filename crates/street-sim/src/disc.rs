@@ -87,14 +87,19 @@ impl World {
             ..data.staged.clone()
         };
         staged.validate()?;
-        self.gait = Some(Arc::new(GaitConfig {
+        let prev_gait = self.gait.replace(Arc::new(GaitConfig {
             profiles,
             ..data.gait.clone()
         }));
-        self.staged = Some(Arc::new(staged));
-        self.poses = Bank::Disc(data.poses.clone());
-        self.validate()
-            .map_err(|e| format!("the disc's data doesn't fit the match: {e}"))
+        let prev_staged = self.staged.replace(Arc::new(staged));
+        let prev_poses = std::mem::replace(&mut self.poses, Bank::Disc(data.poses.clone()));
+        if let Err(e) = self.validate() {
+            self.gait = prev_gait;
+            self.staged = prev_staged;
+            self.poses = prev_poses;
+            return Err(format!("the disc's data doesn't fit the match: {e}"));
+        }
+        Ok(())
     }
 }
 
@@ -119,5 +124,49 @@ impl World {
         }
         self.poses = original.poses.clone();
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gait_select::GaitProfile;
+    use crate::pose::{BONES, ClipData, Poses, SkeletonBone};
+    use crate::{Player, Rules};
+
+    #[test]
+    fn install_rolls_back_state_when_validation_fails() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![Player::new(0, [0.0, 0.0], 0.0)],
+            Rules::default(),
+            1,
+        );
+        w.set_match_values(vec![GaitProfile::default()], vec![1.0], vec![1.0]);
+        let before_gait = w.gait.clone();
+        let before_staged = w.staged.clone();
+        let skeleton = [SkeletonBone {
+            parent: None,
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        }; BONES];
+        let clip = ClipData {
+            raw_pose: false,
+            bones: Vec::new(),
+            rotations: vec![Vec::new()],
+            hinges: Vec::new(),
+            root: vec![[0.0; 3]],
+            states: vec![0],
+        };
+        let bad = Data {
+            poses: Arc::new(Poses::new(&skeleton, vec![clip], vec![Some((0, false))]).unwrap()),
+            gait: GaitConfig::default(),
+            staged: Config::default(),
+        };
+        w.ball.position[0] = f32::NAN;
+        assert!(w.install(&bad).is_err());
+        assert!(w.poses.is_missing());
+        assert_eq!(w.gait, before_gait);
+        assert_eq!(w.staged, before_staged);
     }
 }

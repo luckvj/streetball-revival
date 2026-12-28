@@ -495,3 +495,53 @@ impl World {
         input
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Phase, Player, Rules};
+
+    #[test]
+    fn restarts_clear_control_hold_and_same_team_snap_lowers_ready_flags() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                Player::new(0, [-10.0, 0.0], 0.0),
+                Player::new(0, [-12.0, 5.0], 0.0),
+                Player::new(0, [-12.0, -5.0], 0.0),
+                Player::new(1, [10.0, 0.0], 0.0),
+                Player::new(1, [12.0, 5.0], 0.0),
+                Player::new(1, [12.0, -5.0], 0.0),
+            ],
+            Rules::default(),
+            1,
+        );
+        w.control.hold = [true, true];
+        w.start_restart(0);
+        assert_eq!(w.control.hold, [false; 2]);
+        assert!(matches!(w.phase, Phase::DeadBall { team: 0, .. }));
+
+        // Same-team DeadBall snap must still lower ready flags and clear hold.
+        w.control.hold = [true, true];
+        w.ai.game.restart.ready = [true; 6];
+        w.snap_formation(0);
+        assert_eq!(w.control.hold, [false; 2]);
+        assert_eq!(w.ai.game.restart.ready, [false; 6]);
+
+        w.control.hold = [true, true];
+        w.launch_lesson(0, 0, false, &[]);
+        assert_eq!(w.control.hold, [false; 2]);
+
+        w.control.hold = [true, true];
+        w.inbound(0);
+        assert_eq!(w.control.hold, [false; 2]);
+
+        w.control.hold = [true, true];
+        w.restart_formation(0);
+        assert_eq!(w.control.hold, [false; 2]);
+
+        w.control.hold = [true, true];
+        w.start_opening_toss();
+        assert_eq!(w.control.hold, [false; 2]);
+    }
+}

@@ -240,7 +240,10 @@ impl Bracket {
         }
         let m = &mut self.rows[row];
         let played = (m.wins[0] | m.wins[1]).count_ones();
-        m.wins[side] |= 1 << played;
+        let Some(bit) = 1u8.checked_shl(played) else {
+            return;
+        };
+        m.wins[side] |= bit;
         let sides = m.sides;
         if self.decided(row) == Some(side) {
             let (winner, loser) = (sides[side], sides[1 - side]);
@@ -271,7 +274,7 @@ impl Bracket {
         for r in 0..=round.min(self.rounds().saturating_sub(1)) {
             for &row in self.round_rows(r) {
                 let row = usize::from(row);
-                loop {
+                for _ in 0..u8::BITS {
                     let m = self.rows[row];
                     if self.decided(row).is_some()
                         || m.sides.contains(&Entrant::You)
@@ -344,12 +347,18 @@ impl Bracket {
                 *side = match tag {
                     0 => Entrant::Empty,
                     1 => Entrant::You,
-                    2 => Entrant::Boss(v as u16),
+                    2 => Entrant::Boss(u16::try_from(v).ok()?),
                     3 => Entrant::Crew(v),
                     _ => return None,
                 };
             }
             let w = take(2)?;
+            let combined = w[0] | w[1];
+            let played = combined.count_ones();
+            let expected = (1u16 << played) - 1;
+            if w[0] & w[1] != 0 || u16::from(combined) != expected {
+                return None;
+            }
             m.wins = [w[0], w[1]];
         }
         Some((Bracket { kind, rows, rng }, at))
@@ -429,6 +438,32 @@ mod tests {
         let (back, used) = Bracket::decode(&bytes).unwrap();
         assert_eq!(back, b);
         assert_eq!(used, bytes.len());
+    }
+
+    #[test]
+    fn decode_rejects_boss_overflow_and_invalid_win_masks() {
+        let b = Bracket::new(0, Some(40), 1);
+        let mut bytes = Vec::new();
+        b.encode(&mut bytes);
+        // Row 3 side 0 is Boss(40): tag byte at 5 + 3*(2*5 + 2) = 41.
+        let boss_val_at = 5 + 3 * 12 + 1;
+        let mut bad_boss = bytes.clone();
+        bad_boss[boss_val_at..boss_val_at + 4]
+            .copy_from_slice(&(u32::from(u16::MAX) + 1).to_le_bytes());
+        assert!(Bracket::decode(&bad_boss).is_none());
+        // Row 0 wins bytes at 5 + 10 = 15.
+        for wins in [[0x01, 0x01], [0x02, 0x00], [0x05, 0x00]] {
+            let mut bad_wins = bytes.clone();
+            bad_wins[15..17].copy_from_slice(&wins);
+            assert!(Bracket::decode(&bad_wins).is_none(), "wins={wins:?}");
+        }
+        let mut full_valid = bytes.clone();
+        full_valid[15..17].copy_from_slice(&[0xaa, 0x55]);
+        assert!(Bracket::decode(&full_valid).is_some());
+        // play_out terminates even on an in-memory malformed row.
+        let mut malformed = Bracket::new(0, None, 1);
+        malformed.rows[1].wins = [0xaa, 0x55];
+        malformed.play_out(0);
     }
 
     #[test]

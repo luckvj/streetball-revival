@@ -254,7 +254,7 @@ impl NativeMotion {
         let period = root_distance / distance;
         let period = phase_chop(f64::from(period) * f64::from(self.scale));
         let step = 1.0 / period;
-        (step.is_finite() && step > 0.0).then_some(step)
+        (step.is_finite() && step > 0.0 && step <= 2048.0).then_some(step)
     }
 }
 
@@ -314,14 +314,18 @@ impl NativePlayback {
     }
 
     fn advance(self, clock: &mut PlaybackClock, duration: u32, step: f32, first: bool) {
-        if !clock.active {
+        if !clock.active || self.frames == 0 {
             return;
         }
         let last = f32::from(self.frames - 1);
         if self.looping() {
+            let frames = f32::from(self.frames);
             clock.frame = phase_chop(f64::from(clock.frame) + f64::from(step));
-            if clock.frame >= f32::from(self.frames) {
-                clock.frame = phase_chop(f64::from(clock.frame) - f64::from(self.frames));
+            if clock.frame >= frames || clock.frame < 0.0 {
+                clock.frame = clock.frame.rem_euclid(frames);
+            }
+            if !clock.frame.is_finite() || clock.frame >= frames {
+                clock.frame = 0.0;
             }
         } else {
             // A freshly selected row starts at -1. Subunit finite playback
@@ -462,10 +466,14 @@ pub struct NativeClock {
 impl NativeClock {
     fn start(index: usize, actor: &ActorTrack, previous: Option<Self>, position: [f32; 3]) -> Self {
         let playback = actor.playback.expect("resolved native track");
-        let phase = playback.phase_at(0.0, actor.duration);
-        let step = playback.step();
         let blending = playback.blend_ticks() != 0 && previous.is_some();
         let previous = previous.filter(|_| blending);
+        let mut init_playback = playback;
+        if !blending && init_playback.blend_ticks() != 0 {
+            init_playback.flags[7] = 1;
+        }
+        let phase = init_playback.phase_at(0.0, actor.duration);
+        let step = playback.step();
         Self {
             track: index as u16,
             current_track: previous.map_or(index as u16, |clock| clock.current_track),
@@ -1032,7 +1040,7 @@ impl SequencePlan {
     pub fn ball_at(&self, frame: u32) -> BallPlace {
         let mut place = BallPlace::Held(0);
         for cue in &self.ball_cues {
-            if cue.frame > frame {
+            if cue.frame > frame || cue.source() == 6 || cue.target() == 6 {
                 continue;
             }
             let end = cue.frame.saturating_add(cue.duration);
@@ -1087,7 +1095,7 @@ impl SequencePlan {
     pub fn ball_roles(&self) -> impl Iterator<Item = u8> + '_ {
         self.ball_cues
             .iter()
-            .filter(|cue| cue.opcode() <= 2)
+            .filter(|cue| cue.opcode() <= 2 && cue.source() != 6 && cue.target() != 6)
             .flat_map(|cue| [cue.source(), cue.target()])
             .filter_map(|v| u8::try_from(v).ok())
             .chain(std::iter::once(0))
@@ -1788,10 +1796,58 @@ impl Config {
                     })
             })
         {
-            let actor = plan.actors.get(usize::from(clock.current_track))?;
+            let dt = (frame - clock.last_tick as f32).max(0.0);
+            let (track_index, anim_frame) = if !clock.active {
+                (clock.current_track, f32::from_bits(clock.frame_bits))
+            } else if clock.blend_updates != 0 {
+                let left = u32::from(7u8.saturating_sub(clock.blend_updates)).max(1) as f32;
+                if dt < left {
+                    (clock.current_track, f32::from_bits(clock.frame_bits))
+                } else {
+                    let target = f32::from_bits(clock.target_bits);
+                    let post =
+                        target + f32::from_bits(clock.configured_step_bits) * (dt - left + 1.0);
+                    (clock.track, post)
+                }
+            } else {
+                let start = f32::from_bits(clock.frame_bits);
+                (
+                    clock.current_track,
+                    start + f32::from_bits(clock.step_bits) * dt,
+                )
+            };
+            let actor = plan.actors.get(usize::from(track_index))?;
+            let anim_frame = if let Some(playback) = actor.playback {
+                if !clock.active {
+                    anim_frame
+                } else if playback.looping() && playback.frames > 0 {
+                    let frames = f32::from(playback.frames);
+                    let wrapped = anim_frame.rem_euclid(frames);
+                    if wrapped.is_finite() && wrapped < frames {
+                        wrapped
+                    } else {
+                        0.0
+                    }
+                } else {
+                    let start = if clock.blend_updates != 0 && track_index == clock.track {
+                        f32::from_bits(clock.target_bits)
+                    } else {
+                        f32::from_bits(clock.frame_bits)
+                    };
+                    let end = f32::from_bits(clock.end_bits).max(0.0);
+                    let max_frame = start.max(end);
+                    let max_frame = if playback.frames > 0 {
+                        max_frame.min(f32::from(playback.frames - 1))
+                    } else {
+                        max_frame
+                    };
+                    anim_frame.clamp(0.0, max_frame)
+                }
+            } else {
+                anim_frame
+            };
             pose.animation = actor.pose.animation;
-            pose.animation_frame = f32::from_bits(clock.frame_bits)
-                + f32::from_bits(clock.step_bits) * (frame - clock.last_tick as f32).max(0.0);
+            pose.animation_frame = anim_frame;
         }
         Some(pose)
     }
@@ -1809,6 +1865,9 @@ impl Config {
             .hands
             .iter()
             .find(|track| track.animation == pose.animation)?;
+        if track.positions.is_empty() || !pose.animation_frame.is_finite() {
+            return None;
+        }
         // 00331104 uses CVT.W.S; the EE conversion truncates toward zero.
         let index = pose.animation_frame.trunc().max(0.0) as usize % track.positions.len();
         let scale = self.player_scales.get(player).copied().unwrap_or(1.0);
@@ -1990,6 +2049,7 @@ impl Sequence {
                     .actors
                     .get(usize::from(clock.current_track))
                     .and_then(|actor| actor.playback)
+                && previous.frames > 0
             {
                 clock.frame_bits = f32::from_bits(clock.frame_bits)
                     .min(f32::from(previous.frames - 1))
@@ -3017,5 +3077,133 @@ mod tests {
         assert_eq!(map.family([20.0, 0.0], 0), Some(2));
         assert_eq!(map.family([42.0, 0.0], 0), None);
         assert_eq!(map.family([-42.0, 0.0], 1), None);
+    }
+
+    #[test]
+    fn ball_cues_ignore_sentinel_six_in_ball_at_and_ball_roles() {
+        let mut p = plan();
+        let mut data = [0u8; 36];
+        // opcode 1 (hold) with source 6
+        data[..2].copy_from_slice(&1u16.to_le_bytes());
+        data[2..4].copy_from_slice(&6i16.to_le_bytes());
+        p.ball_cues.push(BallCue {
+            frame: 0,
+            duration: 1,
+            data,
+        });
+        // opcode 0 (throw) with target 6
+        let mut throw_data = [0u8; 36];
+        throw_data[..2].copy_from_slice(&0u16.to_le_bytes());
+        throw_data[2..4].copy_from_slice(&2i16.to_le_bytes());
+        throw_data[4..6].copy_from_slice(&6i16.to_le_bytes());
+        p.ball_cues.push(BallCue {
+            frame: 1,
+            duration: 2,
+            data: throw_data,
+        });
+        assert_eq!(p.ball_at(0), BallPlace::Held(0));
+        assert_eq!(p.ball_at(2), BallPlace::Held(0));
+        assert_eq!(p.ball_roles().collect::<Vec<_>>(), vec![0]);
+    }
+
+    #[test]
+    fn native_clock_motion_step_and_wrap_keep_clock_valid() {
+        let motion = NativeMotion {
+            position: [1000.0, 0.0, 0.0],
+            previous: [0.0, 0.0, 0.0],
+            height: 0.0,
+            scale: 1.0,
+            last_tick: 1,
+            blending: false,
+        };
+        assert_eq!(motion.step(0.1), None);
+        let looping = playback(4, 128, true, true);
+        let mut clock = PlaybackClock {
+            frame: 3.0,
+            sampled: 3.0,
+            counter: u32::MAX,
+            end: 3.0,
+            active: true,
+        };
+        looping.advance(&mut clock, 100, 10.5, false);
+        assert!((clock.frame - 1.5).abs() < 1e-6);
+        let mut empty = looping;
+        empty.frames = 0;
+        empty.advance(&mut clock, 100, 1.0, false);
+        assert!((clock.frame - 1.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn native_clock_start_without_previous_aligns_with_unblended_phase() {
+        let mut p = plan();
+        let mut pb = playback(10, 128, false, false);
+        pb.flags[10] = 128;
+        p.actors[0].playback = Some(pb);
+        p.actors[0].duration = 24;
+        let clock = NativeClock::start(0, &p.actors[0], None, [0.0; 3]);
+        assert!(clock.valid());
+        assert_eq!(clock.blend_updates, 0);
+        assert_eq!(f32::from_bits(clock.frame_bits), 0.0);
+        assert_eq!(clock.counter, 0);
+        assert_eq!(clock.seek_left, 7);
+    }
+
+    #[test]
+    fn clip_pose_respects_inactive_end_and_blend_completion_and_hand_guards_empty() {
+        let mut p = plan();
+        p.actors[0].playback = Some(playback(10, 128, true, false));
+        let mut replacement = p.actors[0];
+        replacement.frame = 2;
+        replacement.pose.animation = 9;
+        let mut pb2 = playback(10, 128, false, false);
+        pb2.flags[10] = 128;
+        replacement.playback = Some(pb2);
+        p.actors.push(replacement);
+        let mut clock = NativeClock::start(
+            1,
+            &p.actors[1],
+            Some(NativeClock::start(0, &p.actors[0], None, [0.0; 3])),
+            [0.0; 3],
+        );
+        clock.last_tick = 2;
+        let mut seq = Sequence {
+            script: 0,
+            shooter: 0,
+            team: 0,
+            level: 2,
+            frame: 2,
+            held: 0,
+            actors: [Some(0), None, None, None, None, None, None],
+            native_clocks: [Some(clock), None, None, None, None, None, None],
+            resume_pending: false,
+            finishing: 0,
+        };
+        let cfg = Config {
+            hands: vec![HandTrack {
+                animation: 7,
+                positions: Vec::new(),
+                width_deltas: Vec::new(),
+            }],
+            ..Config::default()
+        };
+        // Still blending before tick 8 (dt = 5 < 6).
+        let blending_pose = cfg.clip_pose(&p, &seq, 0, 7.0).unwrap();
+        assert_eq!(blending_pose.animation, 7);
+        assert_eq!(blending_pose.animation_frame, 0.0);
+        // After blend finishes (dt = 6 >= 6), switches to track 1 animation 9 and clamps to end.
+        let done_pose = cfg.clip_pose(&p, &seq, 0, 100.0).unwrap();
+        assert_eq!(done_pose.animation, 9);
+        assert_eq!(done_pose.animation_frame, 9.0);
+        // Inactive clock does not extrapolate.
+        let inactive = seq.native_clocks[0].as_mut().unwrap();
+        inactive.active = false;
+        inactive.blend_updates = 0;
+        inactive.frame_bits = 2.0f32.to_bits();
+        assert_eq!(
+            cfg.clip_pose(&p, &seq, 0, 50.0).unwrap().animation_frame,
+            2.0
+        );
+        // Empty hand track returns None instead of dividing by zero.
+        assert_eq!(cfg.hand_position(&p, &seq, 0, 50.0), None);
     }
 }

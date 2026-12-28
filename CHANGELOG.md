@@ -5,6 +5,18 @@ its version's part.
 
 ## Unreleased
 
+- **Harden turbo ownership, restart holds, brackets, staged clocks, `head::normalize`, and `World::install` (`street-sim/{turbo,control,lib,bracket,gamebreaker,head,disc}.rs`).**
+  Preserved self-trick passers as turbo holders in `update_turbo_owner`;
+  cleared `control.hold` on all six restart/reset paths and called
+  `lower_ready_flags()` on same-team `DeadBall` `snap_formation`; used
+  `u16::try_from` for `Entrant::Boss`, validated disjoint/contiguous win masks
+  in `Bracket::decode`, and bounded `play_out`; ignored sentinel `6` in
+  `ball_at`/`ball_roles`, capped `NativeMotion::step` at `2048.0` and wrapped
+  looping frames with `rem_euclid`, aligned unblended `NativeClock::start` when
+  `previous.is_none()`, and guarded `clip_pose` extrapolation and
+  `hand_position`; guarded `head::normalize` against zero/non-finite vectors;
+  and rolled back `World::install` on validation errors.
+
 - **Fix Latin-1 table strides, `LOCL` bounds, non-finite FX/matrices, recipe expansion budget, and ISO walk cap (`street-assets/{locale,big,courtfx,gc_character,character,iso}.rs`).**
   Used raw Latin-1 character counts for `locale::c0fb` and `big::table`
   strides; added `checked_add(2)` bounds checks in `locale::texts`; filtered

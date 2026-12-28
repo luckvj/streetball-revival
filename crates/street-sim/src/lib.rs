@@ -4848,6 +4848,7 @@ impl World {
             team,
         };
         self.lower_ready_flags();
+        self.control.hold = [false; 2];
         // Game+0x4a4 is cleared: the meters wait for the next phase 4.
         self.meter_clock = street::MeterClock::Inbound;
         self.stats.rebound = false;
@@ -4909,6 +4910,7 @@ impl World {
             self.ai.coaches[side].set_computer(computer);
         }
         self.start_restart(team);
+        self.control.hold = [false; 2];
         self.game_phase.hold = 0;
         self.sequence = None;
         self.staged_start = None;
@@ -4986,6 +4988,7 @@ impl World {
         p.stand = None;
         p.barred = 0;
         self.snap_hold.clear();
+        self.control.hold = [false; 2];
         self.give_and_go = None;
         self.windup = None;
         self.passout = None;
@@ -5039,6 +5042,7 @@ impl World {
         }
         let inbounder = possessing_team * 3;
         self.snap_hold.clear();
+        self.control.hold = [false; 2];
         self.give_and_go = None;
         self.windup = None;
         self.passout = None;
@@ -5092,6 +5096,8 @@ impl World {
         }
         if !matches!(self.phase, Phase::DeadBall { team, .. } if team == possessing_team) {
             self.start_restart(possessing_team);
+        } else {
+            self.lower_ready_flags();
         }
         self.timed_dead_ball = false;
         // The rewrite's limit counts from the snap.
@@ -5135,6 +5141,7 @@ impl World {
         }
         let inbounder = actors[possessing_team][plan.order[0]];
         self.opening_toss = OpeningToss::None;
+        self.control.hold = [false; 2];
         self.give_and_go = None;
         self.windup = None;
         self.passout = None;
@@ -5206,6 +5213,7 @@ impl World {
         self.pump_fake_left = 0;
         self.pump_fake_shot = 0;
         self.clear_pump_fake();
+        self.control.hold = [false; 2];
         self.give_and_go = None;
         self.windup = None;
         self.passout = None;

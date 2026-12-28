@@ -142,10 +142,10 @@ impl World {
             self.turbo_owner[i] = self.people[i];
             return;
         }
-        if self.turbo_holder().is_none() {
+        let Some(holder) = self.turbo_holder() else {
             return;
-        }
-        let held = |j: usize| self.ball.state == BallState::Held(j);
+        };
+        let held = |j: usize| holder == j;
         self.turbo_owner[i] = if self.possession.min(1) == team {
             held(i)
         } else {
@@ -180,5 +180,42 @@ impl World {
     pub(crate) fn fill_turbo(&mut self) {
         self.turbo = [1.0; SLOTS];
         self.sync_turbo();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ball::{Pass, Via};
+    use crate::{Player, Rules};
+
+    #[test]
+    fn update_turbo_owner_keeps_self_trick_passer_as_holder() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                Player::new(0, [0.0, 0.0], 0.0),
+                Player::new(0, [5.0, 0.0], 0.0),
+                Player::new(1, [10.0, 0.0], 0.0),
+                Player::new(1, [15.0, 0.0], 0.0),
+            ],
+            Rules::default(),
+            1,
+        );
+        w.set_people(&[Input::computer(); 4]);
+        w.possession = 0;
+        w.ball.state = BallState::Pass;
+        w.ball.pass = Some(Pass {
+            from: 0,
+            to: 0,
+            tried: u8::MAX,
+            via: Via::Head { defender: 2 },
+            catch: crate::ball::NO_CATCH,
+            since: 0,
+        });
+        for i in 0..4 {
+            w.update_turbo_owner(i);
+        }
+        assert_eq!(w.turbo_owner[..4], [true, false, true, false]);
     }
 }

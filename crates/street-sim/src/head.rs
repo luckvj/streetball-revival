@@ -333,6 +333,9 @@ fn len(v: [f32; 3]) -> f32 {
 
 fn normalize(v: [f32; 3]) -> [f32; 3] {
     let n = len(v);
+    if !n.is_finite() || n <= 0.0 {
+        return [0.0; 3];
+    }
     v.map(|c| c / n)
 }
 
@@ -465,5 +468,16 @@ mod disc_tests {
         assert!(up[1] > 0.3 && up[1] < 0.75, "{up:?}");
         let down = face([p[0], p[1] - 10.0, p[2] - 3.0]);
         assert!(down[1] > -0.45, "{down:?}");
+    }
+
+    #[test]
+    fn normalize_and_look_rotation_handle_zero_and_non_finite_vectors() {
+        assert_eq!(normalize([0.0; 3]), [0.0; 3]);
+        assert_eq!(normalize([f32::NAN, 0.0, 0.0]), [0.0; 3]);
+        assert_eq!(normalize([f32::MAX, f32::MAX, 0.0]), [0.0; 3]);
+        let q = look_rotation([0.0; 4], [0.0; 3]);
+        assert!(q.iter().all(|c| c.is_finite()));
+        let q2 = look_rotation([0.0, 0.0, 0.0, 1.0], [f32::NAN, 0.0, 0.0]);
+        assert!(q2.iter().all(|c| c.is_finite()));
     }
 }
