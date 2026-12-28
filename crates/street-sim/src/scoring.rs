@@ -238,6 +238,14 @@ impl World {
     }
 
     /// Slot 5: a pump fake (callback 20). It arms the pump fake's points.
+    pub(crate) fn clear_pump_fake(&mut self) {
+        self.combo.pump_fake = false;
+        self.stats.pump_fake = false;
+        for t in &mut self.teams {
+            t.pump_fake = false;
+        }
+    }
+
     pub(crate) fn post_pump_fake(&mut self) {
         self.combo.pump_fake = true;
         for t in &mut self.teams {
@@ -626,7 +634,7 @@ impl World {
     /// Slot 71: `team` cancelled the other side's pocketed gamebreaker.
     pub(crate) fn post_cancel(&mut self, team: usize, actor: usize) {
         self.ring_push(team, 18, 0, -1);
-        if self.stats_open(stats::TRICK_POINTS) {
+        if self.rules.tricks && self.stats_open(stats::TRICK_POINTS) {
             self.trick_points(actor, 5_000);
         }
     }
@@ -889,5 +897,33 @@ mod tests {
         assert_eq!(w.combo.total, 0);
         assert_eq!(w.teams[1].meter, 500);
         assert_eq!(w.teams[1].trick_points, 500);
+    }
+
+    #[test]
+    fn post_cancel_respects_tricks_rule_and_clear_pump_fake_resets_flags() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [0.0, 0.0], 0.0),
+                crate::Player::new(1, [5.0, 0.0], 0.0),
+            ],
+            crate::Rules {
+                tricks: false,
+                ..crate::Rules::default()
+            },
+            1,
+        );
+        w.post_cancel(0, 0);
+        assert_eq!(w.teams[0].trick_points, 0);
+
+        w.post_pump_fake();
+        assert!(w.combo.pump_fake && w.stats.pump_fake && w.teams[0].pump_fake);
+        w.clear_pump_fake();
+        assert!(
+            !w.combo.pump_fake
+                && !w.stats.pump_fake
+                && !w.teams[0].pump_fake
+                && !w.teams[1].pump_fake
+        );
     }
 }

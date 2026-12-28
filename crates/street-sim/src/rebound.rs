@@ -658,7 +658,7 @@ impl World {
                 blend: c.blend.map(|(_, w)| w),
             },
             from: c.blend.and_then(|(from, _)| from),
-            counter: c.blend.map(|_| (tick + 1, BLEND)),
+            counter: c.blend.map(|_| (tick.max(1), BLEND)),
             gait: false,
             turn: 0,
             held: None,
@@ -950,5 +950,32 @@ mod tests {
         assert!(!under_basket([37.5, 3.0]));
         assert!(!under_basket([36.0, 0.0]));
         assert!(!under_basket([39.0, 11.0]));
+    }
+
+    #[test]
+    fn rebound_channel_counter_matches_blend_progress() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![crate::Player::new(0, [0.0, 0.0], 0.0)],
+            crate::Rules::default(),
+            1,
+        );
+        w.players[0].action = Action::ReboundJump {
+            script: 16,
+            tick: 4,
+            vy: 0.0,
+            drift: [0.0; 2],
+            up: false,
+            meet: 0,
+            end: u16::MAX,
+            barred: false,
+            branch: false,
+            from: None,
+            airtime: 0,
+            word: 0,
+        };
+        let ch = w.rebound_channel(0).unwrap();
+        assert_eq!(ch.counter, Some((4, BLEND)));
+        assert_eq!(ch.shown.blend, Some(1.0));
     }
 }

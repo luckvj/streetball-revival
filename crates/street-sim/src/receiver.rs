@@ -302,14 +302,18 @@ impl World {
         } else {
             let spot = self.spot_run.spot;
             if x_edge {
-                f23 = (spot[0].abs() - pos[0].abs()) / v[0].abs();
+                if v[0].abs() >= 0.001 {
+                    f23 = (spot[0].abs() - pos[0].abs()) / v[0].abs();
+                }
                 if off(0x300) || off(0x100) {
                     self.spot_run.count = 1;
                     point = spot;
                 }
             }
             if z_edge {
-                f23 = (spot[1].abs() - pos[1].abs()) / v[1].abs();
+                if v[1].abs() >= 0.001 {
+                    f23 = (spot[1].abs() - pos[1].abs()) / v[1].abs();
+                }
                 if off(0x200) || off(0) {
                     self.spot_run.count = 1;
                     point = spot;
@@ -621,5 +625,23 @@ mod tests {
         let at = w.release_point(1, &lead([0.0, 5.0]), 30, 30.0);
         assert_eq!(w.spot_run.count, 0);
         assert!((at[1] - 6.0).abs() < 0.01, "{at:?}");
+    }
+
+    #[test]
+    fn release_point_guards_zero_perpendicular_velocity_at_edge() {
+        let mut w = two([41.0, 0.0], 0.0, 12.0);
+        w.spot_run.spot = [40.5, 5.0];
+        let p = w.release_point(
+            1,
+            &PassAim {
+                spot: [41.0, 10.0],
+                lead: true,
+                reach: 0.0,
+            },
+            30,
+            30.0,
+        );
+        assert!(p.iter().all(|v| v.is_finite()), "{p:?}");
+        assert_ne!(p, [41.0, 0.0]);
     }
 }

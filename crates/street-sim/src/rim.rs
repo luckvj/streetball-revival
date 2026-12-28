@@ -266,6 +266,7 @@ impl Rim {
         self.dangles = true;
         self.torn = true;
         self.bend = true;
+        self.returning = false;
     }
 
     /// A ball off the rim (`FUN_0013e498`, `FUN_0013e4b0`).
@@ -357,7 +358,7 @@ impl Rim {
                     self.dangle = -self.dangle_amplitude * sin_degrees(self.bend_phase);
                 }
             }
-            if self.returning && self.bend_phase <= 0.0 {
+            if self.returning && !self.torn && self.bend_phase <= 0.0 {
                 self.bend_phase = 0.0;
                 self.bend = false;
                 self.bending = false;
@@ -839,5 +840,22 @@ mod tests {
         assert!(rim.swaying);
         assert_eq!(rim.amplitude, 3.0);
         assert_eq!(rim.sway_step, 40.0);
+    }
+
+    #[test]
+    fn rim_torn_while_returning_stays_bent_down() {
+        let mut rim = Rim::default();
+        rim.bend();
+        for _ in 0..15 {
+            rim.update();
+        }
+        assert!(rim.returning);
+        rim.tear();
+        assert!(!rim.returning);
+        for _ in 0..400 {
+            rim.update();
+        }
+        assert!(rim.torn);
+        assert!(rim.bend);
     }
 }

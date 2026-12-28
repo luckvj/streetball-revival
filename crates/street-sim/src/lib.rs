@@ -4507,6 +4507,7 @@ impl World {
             for p in &mut self.players {
                 p.dribble = 0;
             }
+            self.clear_pump_fake();
             self.possession = team;
             self.fresh_take = true;
         }
@@ -4995,6 +4996,7 @@ impl World {
         self.held_anchor = None;
         self.spot_run = receiver::SpotRun::default();
         self.opening_toss = OpeningToss::None;
+        self.clear_pump_fake();
         self.possession = team;
         self.ball.drop_loose();
         self.ball.shooter = None;
@@ -5142,6 +5144,7 @@ impl World {
         self.pass_tail = None;
         self.held_anchor = None;
         self.spot_run = receiver::SpotRun::default();
+        self.clear_pump_fake();
         self.possession = possessing_team;
         // A carried ball is let go first (`FUN_0014c408`).
         self.ball.drop_loose();
@@ -5202,6 +5205,7 @@ impl World {
         self.pump_fake_watch.fill(false);
         self.pump_fake_left = 0;
         self.pump_fake_shot = 0;
+        self.clear_pump_fake();
         self.give_and_go = None;
         self.windup = None;
         self.passout = None;

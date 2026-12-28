@@ -92,8 +92,8 @@ pub fn local_target_for_script(script: u16) -> [f32; 3] {
 /// Compute self-toss world target for an actor from position, heading, height, and script id.
 pub fn target_for_player(position: [f32; 2], heading: f32, height: f32, script: u16) -> [f32; 3] {
     let [right, up, forward] = local_target_for_script(script);
-    let sin_h = heading.sin();
-    let cos_h = heading.cos();
+    let sin_h = crate::math::sin(heading);
+    let cos_h = crate::math::cos(heading);
     [
         position[0] + cos_h * right + sin_h * forward,
         up + height,
@@ -265,7 +265,7 @@ pub fn solve_bounce_time(
         }
     }
 
-    let (mut t_low, mut t_high) = bracket.unwrap_or((0.0, total_updates));
+    let (mut t_low, mut t_high) = bracket?;
 
     // Bisection down to interval width <= 1.0 (matching FUN_0014f728):
     while (t_high - t_low) > 1.0 {
@@ -446,5 +446,14 @@ mod tests {
                 assert!(vel[1] > 0.0);
             }
         }
+    }
+
+    #[test]
+    fn solve_bounce_time_returns_none_without_sign_change() {
+        // With h0 > 0 and ht < 0 (here poly(0) = 240, local min > 0, poly(30) = 300),
+        // there is no sign change anywhere on [0, total_updates], exercising `bracket?`.
+        assert!(
+            solve_bounce_time(10.0, 0.0, -10.0, 30.0, 0.01, DEFAULT_BOUNCE_RESTITUTION).is_none()
+        );
     }
 }

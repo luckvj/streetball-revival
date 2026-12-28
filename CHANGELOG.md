@@ -5,6 +5,16 @@ its version's part.
 
 ## Unreleased
 
+- **Keep torn rims down, guard `release_point` edge division, align rebound blend counter, reset `pump_fake` flags, gate `post_cancel` on `rules.tricks`, and fix `self_toss` math/root solver (`rim.rs`, `receiver.rs`, `rebound.rs`, `scoring.rs`, `self_toss.rs`, `lib.rs`).**
+  Cleared `Rim::returning` in `Rim::tear` and prevented `Rim::update` from
+  clearing `bend` while `torn`; guarded zero perpendicular velocity in
+  `release_point` before dividing; aligned `rebound_channel`'s blend counter
+  with `rebound_clock` (`tick.max(1)`); added `clear_pump_fake` called on tip,
+  inbound, `snap_formation`, and possession changes; gated `post_cancel`'s
+  trick points on `rules.tricks`; and switched `self_toss::target_for_player`
+  to `crate::math::{sin,cos}` while returning `None` in `solve_bounce_time`
+  when no sign-change bracket exists.
+
 - **Harden crowd group limits, mesh skinning/net math, canonical/GameCube scaling, GLB/UI exports, viewer camera args, launcher projection, and server CLI/bind order (`street-assets/{crowd,canonical}.rs`, `street-render/{crowd,player,convert,net}.rs`, `street-export/{export,gamecube,glb,ui}.rs`, `street-viewer`, `street-launcher/src/court.rs`, `street-server`).**
   Capped crowd group IDs at `4096` with checked arithmetic and guarded
   indexing; required matching `weights.len()` alongside `joints.len()` in
