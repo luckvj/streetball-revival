@@ -50,7 +50,13 @@ impl<'a> Decoder<'a> {
     fn read_bit(&mut self) -> Result<u64> {
         // Arithmetic streams require up to 32 zero termination bits. Beyond
         // that, report truncation instead of decoding unlimited fabricated data.
-        if self.bit >= self.input.len() * 8 + 32 {
+        let limit = self
+            .input
+            .len()
+            .checked_mul(8)
+            .and_then(|bits| bits.checked_add(32))
+            .ok_or_else(|| Error::format("MAX LZARI input size overflow"))?;
+        if self.bit >= limit {
             return Err(Error::format("truncated MAX LZARI stream"));
         }
         let value = self
@@ -145,7 +151,8 @@ pub(crate) fn decode(input: &[u8], length: usize) -> Result<Vec<u8>> {
     let mut history = [b' '; N];
     history[N - 60..].fill(0);
     let mut cursor = N - 60;
-    let mut output = Vec::with_capacity(length);
+    let initial = length.min(input.len().saturating_mul(16).min(64 << 10));
+    let mut output = Vec::with_capacity(initial);
     while output.len() < length {
         let character = decoder.character()?;
         if character < 256 {
@@ -188,5 +195,6 @@ mod tests {
         assert!(decode(&stream[..10], expected.len()).is_err());
         assert!(decode(&stream, 5000).is_err());
         assert!(decode(&[], 5000).is_err());
+        assert!(decode(&[], usize::MAX).is_err());
     }
 }

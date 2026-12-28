@@ -64,7 +64,8 @@ pub fn add(path: &Path) -> Result<(Game, usize)> {
 
 /// Forget every disc (tests).
 pub fn clear() {
-    DISCS.write().unwrap_or_else(|e| e.into_inner()).clear();
+    let mut discs = DISCS.write().unwrap_or_else(|e| e.into_inner());
+    discs.clear();
     if let Ok(mut l) = LOADED.lock() {
         *l = None;
     }
@@ -142,7 +143,7 @@ pub fn load(id: &str, look: Look, vol2: &Skeleton) -> Result<Arc<Loaded>> {
                     .read()
                     .unwrap_or_else(|e| e.into_inner())
                     .iter()
-                    .find(|d| d.lib.game == game)
+                    .find(|d| d.lib.game == game && Arc::ptr_eq(&d.lib, &lib))
                 {
                     *d.stock_units.lock().unwrap_or_else(|e| e.into_inner()) = Some(u);
                 }
@@ -158,9 +159,77 @@ pub fn load(id: &str, look: Look, vol2: &Skeleton) -> Result<Arc<Loaded>> {
         rebound,
         model_height_in,
     });
-    if let Ok(mut m) = LOADED.lock() {
-        m.get_or_insert_with(HashMap::new)
-            .insert(key, loaded.clone());
-    }
+    cache_if_current(game, &lib, key, loaded.clone());
     Ok(loaded)
+}
+
+fn cache_if_current(game: Game, lib: &Arc<Library>, key: Key, loaded: Arc<Loaded>) -> bool {
+    let discs = DISCS.read().unwrap_or_else(|e| e.into_inner());
+    let mut cache = LOADED.lock().unwrap_or_else(|e| e.into_inner());
+    insert_if_token_current(
+        discs.iter().map(|d| (d.lib.game, &d.lib)),
+        &mut cache,
+        game,
+        lib,
+        key,
+        loaded,
+    )
+}
+
+fn insert_if_token_current<'a, T: 'a, V>(
+    mut registered: impl Iterator<Item = (Game, &'a Arc<T>)>,
+    cache: &mut Option<HashMap<Key, V>>,
+    game: Game,
+    token: &Arc<T>,
+    key: Key,
+    value: V,
+) -> bool {
+    if !registered.any(|(g, t)| g == game && Arc::ptr_eq(t, token)) {
+        return false;
+    }
+    cache.get_or_insert_with(HashMap::new).insert(key, value);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insert_if_token_current_rejects_replaced_or_cleared_disc() {
+        let old = Arc::new(1u8);
+        let replacement = Arc::new(2u8);
+        let mut cache: Option<HashMap<Key, u32>> = None;
+        let key = ("v3gc:a".into(), Look::Home);
+
+        assert!(!insert_if_token_current(
+            std::iter::empty(),
+            &mut cache,
+            Game::V3,
+            &old,
+            key.clone(),
+            10,
+        ));
+        assert!(cache.is_none());
+
+        assert!(!insert_if_token_current(
+            std::iter::once((Game::V3, &replacement)),
+            &mut cache,
+            Game::V3,
+            &old,
+            key.clone(),
+            10,
+        ));
+        assert!(cache.is_none());
+
+        assert!(insert_if_token_current(
+            std::iter::once((Game::V3, &replacement)),
+            &mut cache,
+            Game::V3,
+            &replacement,
+            key.clone(),
+            20,
+        ));
+        assert_eq!(cache.as_ref().and_then(|m| m.get(&key)), Some(&20));
+    }
 }

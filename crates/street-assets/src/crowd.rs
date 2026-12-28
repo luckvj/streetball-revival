@@ -76,7 +76,16 @@ impl Animation {
         }
         let f = frame % self.frames;
         for (v, k) in self.key.iter().enumerate() {
-            let d = &self.deltas[(f * n + v) * 3..(f * n + v) * 3 + 3];
+            let Some(d) = f
+                .checked_mul(n)
+                .and_then(|o| o.checked_add(v))
+                .and_then(|o| o.checked_mul(3))
+                .and_then(|base| base.checked_add(3).map(|end| (base, end)))
+                .and_then(|(base, end)| self.deltas.get(base..end))
+            else {
+                out.push(*k);
+                continue;
+            };
             out.push([
                 k[0] + f32::from(d[0]) * self.scale[0],
                 k[1] + f32::from(d[1]) * self.scale[1],
@@ -275,6 +284,29 @@ pub fn decode(d: &[u8]) -> Result<Model> {
                 .and_then(|o| image.checked_add(o))
                 .ok_or_else(|| Error::format("crowd model quadword offset overflows"))
         };
+        let end_out = start
+            .checked_add(count)
+            .ok_or_else(|| Error::format("crowd model vertex index overflows"))?;
+        if end_out > vertices {
+            return Err(Error::format(format!(
+                "crowd model {name}: part {p} vertex range {start}+{count} exceeds {vertices}"
+            )));
+        }
+        if count > 0 {
+            let end_in = first
+                .checked_add(count)
+                .ok_or_else(|| Error::format("crowd model vertex offset overflows"))?;
+            let in_bytes = end_in
+                .checked_sub(1)
+                .and_then(|last| q(last).ok())
+                .and_then(|last_q| last_q.checked_add(12))
+                .ok_or_else(|| Error::format("crowd model data offset overflows"))?;
+            if in_bytes > d.len() {
+                return Err(Error::format(format!(
+                    "crowd model {name}: part {p} vertices run past the file"
+                )));
+            }
+        }
         for k in 0..count {
             let src = first
                 .checked_add(k)
@@ -370,6 +402,8 @@ pub fn decode(d: &[u8]) -> Result<Model> {
         )));
     }
     let mut animations = Vec::new();
+    let max_anim_bytes = d.len().saturating_mul(32).min(64 << 20);
+    let mut anim_bytes_total = 0usize;
     let base = 0x44 + 0x20 * parts;
     for a in 0..animation_count {
         let rec = base + 0x40 * a;
@@ -379,9 +413,20 @@ pub fn decode(d: &[u8]) -> Result<Model> {
             u32_at(d, rec + 8)?,
             u32_at(d, rec + 16)?,
         );
+        let key_bytes = vertices
+            .checked_mul(std::mem::size_of::<[f32; 3]>())
+            .ok_or_else(|| {
+                Error::Format(format!("crowd model {name}: animation {a} size overflows"))
+            })?;
         // Every record keeps its place: the game picks animations by
         // record index.
         if frames == 0 {
+            anim_bytes_total = anim_bytes_total
+                .checked_add(key_bytes)
+                .filter(|&n| n <= max_anim_bytes)
+                .ok_or_else(|| {
+                    Error::format(format!("crowd model {name}: decoded animations exceed cap"))
+                })?;
             animations.push(Animation {
                 rate: rate as u32,
                 key: rest.clone(),
@@ -396,6 +441,13 @@ pub fn decode(d: &[u8]) -> Result<Model> {
             .and_then(|n| n.checked_mul(3))
             .ok_or_else(|| {
                 Error::Format(format!("crowd model {name}: animation {a} size overflows"))
+            })?;
+        anim_bytes_total = anim_bytes_total
+            .checked_add(key_bytes)
+            .and_then(|n| n.checked_add(delta_len))
+            .filter(|&n| n <= max_anim_bytes)
+            .ok_or_else(|| {
+                Error::format(format!("crowd model {name}: decoded animations exceed cap"))
             })?;
         let Some(delta_slice) = delta_at
             .checked_add(delta_len)
@@ -493,7 +545,11 @@ pub fn role(name: &str) -> usize {
 }
 
 fn number(word: &str) -> f32 {
-    word.trim_end_matches(['F', 'f']).parse().unwrap_or(0.0)
+    word.trim_end_matches(['F', 'f'])
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0)
 }
 
 /// Parses the seating plan and its texture table.
@@ -505,16 +561,20 @@ pub fn seats(plan: &str, textures: &str) -> Vec<Seat> {
         let mut w = l.split_whitespace().filter_map(|x| x.parse::<usize>().ok());
         Some([w.next()?, w.next().unwrap_or(0)])
     });
-    let mut out = Vec::with_capacity(count);
+    let mut out = Vec::new();
     for line in lines.take(count) {
         let w: Vec<&str> = line.split_whitespace().collect();
         if w.len() < 11 {
             continue;
         }
-        let colour = u32::from_str_radix(w[10].trim_start_matches("0x"), 16).unwrap_or(0x808080ff);
+        let hex = w[10]
+            .strip_prefix("0x")
+            .or_else(|| w[10].strip_prefix("0X"))
+            .unwrap_or(w[10]);
+        let colour = u32::from_str_radix(hex, 16).unwrap_or(0x808080ff);
         out.push(Seat {
             name: w[0].to_owned(),
-            head: w[8].parse().unwrap_or(0),
+            head: w[8].parse::<usize>().ok().filter(|&h| h < 4).unwrap_or(0),
             role: role(w[0]),
             rotation_degrees: [number(w[1]), number(w[2]), number(w[3])],
             position: [number(w[4]), number(w[5]), number(w[6])],
@@ -663,5 +723,56 @@ mod tests {
         overflow[0x44 + 4..0x44 + 8].copy_from_slice(&u32::MAX.to_le_bytes()); // frames
         overflow[0x44 + 16..0x44 + 20].copy_from_slice(&u32::MAX.to_le_bytes()); // delta_at
         assert!(decode(&overflow).is_err());
+
+        // Part count exceeding vertices is rejected before iterating.
+        let mut bad_part = vec![0u8; 0x44 + 0x20];
+        bad_part[..4].copy_from_slice(&[1, 4, 4, 0x20]);
+        bad_part[8..12].copy_from_slice(&1u32.to_le_bytes()); // vertices = 1
+        bad_part[0x10..0x14].copy_from_slice(&1u32.to_le_bytes()); // parts = 1
+        bad_part[0x44 + 12..0x44 + 16].copy_from_slice(&u32::MAX.to_le_bytes()); // count
+        assert!(decode(&bad_part).is_err());
+
+        // Aliased animation records exceeding cumulative cap are rejected.
+        let anims = 64usize;
+        let verts = 16usize;
+        let frames = 100usize;
+        let delta_len = frames * verts * 3;
+        let mut aliased = vec![0u8; 0x44 + 0x40 * anims + verts * 12 + delta_len];
+        aliased[..4].copy_from_slice(&[1, 4, 4, 0x20]);
+        aliased[8..12].copy_from_slice(&(verts as u32).to_le_bytes());
+        aliased[0x14..0x18].copy_from_slice(&(anims as u32).to_le_bytes());
+        let key_off = (0x44 + 0x40 * anims) as u32;
+        let delta_off = key_off + (verts * 12) as u32;
+        for a in 0..anims {
+            let rec = 0x44 + 0x40 * a;
+            aliased[rec + 4..rec + 8].copy_from_slice(&(frames as u32).to_le_bytes());
+            aliased[rec + 8..rec + 12].copy_from_slice(&key_off.to_le_bytes());
+            aliased[rec + 16..rec + 20].copy_from_slice(&delta_off.to_le_bytes());
+        }
+        let err = decode(&aliased).unwrap_err().to_string();
+        assert!(err.contains("cap"), "{err}");
+    }
+
+    #[test]
+    fn pose_and_seats_handle_short_deltas_huge_counts_hex_prefix_and_bad_head() {
+        let a = Animation {
+            rate: 60,
+            key: vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
+            deltas: vec![1, 2],
+            scale: [1.0; 3],
+            frames: 1,
+        };
+        let mut out = Vec::new();
+        a.pose(0, &mut out);
+        assert_eq!(out, a.key);
+
+        let huge_num = "9".repeat(50);
+        let plan =
+            format!("999999999\r\n1\r\nA_ST1 {huge_num} 0F 0F 1F 2F 3F 0 9 0 0X112233ff\r\n");
+        let s = seats(&plan, "0 0\r\n");
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].head, 0);
+        assert_eq!(s[0].rotation_degrees[0], 0.0);
+        assert_eq!(s[0].colour, [0x11, 0x22, 0x33, 0xff]);
     }
 }

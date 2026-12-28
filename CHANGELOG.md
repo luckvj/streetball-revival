@@ -5,6 +5,18 @@ its version's part.
 
 ## Unreleased
 
+- **Harden `crowd`, `clip`, `gc_discs`, `gcdisc`, `vif`, and `lzari` bounds and finite guards (`street-assets/{crowd,clip,gc_discs,gcdisc,vif,lzari}.rs`).**
+  Added checked `Animation::pose`, checked part vertex ranges, a cumulative
+  animation-byte cap, and safer `seats` parsing (no unchecked `with_capacity`,
+  finite floats, `0x`/`0X`, `head < 4`) in `crowd.rs`; returned `Option` from
+  `clip::sample_at` on empty/non-finite frames and added `try_normalize_quat`;
+  verified `Arc::ptr_eq` and serialized `DISCS -> LOADED` write-back in
+  `gc_discs.rs`; used `usize::try_from`, parent-clamped directory ends, deduped
+  `order`, and chunked reads in `gcdisc.rs`; added checked `walk_chain` math,
+  `vl == 3 && vn != 3` rejection, and payload bounds for all opcodes in
+  `vif.rs`; and used checked bit-limit math plus bounded incremental `Vec`
+  growth in `lzari.rs`.
+
 - **Harden roster validation, hi-res pack loading, script bounds, and V1 animation offsets (`street-assets/{roster_edits,roster_rules,roster_share,hires,scripts,gc_v1}.rs`).**
   Enforced `Created(n) < CREATED_SLOTS` with checked `TEMPLATE_RECORD` math and
   numbered gap records in `roster_edits.rs`; aligned `Held::of`, validated

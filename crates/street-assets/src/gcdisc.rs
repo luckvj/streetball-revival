@@ -61,16 +61,20 @@ impl GcDisc {
             let prefix = stack.last().map_or("", |(_, p)| p.as_str());
             let path = format!("{prefix}/{name}").to_ascii_lowercase();
             if node.is_dir() {
-                stack.push((node.length() as usize, path));
+                let end = usize::try_from(node.length())
+                    .map_err(|_| Error::format("GameCube directory end index overflow"))?;
+                let end = stack
+                    .last()
+                    .map_or(end, |&(parent_end, _)| end.min(parent_end));
+                stack.push((end, path));
             } else if node.is_file() {
-                files.insert(
-                    path.clone(),
-                    GcFile {
-                        node,
-                        size: node.length(),
-                    },
-                );
-                order.push(path);
+                let file = GcFile {
+                    node,
+                    size: node.length(),
+                };
+                if files.insert(path.clone(), file).is_none() {
+                    order.push(path);
+                }
             }
         }
         Ok(Self {
@@ -113,7 +117,8 @@ impl GcDisc {
             .stat(path)
             .ok_or_else(|| Error::NotFound(path.to_owned()))?
             .size;
-        self.read_range(path, 0, size as usize)
+        let len = usize::try_from(size).map_err(|_| Error::format("GameCube file too large"))?;
+        self.read_range(path, 0, len)
     }
 
     /// `len` bytes of the file at `path`, starting at `offset`.
@@ -129,9 +134,7 @@ impl GcDisc {
         }
         let mut stream = self.partition.open_file(file.node)?;
         stream.seek(SeekFrom::Start(offset))?;
-        let mut out = vec![0; len];
-        stream.read_exact(&mut out)?;
-        Ok(out)
+        read_exact_chunked(&mut stream, len)
     }
 
     /// The entry table of the BIG archive at `path`, read without loading
@@ -149,7 +152,43 @@ impl GcDisc {
 
     /// One BIG archive entry, unpacked if it is RefPack data.
     pub fn big_entry(&mut self, path: &str, entry: &crate::big::BigEntry) -> Result<Vec<u8>> {
-        let raw = self.read_range(path, entry.offset as u64, entry.size as usize)?;
+        let len = usize::try_from(entry.size).map_err(|_| Error::format("BIG entry too large"))?;
+        let raw = self.read_range(path, entry.offset as u64, len)?;
         crate::refpack::unpack(&raw)
+    }
+}
+
+fn read_exact_chunked(mut r: impl Read, len: usize) -> Result<Vec<u8>> {
+    const CHUNK: usize = 64 << 10;
+    let mut out = Vec::with_capacity(len.min(CHUNK));
+    let mut buf = [0u8; CHUNK];
+    let mut remaining = len;
+    while remaining > 0 {
+        let want = remaining.min(CHUNK);
+        let n = r.read(&mut buf[..want])?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "truncated GameCube file read",
+            )
+            .into());
+        }
+        out.extend_from_slice(&buf[..n]);
+        remaining -= n;
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn read_exact_chunked_reads_exact_and_rejects_short_stream() {
+        let data = vec![7u8; 70_000];
+        let out = read_exact_chunked(Cursor::new(&data), data.len()).unwrap();
+        assert_eq!(out, data);
+        assert!(read_exact_chunked(Cursor::new(&data[..16]), usize::MAX).is_err());
     }
 }

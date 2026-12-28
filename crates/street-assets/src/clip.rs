@@ -191,9 +191,9 @@ impl Clip {
     /// The local rotation of `bone` at `frame` (fractional), if the clip animates it.
     pub fn rotation(&self, bone: usize, frame: f32, looping: bool) -> Option<Quat> {
         let c = *self.channel_of.get(&bone)?;
-        let (f0, f1, t) = self.sample_at(frame, looping);
-        let a = Quat::from_array(self.rotations.frames[f0][c]);
-        let b = Quat::from_array(self.rotations.frames[f1][c]);
+        let (f0, f1, t) = self.sample_at(frame, looping)?;
+        let a = Quat::from_array(*self.rotations.frames.get(f0)?.get(c)?);
+        let b = Quat::from_array(*self.rotations.frames.get(f1)?.get(c)?);
         if self.native_interpolation == Some(anim::NativeInterpolation::RawPose) {
             // Original 00379b20 chooses the shorter signed component path,
             // retaining the endpoint lengths before normalizing the blend.
@@ -207,18 +207,20 @@ impl Clip {
             } else {
                 second + first
             };
-            Some(blend.normalize())
+            try_normalize_quat(blend).or_else(|| try_normalize_quat(a))
         } else if self.native_interpolation == Some(anim::NativeInterpolation::Components) {
             // FUN_0038d834..0038d84c interpolates the decoded components,
             // including their non-unit lengths. Normalize only at the Bevy
             // display boundary; native physics must retain the raw values.
-            let a = a.to_array();
-            let b = b.to_array();
+            let a_arr = a.to_array();
+            let b_arr = b.to_array();
             let q = Quat::from_array(std::array::from_fn(|axis| {
-                a[axis] + (b[axis] - a[axis]) * t
+                a_arr[axis] + (b_arr[axis] - a_arr[axis]) * t
             }));
-            Some(q.normalize())
+            try_normalize_quat(q).or_else(|| try_normalize_quat(a))
         } else {
+            let a = try_normalize_quat(a)?;
+            let b = try_normalize_quat(b)?;
             Some(a.slerp(b, t))
         }
     }
@@ -233,7 +235,10 @@ impl Clip {
     /// root keeps its first frame's spot on the floor and only moves up and down.
     pub fn root(&self, frame: f32, looping: bool, in_place: bool) -> Option<Vec3> {
         let root = self.root.as_ref()?;
-        let (f0, f1, t) = self.sample_at(frame, looping);
+        if root.frames.is_empty() {
+            return None;
+        }
+        let (f0, f1, t) = self.sample_at(frame, looping)?;
         let at = |f: usize| Vec3::from_array(root.frames[f.min(root.frames.len() - 1)]);
         let mut p = at(f0).lerp(at(f1), t);
         if in_place {
@@ -244,8 +249,14 @@ impl Clip {
         Some(p * anim::TRANSLATION_SCALE)
     }
 
-    fn sample_at(&self, frame: f32, looping: bool) -> (usize, usize, f32) {
-        let n = self.frames().max(1);
+    fn sample_at(&self, frame: f32, looping: bool) -> Option<(usize, usize, f32)> {
+        if !frame.is_finite() {
+            return None;
+        }
+        let n = self.frames();
+        if n == 0 {
+            return None;
+        }
         let frame = if looping {
             frame.rem_euclid(n as f32)
         } else {
@@ -257,7 +268,7 @@ impl Clip {
         } else {
             (f0 + 1).min(n - 1)
         };
-        (f0, f1, frame.fract())
+        Some((f0, f1, frame.fract()))
     }
 }
 
@@ -340,6 +351,13 @@ impl Clips {
     }
 }
 
+fn try_normalize_quat(q: Quat) -> Option<Quat> {
+    let len_sq = q.length_squared();
+    (len_sq.is_finite() && len_sq > 0.0)
+        .then(|| q.normalize())
+        .filter(|n| n.is_finite())
+}
+
 pub fn mirror_rotation(q: Quat) -> Quat {
     Quat::from_xyzw(q.x, -q.y, -q.z, q.w)
 }
@@ -415,5 +433,56 @@ pub fn mirrored_rotation(bone: usize, q: Quat, mirrored: bool, native: bool) -> 
         // Type 4, raw 00191658..001916a4: xyzw -> xy(-z)(-w).
         1..=21 => Quat::from_xyzw(q.x, q.y, -q.z, -q.w),
         _ => q,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_clip(
+        frames: Vec<Vec<[f32; 4]>>,
+        root: Option<Vec<[f32; 3]>>,
+        interp: Option<anim::NativeInterpolation>,
+    ) -> Clip {
+        Clip {
+            name: "test".into(),
+            states: Vec::new(),
+            rotations: anim::Rotations {
+                bones: vec![0],
+                frames,
+            },
+            native_interpolation: interp,
+            root: root.map(|frames| anim::RootMotion { frames }),
+            channel_of: HashMap::from([(0, 0)]),
+        }
+    }
+
+    #[test]
+    fn guards_empty_frames_non_finite_frame_and_zero_quaternions() {
+        let empty = make_clip(Vec::new(), Some(Vec::new()), None);
+        assert!(empty.rotation(0, 0.0, false).is_none());
+        assert!(empty.root(0.0, false, false).is_none());
+
+        let one = make_clip(vec![vec![[0.0, 0.0, 0.0, 1.0]]], Some(Vec::new()), None);
+        assert!(one.rotation(0, f32::NAN, true).is_none());
+        assert!(one.rotation(0, f32::INFINITY, false).is_none());
+        assert!(one.root(0.0, false, false).is_none());
+
+        for interp in [
+            None,
+            Some(anim::NativeInterpolation::RawPose),
+            Some(anim::NativeInterpolation::Components),
+        ] {
+            let zero = make_clip(vec![vec![[0.0; 4]], vec![[0.0; 4]]], None, interp);
+            assert!(zero.rotation(0, 0.5, false).is_none());
+        }
+        let antipodal = make_clip(
+            vec![vec![[0.0, 0.0, 0.0, 1.0]], vec![[0.0, 0.0, 0.0, -1.0]]],
+            None,
+            Some(anim::NativeInterpolation::Components),
+        );
+        let q = antipodal.rotation(0, 0.5, false).unwrap();
+        assert!(q.is_finite());
     }
 }
