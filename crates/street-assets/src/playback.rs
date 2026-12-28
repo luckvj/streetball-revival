@@ -29,7 +29,7 @@
 //! others play the primary.
 
 use crate::{
-    Result,
+    Error, Result,
     scripts::{ClipTarget, Executable, decode},
 };
 
@@ -143,6 +143,11 @@ pub fn compile(data: &[u8], address: u32, path: Path) -> Result<Program> {
             0x8c | 0xab => {
                 let bytes = elf.bytes(pc + 1, 4)?;
                 let per_frame = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                if !per_frame.is_finite() || per_frame <= 0.0 {
+                    return Err(Error::format(format!(
+                        "invalid playback rate {per_frame} at {pc:#x}"
+                    )));
+                }
                 ops.push(if op == 0x8c {
                     Op::PlayOut { per_frame }
                 } else {
@@ -150,22 +155,20 @@ pub fn compile(data: &[u8], address: u32, path: Path) -> Result<Program> {
                 });
             }
             0x8d => {
-                let (to, count, special) = if elf.byte(pc + 1)? == 0xee {
+                let (to, count) = if elf.byte(pc + 1)? == 0xee {
                     (
                         WaitFrame::Absolute(i32::from(elf.byte(pc + 2)? as i8)),
                         elf.byte(pc + 3)?,
-                        elf.byte(pc + 4).is_ok_and(|b| b == 0xef),
                     )
                 } else {
                     (
                         WaitFrame::Relative(i32::from(elf.byte(pc + 1)? as i8)),
                         elf.byte(pc + 2)?,
-                        elf.byte(pc + 3).is_ok_and(|b| b == 0xef),
                     )
                 };
                 let ticks = match count {
-                    _ if special => WaitTicks::Other,
                     1..=127 => WaitTicks::Fixed(count),
+                    0xef => WaitTicks::Other,
                     0xfd => WaitTicks::Flight,
                     0xfe => WaitTicks::Airtime,
                     _ => WaitTicks::Other,
@@ -371,11 +374,20 @@ impl<'a> Channel<'a> {
             // `ab`: the clip runs on at its rate (the EE's chopping
             // `add.s`), wrapping, for good.
             self.frame = crate::ee::add(self.frame, span.rate);
-            if let Some(n) = self.record.and_then(|r| clock.frames(r))
+            if span.rate.is_finite()
+                && self.frame.is_finite()
+                && let Some(n) = self.record.and_then(|r| clock.frames(r))
                 && n > 0
-                && self.frame >= n as f32
             {
-                self.frame = crate::ee::add(self.frame, -(n as f32));
+                let limit = n as f32;
+                while self.frame >= limit {
+                    let next = crate::ee::add(self.frame, -limit);
+                    if next >= self.frame {
+                        self.frame = 0.0;
+                        break;
+                    }
+                    self.frame = next;
+                }
             }
             self.int_frame = self.frame as i32;
             self.count = 1;
@@ -746,5 +758,76 @@ mod tests {
         assert_eq!(p.frame, 16.0);
         assert!(!p.done);
         assert!(pose_at(&catch, 39, &clock).0.done);
+    }
+
+    #[test]
+    fn compile_rejects_invalid_rates_and_decodes_ef_wait_count() {
+        for op in [0x8cu8, 0xab] {
+            for bad in [0.0f32, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut body = vec![op];
+                body.extend(bad.to_le_bytes());
+                body.push(0x81);
+                assert!(compile(&executable(&body), 0x1000, Path::Plain).is_err());
+            }
+        }
+        let body = [
+            0x8d, 0xee, 5, 0xef, 0, 0x8d, 5, 0xef, 0, 0x8d, 0xee, 5, 8, 0x81,
+        ];
+        let program = compile(&executable(&body), 0x1000, Path::Plain).unwrap();
+        assert_eq!(
+            program.ops,
+            vec![
+                Op::Wait {
+                    to: WaitFrame::Absolute(5),
+                    ticks: WaitTicks::Other,
+                },
+                Op::Wait {
+                    to: WaitFrame::Relative(5),
+                    ticks: WaitTicks::Other,
+                },
+                Op::Wait {
+                    to: WaitFrame::Absolute(5),
+                    ticks: WaitTicks::Fixed(8),
+                },
+                Op::End,
+            ]
+        );
+    }
+
+    #[test]
+    fn free_rate_wraps_multiple_clip_lengths_and_skips_non_finite_rates() {
+        let mut body = blend(1, 0, 10);
+        body.push(0xab);
+        body.extend(0.1f32.to_le_bytes());
+        body.push(0x81);
+        let program = compile(&executable(&body), 0x1000, Path::Plain).unwrap();
+        let clock = FixedClock {
+            frames: Some(4),
+            ..Default::default()
+        };
+        let (pose, _) = pose_at(&program, 1, &clock);
+        assert_eq!(pose.frame, 2.0);
+        let bad = Program {
+            address: 0x1000,
+            ops: vec![
+                Op::Blend {
+                    frames: 1,
+                    start: 0,
+                    selectors: Vec::new(),
+                    targets: vec![ClipTarget {
+                        record: 10,
+                        name: None,
+                        mirrored: false,
+                    }],
+                },
+                Op::Rate {
+                    per_frame: f32::NAN,
+                },
+            ],
+        };
+        let mut ch = Channel::new(&bad);
+        ch.step(&clock);
+        ch.step(&clock);
+        assert!(ch.pose().frame.is_finite());
     }
 }

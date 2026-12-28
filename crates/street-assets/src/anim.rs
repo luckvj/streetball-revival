@@ -387,7 +387,12 @@ fn raw_states(data: &[u8], at: usize) -> Result<Vec<u32>> {
         let mut bits = 0;
         let mut output = [0u8; 60];
         for &descriptor in &descriptors {
-            let value = match descriptor >> 13 {
+            let kind = descriptor >> 13;
+            if matches!(kind, 3..=5) && bits != 0 {
+                position += 1;
+                bits = 0;
+            }
+            let value = match kind {
                 kind @ 0..=2 => {
                     let width = 1 << kind;
                     if bits + width > 8 {
@@ -663,6 +668,24 @@ fn unit_quaternion(q: [f32; 4]) -> Result<[f32; 4]> {
 ///   `b * 2 range drange / 65535 / 255`), padded to even.
 ///
 /// Returns the slot map and, per frame, `channels * dims` values.
+fn checked_stream_len(
+    frames: usize,
+    per_block: usize,
+    block_len: usize,
+    key_bytes: usize,
+    delta_bytes: usize,
+) -> Result<usize> {
+    let last = frames
+        .checked_sub(1)
+        .ok_or_else(|| Error::format("animation channel has zero frames"))?;
+    let (block, within) = (last / per_block, last % per_block);
+    block
+        .checked_mul(block_len)
+        .and_then(|o| o.checked_add(key_bytes))
+        .and_then(|o| o.checked_add(within.checked_mul(delta_bytes)?))
+        .ok_or_else(|| Error::format("animation block stream overflow"))
+}
+
 fn delta_floats<'a>(
     data: impl Into<Data<'a>>,
     pointers: &std::collections::HashMap<u32, u32>,
@@ -678,7 +701,7 @@ fn delta_floats<'a>(
     let shift = *data
         .get(at + 0x10)
         .ok_or_else(|| Error::format("short translation channel"))?;
-    if shift > 8 || channels > 64 {
+    if shift > 8 || frames == 0 || channels == 0 || channels > 64 {
         return Err(Error::format("implausible translation channel header"));
     }
     let map_at = *pointers
@@ -718,6 +741,8 @@ fn delta_floats<'a>(
     let per_block = 1usize << shift;
     let mut block_len = 2 * values + (per_block - 1) * values;
     block_len += block_len & 1;
+    let stream_len = checked_stream_len(frames, per_block, block_len, 2 * values, values)?;
+    bytes::range(&data, start, stream_len)?;
 
     let mut out = Vec::with_capacity(frames);
     let mut current = vec![0f32; values];
@@ -768,6 +793,9 @@ fn delta_q_fast<'a>(
     let channels = *data
         .get(at + 6)
         .ok_or_else(|| Error::format("short FnDeltaQFast"))? as usize;
+    if frames == 0 || channels == 0 {
+        return Err(Error::format("empty FnDeltaQFast header"));
+    }
     let times = data.u32(at + 8)?;
     if times != 0 {
         return Err(Error::format("FnDeltaQFast with a key-time table"));
@@ -800,6 +828,8 @@ fn delta_q_fast<'a>(
     let per_block = 1usize << shift;
     let mut block_len = channels * (6 + 3 * (per_block - 1));
     block_len += block_len & 1;
+    let stream_len = checked_stream_len(frames, per_block, block_len, 6 * channels, 3 * channels)?;
+    bytes::range(&data, start, stream_len)?;
 
     let mut out = Vec::with_capacity(frames);
     let mut pose = vec![[0f32; 4]; channels];
@@ -981,6 +1011,9 @@ fn delta_single_q<'a>(
     let frames = data.u16(at + 4)? as usize;
     let header = bytes::range(&data, at + 6, 2)?;
     let (channels, shift) = (header[0] as usize, header[1]);
+    if frames == 0 || channels == 0 {
+        return Err(Error::format("empty FnDeltaSingleQ header"));
+    }
     if data.u32(at + 8)? != 0 {
         return Err(Error::format("FnDeltaSingleQ with a key-time table"));
     }
@@ -1040,6 +1073,8 @@ fn delta_single_q<'a>(
     let per_block = 1usize << shift;
     let mut block_len = channels * (per_block + 1);
     block_len += block_len & 1;
+    let stream_len = checked_stream_len(frames, per_block, block_len, 2 * channels, channels)?;
+    bytes::range(&data, start, stream_len)?;
 
     let mut out = Vec::with_capacity(frames);
     let mut current = vec![[0f32; 2]; channels];
@@ -1229,6 +1264,71 @@ mod tests {
         data.extend(0f32.to_le_bytes());
         data.extend([0x80, 0, 0, 0]); // output word 5 = 2 => left-hand bit 4.
         assert_eq!(raw_states(&data, 0).unwrap(), [4, 4, 4]);
+    }
+
+    #[test]
+    fn raw_states_aligns_bitstream_before_whole_byte_reads() {
+        let mut data = vec![0u8; 16];
+        data[..2].copy_from_slice(&RAW_STATE.to_le_bytes());
+        data[4..6].copy_from_slice(&1u16.to_le_bytes());
+        data[6..8].copy_from_slice(&1u16.to_le_bytes());
+        data[8] = 2; // fields
+        data[9] = 8; // stride
+        // 1-bit field into words[3] (boolean bit 0), then 1-byte field into words[0] (<< 15).
+        data[10..12].copy_from_slice(&0x000cu16.to_le_bytes());
+        data[12..14].copy_from_slice(&0x6000u16.to_le_bytes());
+        data.extend(0f32.to_le_bytes());
+        data.extend([0x80, 0x05, 0x00, 0x00]);
+        assert_eq!(raw_states(&data, 0).unwrap(), [1 | (5 << 15)]);
+    }
+
+    #[test]
+    fn delta_decoders_reject_zero_counts_and_short_streams() {
+        // delta_floats (dims 3 and 1)
+        for dims in [1usize, 3] {
+            let mut d = vec![0u8; 0x14 + 12 * dims + 8];
+            let ptrs = std::collections::HashMap::from([(4u32, (0x14 + 12 * dims) as u32)]);
+            d[0x0c..0x0e].copy_from_slice(&0u16.to_le_bytes());
+            d[0x0e..0x10].copy_from_slice(&1u16.to_le_bytes());
+            d[0x10] = 4;
+            assert!(delta_floats(&d, &ptrs, 0, dims).is_err());
+
+            d[0x0c..0x0e].copy_from_slice(&1u16.to_le_bytes());
+            d[0x0e..0x10].copy_from_slice(&0u16.to_le_bytes());
+            assert!(delta_floats(&d, &ptrs, 0, dims).is_err());
+
+            d[0x0c..0x0e].copy_from_slice(&5000u16.to_le_bytes());
+            d[0x0e..0x10].copy_from_slice(&1u16.to_le_bytes());
+            assert!(delta_floats(&d, &ptrs, 0, dims).is_err());
+        }
+
+        // delta_q_fast
+        let mut qf = vec![0u8; 0x12 + 16 + 4];
+        let qf_ptrs = std::collections::HashMap::from([(12u32, (0x12 + 16) as u32)]);
+        qf[4..6].copy_from_slice(&0u16.to_le_bytes());
+        qf[6] = 1;
+        qf[0x10] = 4;
+        assert!(delta_q_fast(&qf, &qf_ptrs, 0, true).is_err());
+        qf[4..6].copy_from_slice(&1u16.to_le_bytes());
+        qf[6] = 0;
+        assert!(delta_q_fast(&qf, &qf_ptrs, 0, true).is_err());
+        qf[4..6].copy_from_slice(&5000u16.to_le_bytes());
+        qf[6] = 1;
+        assert!(delta_q_fast(&qf, &qf_ptrs, 0, true).is_err());
+
+        // delta_single_q
+        let mut sq = vec![0u8; 0x10 + 14 + 4];
+        let sq_ptrs = std::collections::HashMap::from([(12u32, (0x10 + 14) as u32)]);
+        sq[4..6].copy_from_slice(&0u16.to_le_bytes());
+        sq[6] = 1;
+        sq[7] = 4;
+        assert!(delta_single_q(&sq, &sq_ptrs, 0, true).is_err());
+        sq[4..6].copy_from_slice(&1u16.to_le_bytes());
+        sq[6] = 0;
+        assert!(delta_single_q(&sq, &sq_ptrs, 0, true).is_err());
+        sq[4..6].copy_from_slice(&5000u16.to_le_bytes());
+        sq[6] = 1;
+        assert!(delta_single_q(&sq, &sq_ptrs, 0, true).is_err());
     }
 
     #[test]

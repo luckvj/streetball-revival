@@ -735,6 +735,9 @@ impl Player {
         let tone_build = if self.female {
             build.checked_sub(4)?
         } else {
+            if build >= 4 {
+                return None;
+            }
             build
         };
         let raw = self.clothing as u16;
@@ -773,7 +776,7 @@ impl Player {
             b if b >= 0 && !self.female => Some(clamp(b, kit.beards)?),
             _ => None,
         };
-        let shoes = usize::try_from(self.shoes).ok()?;
+        let shoes = usize::try_from(self.shoes).ok()?.min(SHOE_STYLES - 1);
         let shoe_class = SHOE_CLASSES.get(shoes).copied().unwrap_or(2);
         let face_morphs = kit.face_morphs + kit.stride * outfit;
         let c = clothing as usize;
@@ -782,7 +785,7 @@ impl Player {
             54..=79 => Some(c + 4),
             80 => uniform.map(|(team, home)| team + if home { 29 } else { 0 }),
             81 => Some(TOPS + 28 * build + 27),
-            _ => Some(TOPS + 28 * build + 3 * if c < 11 { c } else { 0 } + variant),
+            _ => Some(TOPS + 28 * build + 3 * if c < 9 { c } else { 0 } + variant),
         };
         let bottom = match clothing {
             0..=8 => 3 * c + variant,
@@ -790,8 +793,12 @@ impl Player {
             _ => 27,
         };
         let hair_base = if self.female { 426 } else { 514 };
-        let hair_color = usize::try_from(self.hair_color).ok();
-        let beard_color = usize::try_from(self.facial_hair_color).ok();
+        let hair_color = usize::try_from(self.hair_color)
+            .ok()
+            .map(|c| c.min(HAIR_COLORS - 1));
+        let beard_color = usize::try_from(self.facial_hair_color)
+            .ok()
+            .map(|c| c.min(FACIAL_HAIR_COLORS - 1));
         let skin = if self.female {
             854 + 2 * look
         } else {
@@ -1558,5 +1565,52 @@ mod tests {
         };
         assert!(parse_teams_over(&make(11), &make(12)).is_err());
         assert!(parse_teams_over(&make(12), &make(11)).is_err());
+    }
+
+    #[test]
+    fn created_model_guards_male_build_top_group_and_clamps_sheet_indices() {
+        let mut p = Player {
+            index: 0,
+            id: 0,
+            first_name: String::new(),
+            last_name: String::new(),
+            team: 37,
+            position: 0,
+            jersey: 0,
+            skin_tone: 1,
+            height_in: 72,
+            weight_lb: 190,
+            model_height_in: 72,
+            model_weight_lb: 190,
+            female: false,
+            left_handed: false,
+            portrait: 0,
+            ratings: [0; 11],
+            style: 0,
+            star: false,
+            code: String::new(),
+            build: 4,
+            look: 0,
+            clothing: 10,
+            shoes: 99,
+            hair_style: 0,
+            hair_color: 99,
+            facial_hair_style: 0,
+            facial_hair_color: 99,
+            body_scale: [0; 3],
+            accessories: [0; 22],
+            fields: Vec::new(),
+        };
+        assert!(p.created_model(None).is_none());
+
+        p.build = 0;
+        let m = p.created_model(None).expect("valid male build");
+        assert_eq!(m.top_sheet, Some(TOPS));
+        assert_eq!(m.hair_sheet, Some(514 + HAIR_COLORS - 1));
+        assert_eq!(m.beard_sheet, Some(650 + FACIAL_HAIR_COLORS - 1));
+        assert_eq!(m.shoe_sheet, 866 + SHOE_STYLES - 1);
+
+        p.clothing = 9;
+        assert_eq!(p.created_model(None).unwrap().top_sheet, Some(TOPS));
     }
 }

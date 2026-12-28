@@ -387,7 +387,7 @@ impl Key {
             }
             1 => add(previous, mul(t, sub(self.value, previous))),
             2 => {
-                let span = (delta + 1) as f32;
+                let span = (delta as f32) + 1.0;
                 let a = mul(tangent, span);
                 let b = mul(self.tangent, span);
                 let lean = sub(previous, self.value);
@@ -764,7 +764,12 @@ fn parse_timelines(data: &[u8]) -> Result<Vec<Timeline>> {
         let frames = bytes::u32_le(header, 8)?;
         let length = bytes::u32_le(header, 12)? as usize;
         let count = bytes::u32_le(header, 16)? as usize;
-        if kind > 2 || frames == 0 || length < 20 || count > (length - 20) / 24 {
+        if kind > 2
+            || frames == 0
+            || length < 20
+            || count > (length - 20) / 24
+            || count > u16::MAX as usize
+        {
             return Err(Error::format("invalid staged script header"));
         }
         let script = bytes::range(data, offset, length)?;
@@ -979,6 +984,7 @@ mod tests {
         assert_eq!(key.interpolate(2.0, 1.0, 3, 0.0), 2.0);
         assert_eq!(key.interpolate(2.0, 1.0, 3, 1.0), 10.0);
         assert_eq!(key.interpolate(2.0, 1.0, 3, 0.5), 6.75);
+        assert!(key.interpolate(2.0, 1.0, u32::MAX, 0.5).is_finite());
     }
 
     #[test]
@@ -994,5 +1000,12 @@ mod tests {
         script[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(parse_timelines(&script).is_err(), "outside buffer");
         assert!(parse_timelines(&script[..19]).is_err(), "truncated header");
+
+        let mut too_many = b"ssb\x11".to_vec();
+        let count = u16::MAX as u32 + 1;
+        for value in [1u32, 10, 20 + count * 24, count] {
+            too_many.extend(value.to_le_bytes());
+        }
+        assert!(parse_timelines(&too_many).is_err(), "exceeds u16 sentinel");
     }
 }

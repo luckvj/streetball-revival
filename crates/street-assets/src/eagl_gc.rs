@@ -588,7 +588,13 @@ fn stream_tables(obj: &Object) -> HashMap<String, HashMap<u32, Stream>> {
             // 1,806), so the element size is the whole part of size / count.
             let count = count as usize;
             let stride = (size as usize).checked_div(count).unwrap_or(0);
-            if !matches!(stride, 4 | 6 | 8 | 12) || size as usize - count * stride >= 32 {
+            let valid_stride = match name.as_str() {
+                "Coordinates" => stride == 12,
+                "Normals" => matches!(stride, 6 | 12),
+                "UV" => matches!(stride, 4 | 8),
+                _ => false,
+            };
+            if !valid_stride || size as usize - count * stride >= 32 {
                 continue;
             }
             entries.insert(
@@ -880,5 +886,43 @@ mod tests {
                 .get("Coordinates")
                 .is_none_or(|m| !m.contains_key(&u32::MAX))
         );
+    }
+
+    #[test]
+    fn stream_tables_validates_stride_per_stream_name() {
+        let parse_with = |label: &[u8], stride: u32| {
+            let mut data = vec![0u8; 40];
+            data[4..8].copy_from_slice(&1u32.to_be_bytes());
+            data[8..12].copy_from_slice(&0u32.to_be_bytes());
+            data[12..14].copy_from_slice(&1u16.to_be_bytes());
+            data[16..20].copy_from_slice(&stride.to_be_bytes());
+            data[24..24 + label.len()].copy_from_slice(label);
+            let obj = Object {
+                data: &data,
+                data_index: 0,
+                symbols: Vec::new(),
+                pointers: HashMap::from([(0u32, 24u32), (20u32, 0u32)]),
+                externals: HashMap::new(),
+            };
+            stream_tables(&obj)
+                .values()
+                .any(|batches| batches.contains_key(&0))
+        };
+        for (label, stride, ok) in [
+            (&b"Coordinates\0"[..], 4, false),
+            (&b"Coordinates\0"[..], 6, false),
+            (&b"Coordinates\0"[..], 8, false),
+            (&b"Coordinates\0"[..], 12, true),
+            (&b"Normals\0"[..], 4, false),
+            (&b"Normals\0"[..], 6, true),
+            (&b"Normals\0"[..], 8, false),
+            (&b"Normals\0"[..], 12, true),
+            (&b"UV\0"[..], 4, true),
+            (&b"UV\0"[..], 6, false),
+            (&b"UV\0"[..], 8, true),
+            (&b"UV\0"[..], 12, false),
+        ] {
+            assert_eq!(parse_with(label, stride), ok, "{label:?} stride {stride}");
+        }
     }
 }

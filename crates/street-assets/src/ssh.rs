@@ -273,6 +273,9 @@ fn decode(buf: &[u8], blocks: &[Block]) -> Result<Option<(u32, u32, Vec<u8>, Opt
         return Ok(None);
     };
     let (w, h) = (img.width as usize, img.height as usize);
+    let pixel_count = w
+        .checked_mul(h)
+        .ok_or_else(|| Error::format("SHPS image dimensions overflow"))?;
     let pixels = &buf[img.body.clone()];
     match img.kind {
         PIXELS_8BIT | PIXELS_4BIT => {
@@ -285,14 +288,17 @@ fn decode(buf: &[u8], blocks: &[Block]) -> Result<Option<(u32, u32, Vec<u8>, Opt
             let pal_bytes = &buf[pal.body.clone()];
             let pal_bytes = &pal_bytes[..(pal_bytes.len() / 4).min(256) * 4];
             let need = if img.kind == PIXELS_8BIT {
-                w * h
+                pixel_count
             } else {
-                (w * h).div_ceil(2)
+                pixel_count.div_ceil(2)
             };
             let px = bytes::range(pixels, 0, need)?;
-            let mut rgba = Vec::with_capacity(w * h * 4);
-            let mut indices = Vec::with_capacity(w * h);
-            for i in 0..w * h {
+            let rgba_len = pixel_count
+                .checked_mul(4)
+                .ok_or_else(|| Error::format("SHPS image RGBA size overflow"))?;
+            let mut rgba = Vec::with_capacity(rgba_len);
+            let mut indices = Vec::with_capacity(pixel_count);
+            for i in 0..pixel_count {
                 let index = if img.kind == PIXELS_8BIT {
                     px[i] as usize
                 } else {
@@ -312,7 +318,10 @@ fn decode(buf: &[u8], blocks: &[Block]) -> Result<Option<(u32, u32, Vec<u8>, Opt
             Ok(Some((w as u32, h as u32, rgba, Some(indices))))
         }
         PIXELS_32BIT => {
-            let px = bytes::range(pixels, 0, w * h * 4)?;
+            let need = pixel_count
+                .checked_mul(4)
+                .ok_or_else(|| Error::format("SHPS 32-bit size overflow"))?;
+            let px = bytes::range(pixels, 0, need)?;
             let rgba = px
                 .as_chunks::<4>()
                 .0
@@ -323,7 +332,10 @@ fn decode(buf: &[u8], blocks: &[Block]) -> Result<Option<(u32, u32, Vec<u8>, Opt
         }
         PIXELS_24BIT => {
             // The front end's strips: plain RGB triples, every pixel opaque.
-            let px = bytes::range(pixels, 0, w * h * 3)?;
+            let need = pixel_count
+                .checked_mul(3)
+                .ok_or_else(|| Error::format("SHPS 24-bit size overflow"))?;
+            let px = bytes::range(pixels, 0, need)?;
             let rgba = px
                 .as_chunks::<3>()
                 .0
@@ -505,5 +517,27 @@ mod tests {
         b.extend_from_slice(&[0u8; 8]);
         b.extend_from_slice(&[0u8; 80]);
         assert!(raw_32bit(&b).is_err());
+    }
+
+    #[test]
+    fn decode_rejects_oversized_dimensions_for_all_formats() {
+        for kind in [PIXELS_4BIT, PIXELS_8BIT, PIXELS_24BIT, PIXELS_32BIT] {
+            let img = Block {
+                start: 0,
+                kind,
+                width: u16::MAX,
+                height: u16::MAX,
+                body: 0..0,
+            };
+            let pal = Block {
+                start: 0,
+                kind: PALETTE_32BIT,
+                width: 0,
+                height: 0,
+                body: 0..0,
+            };
+            let blocks = [img, pal];
+            assert!(decode(&[], &blocks).is_err(), "kind {kind:#x}");
+        }
     }
 }

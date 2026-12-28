@@ -5,6 +5,22 @@ its version's part.
 
 ## Unreleased
 
+- **Harden `street-assets` bounds, playback rates/waits, bitstream alignment, EAGL selection, and kit clamping (`street-assets/{ssh,playback,anim,eagl,eagl_gc,db,font,timeline}.rs`).**
+  Used checked pixel/RGBA/RGB sizes in `ssh::decode`; dropped the off-by-one
+  `0x8d` peek (`0xef => WaitTicks::Other`), rejected non-finite/`<= 0`
+  `per_frame` in `playback::compile`, and wrapped `SpanKind::Free` with
+  finite/progress guards; aligned `raw_states` bitstreams before kinds `3..=5`
+  and validated `frames`/`channels` and checked stream bounds before allocating
+  in delta decoders; made `eagl` batch selection deterministic by lowest VU
+  address (filtering `!u.unsigned` inside `after`), used checked conversions
+  in `bone_list`, and validated ELF section/string/reloc ranges in
+  `Object::read`; validated per-stream strides in `eagl_gc::stream_tables`;
+  guarded male `tone_build < 4`, `c < 9` `top_sheet`, and hair/beard/shoe
+  clamps in `db::Player::created_model`; checked `Font::render` coverage lookup
+  and `font::layout` table bounds before allocating; and guarded `u16::MAX`
+  records in `parse_timelines` plus `(delta as f32) + 1.0` in
+  `Key::interpolate`.
+
 - **Keep torn rims down, guard `release_point` edge division, align rebound blend counter, reset `pump_fake` flags, gate `post_cancel` on `rules.tricks`, and fix `self_toss` math/root solver (`rim.rs`, `receiver.rs`, `rebound.rs`, `scoring.rs`, `self_toss.rs`, `lib.rs`).**
   Cleared `Rim::returning` in `Rim::tear` and prevented `Rim::update` from
   clearing `bend` while `torn`; guarded zero perpendicular velocity in

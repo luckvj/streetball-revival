@@ -277,7 +277,12 @@ impl Font {
                     if sx >= self.width || sy >= self.height {
                         continue;
                     }
-                    let cov = self.coverage[(sy * self.width + sx) as usize];
+                    let cov = (sy as usize)
+                        .checked_mul(self.width as usize)
+                        .and_then(|row| row.checked_add(sx as usize))
+                        .and_then(|i| self.coverage.get(i))
+                        .copied()
+                        .unwrap_or(0);
                     let at = ((ty * width + tx as u32) * 4) as usize;
                     let a = (u32::from(cov) * u32::from(colour[3]) / 255) as u8;
                     if a > rgba[at + 3] {
@@ -351,15 +356,17 @@ pub struct Layout {
 pub fn layout(b: &[u8]) -> Result<Layout> {
     let n = bytes::u16_le(b, 4)? as usize;
     let table = bytes::u16_le(b, 6)? as usize;
+    let entries = bytes::range(b, table, 6 * n)?;
     let mut elements = Vec::with_capacity(n);
     for i in 0..n {
-        let count = bytes::u16_le(b, table + 6 * i)? as usize;
-        let at = bytes::u32_le(b, table + 6 * i + 2)? as usize;
+        let count = bytes::u16_le(entries, 6 * i)? as usize;
+        let at = bytes::u32_le(entries, 6 * i + 2)? as usize;
+        let prop_bytes = bytes::range(b, at, 6 * count)?;
         let mut props = BTreeMap::new();
         for j in 0..count {
             props.insert(
-                bytes::u16_le(b, at + 6 * j)?,
-                bytes::u32_le(b, at + 6 * j + 2)?,
+                bytes::u16_le(prop_bytes, 6 * j)?,
+                bytes::u32_le(prop_bytes, 6 * j + 2)?,
             );
         }
         let p = props.get(&0).copied().unwrap_or(0);
@@ -480,6 +487,37 @@ mod ink_tests {
         };
         let rendered_oom = font_oom.render("a", [255; 4], [255; 4]);
         assert!(rendered_oom.rgba.is_empty());
+    }
+
+    #[test]
+    fn layout_rejects_short_table_and_render_handles_short_coverage() {
+        let mut bad = vec![0u8; 8];
+        bad[4..6].copy_from_slice(&100u16.to_le_bytes());
+        bad[6..8].copy_from_slice(&8u16.to_le_bytes());
+        assert!(layout(&bad).is_err());
+
+        let font = Font {
+            line_height: 4,
+            text_height: 4,
+            width: 2,
+            height: 2,
+            coverage: Vec::new(),
+            glyphs: BTreeMap::from([(
+                'a',
+                Glyph {
+                    x: 0,
+                    y: 0,
+                    width: 2,
+                    height: 2,
+                    advance: 2,
+                    x_offset: 0,
+                    top: 0,
+                },
+            )]),
+            kerning: HashMap::new(),
+        };
+        let rendered = font.render("a", [255; 4], [255; 4]);
+        assert!(rendered.rgba.iter().all(|&v| v == 0));
     }
 }
 

@@ -262,21 +262,31 @@ fn specular_map(obj: &Object, call: u32, next: u32) -> u8 {
 /// somewhere before the next CALL at `next`.
 fn bone_list(obj: &Object, call: u32, next: u32) -> Option<Vec<u16>> {
     let word = |off: u32| bytes::u32_le(obj.data, off as usize).ok();
+    let start = call.checked_add(16)?;
     let end = next.min(call.saturating_add(0x200));
-    let (at, form) = (call + 16..end).step_by(4).find_map(|o| {
-        let form = word(o + 4)? >> 24;
+    let (at, form) = (start..end).step_by(4).find_map(|o| {
+        let form = word(o.checked_add(4)?)? >> 24;
         (word(o) == Some(0x0e00_0000) && (form == 0x09 || form == 0x0b)).then_some((o, form))
     })?;
     let (count, list) = if form == 0x09 {
-        (word(at + 16)?, *obj.pointers.get(&(at + 20))?)
+        (
+            word(at.checked_add(16)?)?,
+            *obj.pointers.get(&at.checked_add(20)?)?,
+        )
     } else {
-        (word(at + 12)?, *obj.pointers.get(&(at + 16))?)
+        (
+            word(at.checked_add(12)?)?,
+            *obj.pointers.get(&at.checked_add(16)?)?,
+        )
     };
     if count > 64 {
         return None;
     }
     (0..count)
-        .map(|k| word(list + 4 * k).map(|b| b as u16))
+        .map(|k| {
+            let off = list.checked_add(k.checked_mul(4)?)?;
+            u16::try_from(word(off)?).ok()
+        })
         .collect()
 }
 
@@ -524,14 +534,20 @@ fn restart_bits(vu: &HashMap<u16, Unpack>, positions_at: u16, n: usize) -> Optio
 /// vertex per input vertex. `ClipTextureCompress` stores them at VU 0x17, 0x5f
 /// and 0xa7, `Export_Texture` at 0x17, 0x67 and 0xb7.
 fn static_batch(vu: &HashMap<u16, Unpack>) -> Option<Batch> {
-    let (&at, pos) = vu.iter().find(|(_, u)| u.components == 3 && u.bits == 32)?;
+    let (&at, pos) = vu
+        .iter()
+        .filter(|(_, u)| u.components == 3 && u.bits == 32)
+        .min_by_key(|&(&a, _)| a)?;
     let n = pos.count;
     let uv = vu
-        .values()
-        .find(|u| u.components == 2 && u.bits == 32 && u.count == n)?;
+        .iter()
+        .filter(|(_, u)| u.components == 2 && u.bits == 32 && u.count == n)
+        .min_by_key(|&(&a, _)| a)?
+        .1;
     let col = vu
         .iter()
-        .find(|&(&a, u)| a > at && u.components == 4 && u.bits == 8 && u.unsigned && u.count == n)?
+        .filter(|&(&a, u)| a > at && u.components == 4 && u.bits == 8 && u.unsigned && u.count == n)
+        .min_by_key(|&(&a, _)| a)?
         .1;
     // Offset mode adds STROW to the raw words; the decoder only knows the zero-row case.
     if pos.offset_row.is_some_and(|r| r[..3] != [0; 3]) {
@@ -634,16 +650,24 @@ fn skinned_batch(vu: &HashMap<u16, Unpack>, half_extent: [f32; 3]) -> Option<Bat
     // rest; the value does not matter here since the raw words are dequantised directly.
     let (&at, pos) = vu
         .iter()
-        .find(|(_, u)| u.components == 4 && u.bits == 16 && u.unsigned && u.offset_row.is_some())?;
+        .filter(|(_, u)| u.components == 4 && u.bits == 16 && u.unsigned && u.offset_row.is_some())
+        .min_by_key(|&(&a, _)| a)?;
     let n = pos.count;
-    let after = |components: u8, bits: u8| {
+    let after = |components: u8, bits: u8, signed_only: bool| {
         vu.iter()
-            .find(|&(&a, u)| a > at && u.components == components && u.bits == bits && u.count == n)
+            .filter(|&(&a, u)| {
+                a > at
+                    && u.components == components
+                    && u.bits == bits
+                    && u.count == n
+                    && (!signed_only || !u.unsigned)
+            })
+            .min_by_key(|&(&a, _)| a)
             .map(|(_, u)| u)
     };
-    let uv = after(4, 16).filter(|u| !u.unsigned)?;
-    let col = after(4, 8);
-    let nrm = after(4, 32);
+    let uv = after(4, 16, true)?;
+    let col = after(4, 8, false);
+    let nrm = after(4, 32, false);
     let out_n = vu
         .get(&0)
         .filter(|u| u.components == 4 && u.bits == 32)
@@ -671,7 +695,7 @@ fn skinned_batch(vu: &HashMap<u16, Unpack>, half_extent: [f32; 3]) -> Option<Bat
     for i in 0..n {
         let w = half(pos.data, 4 * i + 3)?;
         if w != 0xffff {
-            current = (w / 7) as u8;
+            current = u8::try_from(w / 7).ok()?;
         }
         selector.push(current);
     }
@@ -852,7 +876,9 @@ impl<'a> Object<'a> {
         }
         let sh = (0..shnum)
             .map(|i| {
-                let h = shoff + i * 40;
+                let h = shoff
+                    .checked_add(i * 40)
+                    .ok_or_else(|| Error::format("ELF section header offset overflow"))?;
                 Ok(Sh {
                     name: bytes::u32_le(b, h)?,
                     kind: bytes::u32_le(b, h + 4)?,
@@ -863,28 +889,29 @@ impl<'a> Object<'a> {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let names = sh[shstrndx].offset;
+        let shstr = bytes::range(b, sh[shstrndx].offset, sh[shstrndx].size)?;
         let data_index = sh
             .iter()
             .position(|s| {
                 s.kind == SHT_PROGBITS
-                    && bytes::cstr(b, names + s.name as usize).is_ok_and(|n| n == ".data")
+                    && bytes::cstr(shstr, s.name as usize).is_ok_and(|n| n == ".data")
             })
             .ok_or_else(|| Error::format("ELF object has no .data section"))?;
         let data = bytes::range(b, sh[data_index].offset, sh[data_index].size)?;
 
         let mut symbols = Vec::new();
         for s in sh.iter().filter(|s| s.kind == SHT_SYMTAB) {
-            let strtab = sh
+            let symtab = bytes::range(b, s.offset, s.size)?;
+            let str_sh = sh
                 .get(s.link)
-                .ok_or_else(|| Error::format("symbol table without strings"))?
-                .offset;
-            for i in 0..s.size / 16 {
-                let e = s.offset + i * 16;
+                .ok_or_else(|| Error::format("symbol table without strings"))?;
+            let strtab = bytes::range(b, str_sh.offset, str_sh.size)?;
+            for i in 0..symtab.len() / 16 {
+                let e = i * 16;
                 symbols.push(Symbol {
-                    name: bytes::cstr(b, strtab + bytes::u32_le(b, e)? as usize)?,
-                    value: bytes::u32_le(b, e + 4)?,
-                    section: bytes::u16_le(b, e + 14)?,
+                    name: bytes::cstr(strtab, bytes::u32_le(symtab, e)? as usize)?,
+                    value: bytes::u32_le(symtab, e + 4)?,
+                    section: bytes::u16_le(symtab, e + 14)?,
                 });
             }
         }
@@ -895,9 +922,10 @@ impl<'a> Object<'a> {
             .iter()
             .filter(|s| s.kind == SHT_REL && s.info as usize == data_index)
         {
-            for i in 0..s.size / 8 {
-                let off = bytes::u32_le(b, s.offset + i * 8)?;
-                let sym = (bytes::u32_le(b, s.offset + i * 8 + 4)? >> 8) as usize;
+            let reltab = bytes::range(b, s.offset, s.size)?;
+            for i in 0..reltab.len() / 8 {
+                let off = bytes::u32_le(reltab, i * 8)?;
+                let sym = (bytes::u32_le(reltab, i * 8 + 4)? >> 8) as usize;
                 let target = symbols
                     .get(sym)
                     .ok_or_else(|| Error::format("relocation names a missing symbol"))?;
@@ -1074,5 +1102,101 @@ mod tests {
         assert_eq!(b.uvs[3], [0.0, 1.0]);
         assert_eq!(b.colors, vec![[128, 128, 128, 128]; 4]);
         assert_eq!(b.restart, [true, true, false, false]);
+    }
+
+    #[test]
+    fn skinned_batch_skips_unsigned_uv_candidate_and_checks_bone_selector() {
+        let pos = halves(&[
+            32768, 32768, 32768, 0, 65535, 32768, 32768, 0xffff, 32768, 49152, 32768, 0xffff,
+        ]);
+        let uv_bad = halves(&[99; 12]);
+        let uv_good = halves(&[0, 0, 0, 0, 4096, 0, 3, 3, 0, 4096, 6, 6]);
+        let uv_later = halves(&[0; 12]);
+        let header: Vec<u8> = [3u32, 3, 1, 1]
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        let marks = [0u8; 4];
+        let mut vu = HashMap::new();
+        vu.insert(0, unpack(0, 4, 32, true, &header));
+        for a in 9..=11 {
+            vu.insert(a, unpack(a, 4, 8, true, &marks));
+        }
+        let mut p = unpack(0x0c, 4, 16, true, &pos);
+        p.offset_row = Some([1f32.to_bits(); 4]);
+        vu.insert(0x0c, p);
+        vu.insert(0x20, unpack(0x20, 4, 16, true, &uv_bad));
+        vu.insert(0x48, unpack(0x48, 4, 16, false, &uv_good));
+        vu.insert(0x60, unpack(0x60, 4, 16, false, &uv_later));
+
+        let b = skinned_batch(&vu, [1.0; 3]).expect("signed UV at lowest addr");
+        assert_eq!(b.uvs[1], [1.0, 0.0]);
+
+        let pos_bad = halves(&[
+            32768,
+            32768,
+            32768,
+            7 * 256,
+            65535,
+            32768,
+            32768,
+            0xffff,
+            32768,
+            49152,
+            32768,
+            0xffff,
+        ]);
+        let mut p_bad = unpack(0x0c, 4, 16, true, &pos_bad);
+        p_bad.offset_row = Some([1f32.to_bits(); 4]);
+        vu.insert(0x0c, p_bad);
+        assert!(skinned_batch(&vu, [1.0; 3]).is_none());
+    }
+
+    #[test]
+    fn bone_list_and_object_read_reject_overflow_and_out_of_bounds_sections() {
+        let mut data = vec![0u8; 64];
+        data[16..20].copy_from_slice(&0x0e00_0000u32.to_le_bytes());
+        data[20..24].copy_from_slice(&0x0b00_0001u32.to_le_bytes());
+        data[28..32].copy_from_slice(&1u32.to_le_bytes());
+        data[40..44].copy_from_slice(&0x1_0000u32.to_le_bytes());
+        let obj = Object {
+            data: &data,
+            data_index: 0,
+            symbols: Vec::new(),
+            pointers: HashMap::from([(32, 40)]),
+            externals: HashMap::new(),
+        };
+        assert!(bone_list(&obj, 0, 64).is_none());
+        assert!(bone_list(&obj, u32::MAX - 8, u32::MAX).is_none());
+
+        // Minimal ELF32 with .shstrtab, .data, and an out-of-bounds SHT_SYMTAB.
+        let mut elf = vec![0u8; 52 + 3 * 40 + 16];
+        elf[..6].copy_from_slice(b"\x7fELF\x01\x01");
+        elf[0x20..0x24].copy_from_slice(&52u32.to_le_bytes());
+        elf[0x2e..0x30].copy_from_slice(&40u16.to_le_bytes());
+        elf[0x30..0x32].copy_from_slice(&3u16.to_le_bytes());
+        elf[0x32..0x34].copy_from_slice(&0u16.to_le_bytes());
+        let shstr_off = 52 + 3 * 40;
+        elf[shstr_off..shstr_off + 6].copy_from_slice(b".data\0");
+        // sh[0]: .shstrtab
+        elf[52 + 16..52 + 20].copy_from_slice(&(shstr_off as u32).to_le_bytes());
+        elf[52 + 20..52 + 24].copy_from_slice(&6u32.to_le_bytes());
+        // sh[1]: .data
+        let s1 = 52 + 40;
+        elf[s1 + 4..s1 + 8].copy_from_slice(&SHT_PROGBITS.to_le_bytes());
+        elf[s1 + 16..s1 + 20].copy_from_slice(&(shstr_off as u32 + 8).to_le_bytes());
+        elf[s1 + 20..s1 + 24].copy_from_slice(&4u32.to_le_bytes());
+        // sh[2]: SHT_SYMTAB claiming huge size
+        let s2 = 52 + 80;
+        elf[s2 + 4..s2 + 8].copy_from_slice(&SHT_SYMTAB.to_le_bytes());
+        elf[s2 + 16..s2 + 20].copy_from_slice(&(shstr_off as u32).to_le_bytes());
+        elf[s2 + 20..s2 + 24].copy_from_slice(&0xffff_0000u32.to_le_bytes());
+        elf[s2 + 24..s2 + 28].copy_from_slice(&0u32.to_le_bytes());
+        assert!(Object::read(&elf).is_err());
+
+        // Replace sh[2] with out-of-bounds SHT_REL referencing .data (index 1).
+        elf[s2 + 4..s2 + 8].copy_from_slice(&SHT_REL.to_le_bytes());
+        elf[s2 + 28..s2 + 32].copy_from_slice(&1u32.to_le_bytes());
+        assert!(Object::read(&elf).is_err());
     }
 }
