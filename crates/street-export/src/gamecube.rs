@@ -317,7 +317,7 @@ fn to_model(r: &Rebound, info: &CharacterInfo, height_in: f32, source: &str) -> 
 }
 
 /// A rendered head shot of a rebound character.
-fn portrait(r: &Rebound) -> Option<Vec<u8>> {
+fn portrait(r: &Rebound) -> Result<Option<Vec<u8>>, Error> {
     let s = &r.character.skeleton;
     let world = character::pose_from_locals(&s.bones, &[]);
     let at = |name: &str| {
@@ -327,8 +327,13 @@ fn portrait(r: &Rebound) -> Option<Vec<u8>> {
             .map(|i| [world[i][12], world[i][13], world[i][14]])
     };
     let size = 128;
-    let rgba = crate::headshot::render(&r.character, at("Neck")?, at("Head")?, size)?;
-    Some(crate::picture::encode(size, size, &rgba))
+    let (Some(neck), Some(head)) = (at("Neck"), at("Head")) else {
+        return Ok(None);
+    };
+    let Some(rgba) = crate::headshot::render(&r.character, neck, head, size) else {
+        return Ok(None);
+    };
+    Ok(Some(crate::picture::encode(size, size, &rgba)?))
 }
 
 /// One exported character: id, model height (in), source skeleton, and
@@ -374,9 +379,9 @@ fn models(
                         let m = to_model(&r, info, height, source);
                         out.bytes(
                             &format!("models/{prefix}/{}.glb", info.key),
-                            &crate::glb::character(&m),
+                            &crate::glb::character(&m)?,
                         )?;
-                        let portrait = match portrait(&r) {
+                        let portrait = match portrait(&r)? {
                             Some(png) => {
                                 out.bytes(&format!("portraits/{prefix}/{}.png", info.key), &png)?;
                                 true

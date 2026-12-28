@@ -25,6 +25,6 @@ fn main() {
         let c =
             street_export::vol2::character(&mut iso, p, &sk, &street_export::hires::None_).unwrap();
         let out = format!("{}/probe_{r}.glb", std::env::var("OUT").unwrap());
-        std::fs::write(&out, street_export::glb::character(&c)).unwrap();
+        std::fs::write(&out, street_export::glb::character(&c).unwrap()).unwrap();
     }
 }

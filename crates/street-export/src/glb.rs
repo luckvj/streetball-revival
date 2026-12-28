@@ -109,10 +109,10 @@ impl Builder {
         self.accessors.len() - 1
     }
 
-    fn image(&mut self, image: &Image) -> Value {
-        let bytes = picture::encode(image.width, image.height, &image.rgba);
+    fn image(&mut self, image: &Image) -> std::io::Result<Value> {
+        let bytes = picture::encode(image.width, image.height, &image.rgba)?;
         let view = self.view(&bytes, None);
-        json!({ "name": image.name, "bufferView": view, "mimeType": "image/png" })
+        Ok(json!({ "name": image.name, "bufferView": view, "mimeType": "image/png" }))
     }
 
     /// The armature and joint nodes; returns the nodes (armature first).
@@ -222,11 +222,14 @@ fn weights(w: [f32; 4], j: [u16; 4], joint_count: usize) -> ([f32; 4], [u16; 4])
 }
 
 /// A character as a `.glb`.
-pub fn character(c: &Character) -> Vec<u8> {
+pub fn character(c: &Character) -> std::io::Result<Vec<u8>> {
     let mut b = Builder::default();
     let mut nodes = b.armature(&c.name, &c.joints, c.scale, c.turn);
 
-    let images: Vec<Value> = c.images.iter().map(|i| b.image(i)).collect();
+    let mut images = Vec::with_capacity(c.images.len());
+    for i in &c.images {
+        images.push(b.image(i)?);
+    }
     let textures: Vec<Value> = (0..images.len())
         .map(|i| json!({ "sampler": 0, "source": i }))
         .collect();
@@ -376,7 +379,7 @@ pub fn character(c: &Character) -> Vec<u8> {
             "magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497,
         }]);
     }
-    b.finish(root)
+    Ok(b.finish(root))
 }
 
 /// An animation library as a `.glb`: the skeleton and every clip.
@@ -521,7 +524,7 @@ mod tests {
             turn: true,
             extras: Map::new(),
         };
-        let bytes = super::character(&character);
+        let bytes = super::character(&character).unwrap();
         let gltf = gltf::Gltf::from_slice(&bytes).unwrap();
         assert_eq!(gltf.skins().count(), 1);
         assert_eq!(gltf.nodes().nth(2).unwrap().name(), Some("Head"));

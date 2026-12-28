@@ -17,6 +17,31 @@ pub trait Transport: Send + Sync {
 
 /// What each UDP socket asks for as its send and receive buffers.
 const SOCKET_BUFFER: usize = 4 << 20;
+const MAX_RECV_RETRIES: usize = 32;
+
+fn recv_with_retry(
+    buf: &mut [u8],
+    mut recv: impl FnMut(&mut [u8]) -> io::Result<(usize, SocketAddr)>,
+) -> Option<(SocketAddr, Vec<u8>)> {
+    let mut retries = 0usize;
+    while retries < MAX_RECV_RETRIES {
+        match recv(buf) {
+            Ok((n, from)) => return Some((from, buf[..n].to_vec())),
+            // Windows reports an earlier send's ICMP "port unreachable"
+            // as an error on a later receive; skip it up to the retry cap.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionReset | io::ErrorKind::Interrupted
+                ) =>
+            {
+                retries += 1;
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
 
 /// A non-blocking UDP socket.
 pub struct UdpTransport {
@@ -53,15 +78,8 @@ impl Transport for UdpTransport {
     }
 
     fn recv(&mut self) -> Option<(SocketAddr, Vec<u8>)> {
-        loop {
-            match self.socket.recv_from(&mut self.buf) {
-                Ok((n, from)) => return Some((from, self.buf[..n].to_vec())),
-                // Windows reports an earlier send's ICMP "port unreachable"
-                // as an error on a later receive; skip it.
-                Err(e) if e.kind() == io::ErrorKind::ConnectionReset => continue,
-                Err(_) => return None,
-            }
-        }
+        let socket = &self.socket;
+        recv_with_retry(&mut self.buf, |buf| socket.recv_from(buf))
     }
 }
 
@@ -198,5 +216,41 @@ impl Transport for MemoryTransport {
             .map(|(k, _)| k)?;
         let d = n.flying.remove(k).expect("index");
         Some((d.from, d.bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recv_caps_consecutive_reset_and_interrupted_retries() {
+        let addr: SocketAddr = "127.0.0.1:7375".parse().unwrap();
+        let mut buf = [0u8; 8];
+
+        let mut calls = 0usize;
+        let got = recv_with_retry(&mut buf, |b| {
+            calls += 1;
+            if calls < MAX_RECV_RETRIES {
+                let kind = if calls.is_multiple_of(2) {
+                    io::ErrorKind::Interrupted
+                } else {
+                    io::ErrorKind::ConnectionReset
+                };
+                return Err(io::Error::from(kind));
+            }
+            b[..2].copy_from_slice(b"ok");
+            Ok((2, addr))
+        });
+        assert_eq!(calls, MAX_RECV_RETRIES);
+        assert_eq!(got, Some((addr, b"ok".to_vec())));
+
+        let mut calls = 0usize;
+        let got = recv_with_retry(&mut buf, |_| {
+            calls += 1;
+            Err(io::Error::from(io::ErrorKind::ConnectionReset))
+        });
+        assert_eq!(calls, MAX_RECV_RETRIES);
+        assert_eq!(got, None);
     }
 }

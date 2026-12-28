@@ -5,6 +5,20 @@ its version's part.
 
 ## Unreleased
 
+- **Harden LAN/browser/UDP limits, disc pose/curve bounds, MPEG-2 parsing, and export I/O (`street-net/{lan,browser,transport,disc,disc/staged}.rs`, `street-video/src/mpeg2.rs`, `street-export/{out,picture,model,glb,export,gamecube}.rs`).**
+  Validated `Beacon::decode` fields, lengths, and trailing bytes and capped
+  `Finder` packets, resets, and `heard` entries (`64` total, `4` per IP);
+  capped `Browser` packets per update at `64` while preserving `id` across
+  unanswered retries; capped `UdpTransport::recv` retries at `32` for
+  `ConnectionReset`/`Interrupted`; used `u8::try_from` for skeleton bone
+  `parent` and curve `slot` (`<= 6`) with saturating rerun end; validated
+  MPEG-2 header/matrix bit lengths, dimensions (`<= 2048`), non-zero matrix
+  entries and `qscale`, bounded `MB_ADDRESS` escape loops with `checked_add`,
+  and stored reference frames in `Arc<Frame>`; validated `Out` relative paths
+  with atomic temp-file writes and error cleanup; validated PNG dimensions and
+  RGBA buffer length while propagating `Result` from `picture::encode` and
+  `glb::character`; and guarded `Clip::seconds` on finite positive `fps`.
+
 - **Harden credits parsing, lobby authority, GC pad handling, CLI flags, STUN, custom rules, and lineup bounds (`street-game/{credits,lobby,online,teams,rewards,menu,mac_gc,main,reach,myrules,lineup}.rs`).**
   Bounded `credits::entries` count and slices with `checked_add`; passed
   `creator_seats` into `lobby::compose` from `online.rs`; formatted team logos

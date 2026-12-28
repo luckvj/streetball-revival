@@ -575,7 +575,10 @@ fn one_character(
     portraits: &[Option<ssh::Texture>],
 ) -> Result<(), Error> {
     let c = vol2::character(iso, p, skeleton, hires)?;
-    out.bytes(&format!("models/vol2/{}.glb", p.index), &glb::character(&c))?;
+    out.bytes(
+        &format!("models/vol2/{}.glb", p.index),
+        &glb::character(&c)?,
+    )?;
     if let Some(Some(t)) = usize::try_from(p.portrait)
         .ok()
         .and_then(|i| portraits.get(i))

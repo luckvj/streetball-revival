@@ -195,21 +195,29 @@ impl Disc {
     }
 }
 
+fn convert_skeleton(bones: &[street_assets::eagl::Bone]) -> Result<Vec<SkeletonBone>, String> {
+    bones
+        .iter()
+        .map(|b| {
+            let parent = b
+                .parent
+                .map(|p| u8::try_from(p).map_err(|_| format!("invalid skeleton parent bone {p}")))
+                .transpose()?;
+            Ok(SkeletonBone {
+                parent,
+                translation: b.translation,
+                rotation: b.rotation,
+            })
+        })
+        .collect()
+}
+
 /// The skeleton and every animation record's clip, for the simulation's
 /// bone rules (`street_sim::pose`).
 pub fn poses<R: Read + Seek>(iso: &mut Iso<R>) -> Result<Poses, String> {
     let data = street_assets::pose::PoseData::read(iso)
         .map_err(|e| format!("the disc's animations: {e}"))?;
-    let skeleton: Vec<SkeletonBone> = data
-        .skeleton
-        .bones
-        .iter()
-        .map(|b| SkeletonBone {
-            parent: b.parent.map(|p| p as u8),
-            translation: b.translation,
-            rotation: b.rotation,
-        })
-        .collect();
+    let skeleton = convert_skeleton(&data.skeleton.bones)?;
     let clips = data
         .clips
         .into_iter()
@@ -254,4 +262,30 @@ fn table_bytes(t: &Table) -> street_assets::Result<Vec<u8>> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bone(parent: Option<usize>) -> street_assets::eagl::Bone {
+        street_assets::eagl::Bone {
+            name: "b".into(),
+            parent,
+            scale: [1.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            translation: [0.0; 3],
+            id: 0,
+            inverse_bind: [0.0; 16],
+        }
+    }
+
+    #[test]
+    fn convert_skeleton_rejects_parent_outside_u8() {
+        let ok = convert_skeleton(&[bone(None), bone(Some(0)), bone(Some(255))]).unwrap();
+        assert_eq!(ok[0].parent, None);
+        assert_eq!(ok[1].parent, Some(0));
+        assert_eq!(ok[2].parent, Some(255));
+        assert!(convert_skeleton(&[bone(Some(256))]).is_err());
+    }
 }

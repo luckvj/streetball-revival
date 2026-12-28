@@ -6,8 +6,26 @@
 //! [`Decoder::next_frame`] gives the pictures in display order.
 
 use std::fmt;
+use std::sync::Arc;
 
 use crate::tables::{self, Lookup};
+
+const MAX_DIM: usize = 2048;
+
+fn read_matrix(b: &mut Bits, name: &str) -> Result<[u8; 64]> {
+    if b.left() < 512 {
+        return err(format!("truncated {name} quantization matrix"));
+    }
+    let mut m = [0u8; 64];
+    for k in 0..64 {
+        let v = b.read(8) as u8;
+        if v == 0 {
+            return err(format!("zero entry in {name} quantization matrix"));
+        }
+        m[usize::from(tables::ZIGZAG[k])] = v;
+    }
+    Ok(m)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error(pub String);
@@ -222,7 +240,7 @@ pub struct Decoder<'a> {
     intra_matrix: [u8; 64],
     non_intra_matrix: [u8; 64],
     /// The reference pictures: the older and the newer.
-    refs: [Option<Frame>; 2],
+    refs: [Option<Arc<Frame>>; 2],
     /// A decoded reference held back until the next one (display order).
     held: Option<Frame>,
     ended: bool,
@@ -252,6 +270,9 @@ impl<'a> Decoder<'a> {
 
     fn sequence_header(&mut self) -> Result<()> {
         let b = &mut self.bits;
+        if b.left() < 64 {
+            return err("truncated sequence header");
+        }
         let width = b.read(12) as usize;
         let height = b.read(12) as usize;
         b.skip(4);
@@ -267,20 +288,26 @@ impl<'a> Decoder<'a> {
             _ => 30.0,
         };
         b.skip(18 + 1 + 10 + 1);
-        let read_matrix = |b: &mut Bits| {
-            let mut m = [0u8; 64];
-            for k in 0..64 {
-                m[usize::from(tables::ZIGZAG[k])] = b.read(8) as u8;
-            }
-            m
-        };
         let intra_matrix = if b.flag() {
-            read_matrix(b)
+            read_matrix(b, "intra")?
         } else {
             tables::DEFAULT_INTRA
         };
-        let non_intra_matrix = if b.flag() { read_matrix(b) } else { [16; 64] };
-        if width == 0 || height == 0 || !width.is_multiple_of(16) || !height.is_multiple_of(16) {
+        if b.left() < 1 {
+            return err("truncated sequence header");
+        }
+        let non_intra_matrix = if b.flag() {
+            read_matrix(b, "non-intra")?
+        } else {
+            [16; 64]
+        };
+        if width == 0
+            || height == 0
+            || width > MAX_DIM
+            || height > MAX_DIM
+            || !width.is_multiple_of(16)
+            || !height.is_multiple_of(16)
+        {
             return err(format!("unsupported size {width}x{height}"));
         }
         if width != self.width || height != self.height {
@@ -315,7 +342,7 @@ impl<'a> Decoder<'a> {
                     }
                     // A reference: show the one before it now, keep this.
                     self.refs[0] = self.refs[1].take();
-                    self.refs[1] = Some(frame.clone());
+                    self.refs[1] = Some(Arc::new(frame.clone()));
                     if let Some(prev) = self.held.replace(frame) {
                         return Ok(Some(prev));
                     }
@@ -368,7 +395,7 @@ impl<'a> Decoder<'a> {
                     let id = self.bits.read(4);
                     match id {
                         8 => self.picture_coding_extension(&mut pic)?,
-                        3 => self.quant_matrix_extension(),
+                        3 => self.quant_matrix_extension()?,
                         _ => {}
                     }
                 }
@@ -410,27 +437,46 @@ impl<'a> Decoder<'a> {
         Ok(())
     }
 
-    fn quant_matrix_extension(&mut self) {
+    fn quant_matrix_extension(&mut self) -> Result<()> {
         let b = &mut self.bits;
-        let read_matrix = |b: &mut Bits, m: &mut [u8; 64]| {
-            for k in 0..64 {
-                m[usize::from(tables::ZIGZAG[k])] = b.read(8) as u8;
-            }
-        };
-        if b.flag() {
-            read_matrix(b, &mut self.intra_matrix);
+        if b.left() < 1 {
+            return err("truncated quant matrix extension");
         }
-        if b.flag() {
-            read_matrix(b, &mut self.non_intra_matrix);
+        let intra = if b.flag() {
+            Some(read_matrix(b, "intra")?)
+        } else {
+            None
+        };
+        if b.left() < 1 {
+            return err("truncated quant matrix extension");
+        }
+        let non_intra = if b.flag() {
+            Some(read_matrix(b, "non-intra")?)
+        } else {
+            None
+        };
+        if let Some(m) = intra {
+            self.intra_matrix = m;
+        }
+        if let Some(m) = non_intra {
+            self.non_intra_matrix = m;
         }
         // Chroma matrices (4:2:2 and up) are not used by 4:2:0.
+        Ok(())
     }
 
-    fn qscale(pic: &Picture, code: u32) -> i32 {
+    fn qscale(pic: &Picture, code: u32) -> Result<i32> {
+        if code == 0 {
+            return err("forbidden qscale code 0");
+        }
         if pic.q_scale_type {
-            i32::from(tables::NONLINEAR_SCALE[code as usize])
+            tables::NONLINEAR_SCALE
+                .get(code as usize)
+                .copied()
+                .map(i32::from)
+                .ok_or_else(|| Error(format!("qscale code {code} out of range")))
         } else {
-            code as i32 * 2
+            Ok(code as i32 * 2)
         }
     }
 
@@ -439,7 +485,7 @@ impl<'a> Decoder<'a> {
         let mb_count = mb_width * (self.height / 16);
         let dc_reset = 1 << (7 + pic.intra_dc_precision);
         let mut s = Slice {
-            qscale: Self::qscale(pic, self.bits.read(5)),
+            qscale: Self::qscale(pic, self.bits.read(5))?,
             dc_pred: [dc_reset; 3],
             pmv: [[[0; 2]; 2]; 2],
             last: 0,
@@ -458,30 +504,40 @@ impl<'a> Decoder<'a> {
             let mut inc = 0isize;
             loop {
                 let v = self.bits.decode(&self.tables.mb_address)?;
-                if v == 0 {
-                    inc += 33;
-                } else {
-                    inc += v as isize;
+                let step = if v == 0 { 33 } else { v as isize };
+                inc = inc
+                    .checked_add(step)
+                    .ok_or_else(|| Error("macroblock address overflow".into()))?;
+                if address
+                    .checked_add(inc)
+                    .is_none_or(|a| a > mb_count as isize)
+                {
+                    return err("macroblock address past the picture");
+                }
+                if v != 0 {
                     break;
                 }
             }
             // Skipped macroblocks (not at a slice's start).
             if !first {
                 for k in 1..inc {
-                    let a = (address + k) as usize;
-                    if a >= mb_count {
+                    let Some(a) = address.checked_add(k) else {
+                        return err("skipped macroblock overflow");
+                    };
+                    if a < 0 || a as usize >= mb_count {
                         return err("skipped macroblock past the picture");
                     }
-                    self.skipped(pic, &mut s, frame, a)?;
+                    self.skipped(pic, &mut s, frame, a as usize)?;
                 }
             }
-            address += inc;
+            address = address
+                .checked_add(inc)
+                .ok_or_else(|| Error("macroblock address overflow".into()))?;
             first = false;
-            let a = address as usize;
-            if a >= mb_count {
-                return err(format!("macroblock {a} past the picture"));
+            if address < 0 || address as usize >= mb_count {
+                return err(format!("macroblock {address} past the picture"));
             }
-            self.macroblock(pic, &mut s, frame, a)?;
+            self.macroblock(pic, &mut s, frame, address as usize)?;
             // The slice ends where the next start code begins (23 zero bits).
             if self.bits.left() < 24 || self.bits.peek(23) == 0 {
                 break;
@@ -533,7 +589,7 @@ impl<'a> Decoder<'a> {
             && (intra || mb_type & tables::PATTERN != 0)
             && self.bits.flag();
         if mb_type & tables::QUANT != 0 {
-            s.qscale = Self::qscale(pic, self.bits.read(5));
+            s.qscale = Self::qscale(pic, self.bits.read(5))?;
         }
         let dc_reset = 1 << (7 + pic.intra_dc_precision);
         if fwd || (intra && pic.concealment) {
@@ -655,10 +711,10 @@ impl<'a> Decoder<'a> {
         let (mx, my) = (a % mb_width, a / mb_width);
         // P pictures predict from the newest reference; B pictures forward
         // from the older and backward from the newer.
-        let Some(newer) = self.refs[1].as_ref() else {
+        let Some(newer) = self.refs[1].as_deref() else {
             return err("a predicted picture without a reference");
         };
-        let older = self.refs[0].as_ref().unwrap_or(newer);
+        let older = self.refs[0].as_deref().unwrap_or(newer);
         let (fwd_ref, bwd_ref) = if kind == Kind::B {
             (older, newer)
         } else {
@@ -973,7 +1029,8 @@ mod tests {
             cb: vec![128; 64],
             cr: vec![128; 64],
         };
-        d.refs = [Some(frame.clone()), Some(frame.clone())];
+        let shared = Arc::new(frame.clone());
+        d.refs = [Some(Arc::clone(&shared)), Some(shared)];
         d.held = Some(frame);
         assert_eq!(d.bits.next_start_code(), Some(0xb3));
         assert!(d.sequence_header().is_err());
@@ -1000,5 +1057,88 @@ mod tests {
             d.predict(Kind::P, &mut dst, 0, tables::FORWARD, &slice)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn rejects_truncated_oversized_zero_matrix_zero_qscale_and_escape_flood() {
+        // Truncated sequence header (< 64 bits after start code).
+        let short = vec![0, 0, 1, 0xb3, 0x01, 0x00, 0x10, 0x15];
+        assert!(Decoder::new(&short).is_err());
+
+        // Oversized dimensions (> 2048).
+        assert!(Decoder::new(&seq_header(2064, 16)).is_err());
+        assert!(Decoder::new(&seq_header(16, 2064)).is_err());
+
+        // Custom intra matrix shorter than 512 bits.
+        let mut trunc_matrix = vec![0, 0, 1, 0xb3, 0x01, 0x00, 0x10, 0x15, 0, 0, 0, 0x02];
+        trunc_matrix.extend(std::iter::repeat_n(16u8, 63));
+        assert!(Decoder::new(&trunc_matrix).is_err());
+
+        // Zero entry in custom intra matrix (64 bytes, first byte 0).
+        let mut zero_matrix = vec![0, 0, 1, 0xb3, 0x01, 0x00, 0x10, 0x15, 0, 0, 0, 0x02];
+        // Shift 64 matrix bytes after the 1-bit load_intra_matrix flag (bit 62 = 1).
+        zero_matrix[11] = 0x02;
+        zero_matrix.extend(std::iter::repeat_n(16u8, 64));
+        // Put 0 into the first byte (top bit already 0 from bit 63, next 7 bits 0).
+        zero_matrix[12] = 0;
+        assert!(Decoder::new(&zero_matrix).is_err());
+
+        // Zero qscale code rejected for both linear and non-linear modes.
+        let pic = Picture {
+            kind: Kind::I,
+            f_code: [[15; 2]; 2],
+            intra_dc_precision: 0,
+            frame_pred_frame_dct: true,
+            concealment: false,
+            q_scale_type: false,
+            intra_vlc_format: false,
+            alternate_scan: false,
+        };
+        assert!(Decoder::qscale(&pic, 0).is_err());
+        assert_eq!(Decoder::qscale(&pic, 1).unwrap(), 2);
+        let nl = Picture {
+            q_scale_type: true,
+            ..pic
+        };
+        assert!(Decoder::qscale(&nl, 0).is_err());
+
+        // quant_matrix_extension rejects zero entry and leaves matrices intact.
+        let mut qme_bits = vec![0x80u8]; // load_intra = 1, followed by 64 bytes starting with 0
+        qme_bits.extend(std::iter::repeat_n(16u8, 64));
+        qme_bits[0] = 0x80;
+        qme_bits[1] = 0x00;
+        let hdr = seq_header(16, 16);
+        let mut d = Decoder::new(&hdr).unwrap();
+        let before = d.intra_matrix;
+        d.bits = Bits::new(&qme_bits);
+        assert!(d.quant_matrix_extension().is_err());
+        assert_eq!(d.intra_matrix, before);
+
+        // Slice MB_ADDRESS escape loop stops immediately past mb_count.
+        // qscale=1 (00001), extra_bit_slice=0, then MB escape 00000001000 (11 bits) repeated.
+        let mut slice_data = Vec::new();
+        let mut acc: u64 = 0;
+        let mut nbits = 0u32;
+        let mut push = |val: u64, count: u32| {
+            acc = (acc << count) | val;
+            nbits += count;
+            while nbits >= 8 {
+                nbits -= 8;
+                slice_data.push((acc >> nbits) as u8);
+            }
+        };
+        push(0b00001, 5); // qscale = 1
+        push(0, 1); // extra_bit_slice = 0
+        for _ in 0..4 {
+            push(0b000_0000_1000, 11); // MB escape (+33)
+        }
+        if nbits > 0 {
+            slice_data.push((acc << (8 - nbits)) as u8);
+        }
+        d.bits = Bits::new(&slice_data);
+        let mut frame = Frame::new(16, 16);
+        assert!(d.slice(1, &nl, &mut frame).is_err());
+        // Should bail on the very first escape (5 + 1 + 11 = 17 bits), not consume all 4.
+        assert_eq!(d.bits.pos, 17);
     }
 }

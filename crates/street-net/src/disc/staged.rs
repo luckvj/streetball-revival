@@ -234,14 +234,15 @@ pub fn plan(timeline: &street_assets::timeline::Timeline, script: usize) -> Sequ
     let curves = timeline
         .actor_curves()
         .iter()
-        .map(|curve| {
+        .filter_map(|curve| {
+            let slot = u8::try_from(curve.slot).ok().filter(|&s| s <= 6)?;
             let factor = if curve.field == 3 {
                 std::f32::consts::PI / 180.0
             } else {
                 1.0
             };
-            Curve {
-                slot: curve.slot as u8,
+            Some(Curve {
+                slot,
                 field: curve.field,
                 start_frame: curve.start_frame,
                 end_frame: curve.end_frame,
@@ -250,7 +251,7 @@ pub fn plan(timeline: &street_assets::timeline::Timeline, script: usize) -> Sequ
                 start_tangent: curve.start_tangent * factor,
                 end_tangent: curve.end_tangent * factor,
                 interpolation: curve.interpolation,
-            }
+            })
         })
         .collect();
     let ball_cues = timeline
@@ -388,7 +389,10 @@ pub fn controls(timeline: &street_assets::timeline::Timeline) -> Controls {
                 let speed = word(&command.bytes, 16);
                 out.rerun = Some(Rerun {
                     from: record.frame,
-                    to: (record.frame + record.duration).min(timeline.frames),
+                    to: record
+                        .frame
+                        .saturating_add(record.duration)
+                        .min(timeline.frames),
                     speed: if (25..=150).contains(&speed) {
                         speed as u8
                     } else {
@@ -402,4 +406,78 @@ pub fn controls(timeline: &street_assets::timeline::Timeline) -> Controls {
     }
     out.rerun = out.rerun.filter(|r| r.from < r.to);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use street_assets::timeline::{Actor, Command, Key, Record, Timeline};
+
+    fn actor_record(slot: u16) -> Record {
+        Record {
+            frame: 0,
+            duration: 10,
+            payload: Payload::Actor(Actor {
+                position: [0.0; 3],
+                slot,
+                heading: 0,
+                animation: 0,
+                alternate_animation: 0,
+                words: [256; 7],
+                animation_end: 256,
+                flags: [0; 16],
+            }),
+        }
+    }
+
+    #[test]
+    fn plan_drops_invalid_curve_slots_and_controls_saturate_rerun_end() {
+        let timeline = Timeline {
+            name: "t".into(),
+            offset: 0,
+            kind: 0,
+            frames: u32::MAX,
+            records: vec![
+                actor_record(6),
+                Record {
+                    frame: 5,
+                    duration: 1,
+                    payload: Payload::Key(Key {
+                        value: 1.0,
+                        tangent: 0.0,
+                        previous: 0,
+                        field: 0,
+                        interpolation: 1,
+                    }),
+                },
+                actor_record(7),
+                Record {
+                    frame: 5,
+                    duration: 1,
+                    payload: Payload::Key(Key {
+                        value: 1.0,
+                        tangent: 0.0,
+                        previous: 2,
+                        field: 0,
+                        interpolation: 1,
+                    }),
+                },
+                Record {
+                    frame: u32::MAX - 2,
+                    duration: 10,
+                    payload: Payload::Command(Command {
+                        opcode: 0,
+                        dispatch: 1,
+                        bytes: vec![0; 20],
+                    }),
+                },
+            ],
+        };
+        let p = plan(&timeline, 0);
+        assert_eq!(p.curves.len(), 1);
+        assert_eq!(p.curves[0].slot, 6);
+        let rerun = p.controls.rerun.unwrap();
+        assert_eq!(rerun.from, u32::MAX - 2);
+        assert_eq!(rerun.to, u32::MAX);
+    }
 }

@@ -103,7 +103,11 @@ pub struct Clip {
 
 impl Clip {
     pub fn seconds(&self) -> f32 {
-        self.frames.saturating_sub(1) as f32 / self.fps
+        if self.fps.is_finite() && self.fps > 0.0 {
+            self.frames.saturating_sub(1) as f32 / self.fps
+        } else {
+            0.0
+        }
     }
 }
 
@@ -117,4 +121,25 @@ pub struct Library {
     pub scale: f32,
     pub turn: bool,
     pub clips: Vec<Clip>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clip_seconds_guards_non_positive_and_non_finite_fps() {
+        let clip = |fps: f32| Clip {
+            name: "t".into(),
+            fps,
+            frames: 31,
+            rotations: Vec::new(),
+            translations: Vec::new(),
+        };
+        assert_eq!(clip(30.0).seconds(), 1.0);
+        assert_eq!(clip(0.0).seconds(), 0.0);
+        assert_eq!(clip(-30.0).seconds(), 0.0);
+        assert_eq!(clip(f32::NAN).seconds(), 0.0);
+        assert_eq!(clip(f32::INFINITY).seconds(), 0.0);
+    }
 }
