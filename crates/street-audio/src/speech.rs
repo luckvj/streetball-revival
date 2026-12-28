@@ -138,10 +138,11 @@ impl SpeechHeader {
         let mut lines = Vec::with_capacity(count);
         for line in 0..count {
             let v = bytes(h, 12 + stride * line, stride)?;
-            lines.push((
-                (u32::from(u16::from_be_bytes([v[0], v[1]])) * 0x100) << shift,
-                v[2..].to_vec(),
-            ));
+            let scaled = (u64::from(u16::from_be_bytes([v[0], v[1]])) * 0x100) << shift;
+            let start = u32::try_from(scaled).map_err(|_| {
+                street_assets::Error::Format("speech header line offset overflow".into())
+            })?;
+            lines.push((start, v[2..].to_vec()));
         }
         let masks = (count * stride + 0xf) & 0x3ffc;
         let column_words = (0..columns)
@@ -169,7 +170,9 @@ impl SpeechHeader {
             (ring[0], ring[1..].to_vec())
         };
         let sub_keys = u16::from_le_bytes([header[10], header[11]]);
-        let span = (u32::from(u16::from_le_bytes([header[8], header[9]])) * 0x100) << shift;
+        let span =
+            u32::try_from((u64::from(u16::from_le_bytes([header[8], header[9]])) * 0x100) << shift)
+                .map_err(|_| street_assets::Error::Format("speech header span overflow".into()))?;
         let sub_enabled = if sub_keys == 0 || sub_keys == 0xffff {
             Vec::new()
         } else {
@@ -321,7 +324,14 @@ impl HeaderTable {
         let mut headers = Vec::new();
         for entry in street_assets::locale::c0fb(archive)? {
             let h = bytes(archive, entry.offset as usize, entry.size as usize)?;
-            let slot = first_slot + headers.len() as u16;
+            let offset = u16::try_from(headers.len())
+                .map_err(|_| street_assets::Error::Format("too many speech headers".into()))?;
+            let slot = first_slot
+                .checked_add(offset)
+                .filter(|&s| s != u16::MAX)
+                .ok_or_else(|| {
+                    street_assets::Error::Format("speech header slot overflow".into())
+                })?;
             if let Some(header) = SpeechHeader::parse(&entry.name, h, slot)? {
                 headers.push(header);
             }
@@ -546,12 +556,17 @@ impl SpeechEvent {
             let word = packet[usize::from(b.key_word)];
             let (header, sub) = match b.key_type {
                 0 => (table.by_kind(b.kind), None),
-                1 => (table.by_id(b.kind, word as u16), None),
+                1 => (
+                    u16::try_from(word)
+                        .ok()
+                        .and_then(|id| table.by_id(b.kind, id)),
+                    None,
+                ),
                 _ => (
                     table
                         .by_kind(b.kind)
                         .filter(|&h| table.headers[h].takes_sub_key(word)),
-                    Some(word as u16),
+                    u16::try_from(word).ok(),
                 ),
             };
             let Some(index) = header else { continue };
@@ -768,7 +783,10 @@ impl Commentary {
     /// table slots after the players' (`FUN_001ac6f0` registers
     /// `plyrhdrs.big` first).
     pub fn open<R: Read + Seek>(iso: &mut Iso<R>) -> Result<Self> {
-        let first = street_assets::locale::c0fb(&iso.read(PLAYER_HEADERS)?)?.len() as u16;
+        let first = u16::try_from(street_assets::locale::c0fb(&iso.read(PLAYER_HEADERS)?)?.len())
+            .map_err(|_| {
+            street_assets::Error::Format("too many player speech headers".into())
+        })?;
         let headers = HeaderTable::parse(&iso.read(COMMENTARY_HEADERS)?, first)?;
         let evt = iso.read(COMMENTARY_EVENTS)?;
         let events = COMMENTARY_EVENT_IDS
@@ -792,7 +810,7 @@ impl Commentary {
         packet: &Packet,
         random: &mut PlayerSelectorRandom,
     ) -> Option<SelectedCommentary> {
-        let event = self.events.get(&(packet[0] as u16))?;
+        let event = self.events.get(&u16::try_from(packet[0]).ok()?)?;
         let choice = event.choose(packet, &self.headers, random)?;
         let header = &self.headers.headers[choice.header];
         Some(SelectedCommentary {
@@ -880,7 +898,8 @@ pub fn nickname_packet(id: u16, female: bool) -> Packet {
 pub fn words_packet(event: u16, words: &[u32]) -> Packet {
     let mut p = [0; 20];
     p[0] = u32::from(event);
-    p[1..=words.len()].copy_from_slice(words);
+    let n = words.len().min(19);
+    p[1..=n].copy_from_slice(&words[..n]);
     p
 }
 
@@ -1159,9 +1178,9 @@ impl PlayerSpeech {
             let lines = h
                 .lines
                 .iter()
-                .map(|(start, metadata)| {
-                    let start = (start >> 8) as u16;
-                    PlayerLine {
+                .filter_map(|(start, metadata)| {
+                    let start = u16::try_from(start >> 8).ok()?;
+                    Some(PlayerLine {
                         category: metadata.first().copied().unwrap_or(0xff),
                         mood: metadata.get(1).copied().unwrap_or(0xff),
                         start,
@@ -1170,7 +1189,7 @@ impl PlayerSpeech {
                         } else {
                             crate::speech_lookup::lookup(h.id, start)
                         },
-                    }
+                    })
                 })
                 .collect();
             if is_shot {
@@ -1488,7 +1507,7 @@ impl SpeechQueue {
         for s in &mut self.slots {
             if s.as_ref().is_some_and(|r| {
                 r.manager == manager
-                    && (r.time < taken.time
+                    && ((taken.time.wrapping_sub(r.time) as i32) > 0
                         || (r.time == taken.time && r.sequence < taken.sequence))
             }) {
                 *s = None;
@@ -2503,5 +2522,40 @@ mod tests {
         assert_eq!(checked_line_start(u32::MAX - 10, Some(2), 10), None);
         assert_eq!(checked_line_start(100, Some(u16::MAX), u32::MAX), None);
         assert_eq!(checked_line_start(100, Some(2), 50), Some(200));
+    }
+
+    #[test]
+    fn header_shift_overflow_words_packet_clamp_and_queue_wrap() {
+        // shift = 9 with line start 0x8000 overflows u32.
+        let mut h = vec![0u8; 32];
+        h[5] = 1; // count = 1
+        h[7] = 9; // shift = 9
+        h[12..14].copy_from_slice(&0x8000u16.to_be_bytes());
+        assert!(SpeechHeader::parse("bad.hdr", &h, 0).is_err());
+
+        // words_packet clamps slices longer than 19 words.
+        let long: Vec<u32> = (1..=25).collect();
+        let pkt = words_packet(7, &long);
+        assert_eq!(pkt[0], 7);
+        assert_eq!(pkt[19], 19);
+
+        // Wrapping tick comparison keeps post-wrap newer request over pre-wrap taken.
+        let mut q = SpeechQueue::default();
+        let ev = SpeechEvent {
+            id: 1,
+            hold: 0,
+            priority: 1,
+            chance: 100,
+            word_predicates: Vec::new(),
+            repeat: 0,
+            branches: Vec::new(),
+        };
+        let pre_wrap = u32::MAX - 5;
+        let post_wrap = 2;
+        q.enqueue(&ev, 0, pre_wrap, words_packet(1, &[]));
+        q.enqueue(&ev, 0, post_wrap, words_packet(2, &[]));
+        let taken = q.service(0, post_wrap + 1).expect("should serve newer");
+        assert_eq!(taken.packet[0], 2);
+        assert!(q.is_empty(), "pre-wrap older request should be superseded");
     }
 }

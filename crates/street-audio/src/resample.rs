@@ -51,7 +51,12 @@ impl Resampler {
         }
         if !self.started {
             self.started = true;
-            self.s0 = input()?;
+            let Some(first) = input() else {
+                self.ended = true;
+                self.pos = 1 << 16;
+                return None;
+            };
+            self.s0 = first;
             match input() {
                 Some(f) => self.s1 = f,
                 None => {
@@ -141,5 +146,12 @@ mod tests {
         assert!(convert(&input, 0, 48_000).is_empty());
         assert!(!convert(&input, 1, 100_000).is_empty());
         assert!(!convert(&input, u32::MAX, 1).is_empty());
+    }
+
+    #[test]
+    fn empty_input_stays_ended_on_repeated_polls() {
+        let mut r = Resampler::new(44_100, MIXER_RATE);
+        assert_eq!(r.next(|| None), None);
+        assert_eq!(r.next(|| None), None);
     }
 }

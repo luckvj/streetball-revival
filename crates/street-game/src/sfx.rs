@@ -327,9 +327,13 @@ impl Voice {
                 channels,
                 looping,
             } => {
-                let ch = (*channels).max(1);
+                if *channels == 0 || !self.pos.is_finite() {
+                    self.done = true;
+                    return [0.0; 2];
+                }
+                let ch = *channels;
                 let frames = data.len() / ch;
-                if frames == 0 || !self.pos.is_finite() {
+                if frames == 0 {
                     self.done = true;
                     return [0.0; 2];
                 }
@@ -344,15 +348,15 @@ impl Voice {
                     if self.pos >= (end + 1) as f64 {
                         self.pos = start as f64 + (self.pos - start as f64).rem_euclid(length);
                     }
-                    let i = (self.pos.max(start as f64) as usize).min(end);
+                    let i = (self.pos as usize).min(end);
                     (i, if i >= end { start } else { i + 1 })
                 } else {
                     let i = self.pos as usize;
-                    if i + 1 >= frames {
+                    if i >= frames {
                         self.done = true;
                         return [0.0; 2];
                     }
-                    (i, i + 1)
+                    (i, (i + 1).min(frames - 1))
                 };
                 let t = (self.pos - i as f64) as f32;
                 let at = |k: usize, c: usize| data[(k.min(frames - 1)) * ch + c.min(ch - 1)];
@@ -836,6 +840,8 @@ impl Plugin for SfxPlugin {
     fn build(&self, app: &mut App) {
         app.add_audio_source::<SfxBus>()
             .add_systems(Startup, load_menu_sfx.after(crate::audio::load_front_end))
+            .add_systems(OnEnter(Screen::Boot), start_boot_sfx)
+            .add_systems(OnEnter(Screen::Loading), start_loading_sfx)
             .add_systems(OnEnter(Screen::Menu), start_menu_sfx)
             .add_systems(OnEnter(Screen::Lobby), start_lobby_sfx)
             // The load back to the front end is a front-end screen: its
@@ -847,7 +853,12 @@ impl Plugin for SfxPlugin {
                 run_menu_sfx.run_if(|s: Res<State<Screen>>| {
                     matches!(
                         s.get(),
-                        Screen::Menu | Screen::Lobby | Screen::Returning | Screen::Playing
+                        Screen::Boot
+                            | Screen::Loading
+                            | Screen::Menu
+                            | Screen::Lobby
+                            | Screen::Returning
+                            | Screen::Playing
                     )
                 }),
             )
@@ -1181,6 +1192,18 @@ fn load_menu_sfx(mut commands: Commands, mut disc: ResMut<Disc>, settings: Res<A
 /// in-match pause menu or overlay is open.
 #[derive(Component)]
 pub struct MenuSfxBus;
+
+fn start_boot_sfx(commands: Commands, menu: Option<Res<MenuSfx>>, buses: ResMut<Assets<SfxBus>>) {
+    menu_sfx_player(commands, menu, buses, Screen::Boot);
+}
+
+fn start_loading_sfx(
+    commands: Commands,
+    menu: Option<Res<MenuSfx>>,
+    buses: ResMut<Assets<SfxBus>>,
+) {
+    menu_sfx_player(commands, menu, buses, Screen::Loading);
+}
 
 fn start_menu_sfx(commands: Commands, menu: Option<Res<MenuSfx>>, buses: ResMut<Assets<SfxBus>>) {
     menu_sfx_player(commands, menu, buses, Screen::Menu);
@@ -1539,7 +1562,7 @@ pub(crate) fn fire_events(
         clips.as_ref(),
     ) {
         let from = match fx.staged {
-            Some((prev, done)) if prev == script => Some(done),
+            Some((prev, done)) if prev == script && frame >= done => Some(done),
             _ => None,
         };
         if let Some(timeline) = clips.timeline.scripts.get(script) {
@@ -1859,7 +1882,7 @@ pub(crate) fn fire_events(
                     if !w.teams[other].meter_full() {
                         fx.stop_loop(ev::READY_LOOP);
                         if let Some(speech) = speech.as_deref_mut() {
-                            speech.resume(true);
+                            speech.resume(false);
                         }
                     }
                 }
@@ -1921,7 +1944,7 @@ pub(crate) fn fire_events(
                     if !w.teams[other].meter_full() {
                         fx.stop_loop(ev::READY_LOOP);
                         if let Some(speech) = speech.as_deref_mut() {
-                            speech.resume(true);
+                            speech.resume(false);
                         }
                     }
                 }
@@ -2075,12 +2098,16 @@ pub(crate) fn fire_events(
             Event::MeterDropped { team } => {
                 let t = team.min(1);
                 let other = 1 - t;
-                let kind = if fx.ready_level2[t] { 0x13 } else { 3 };
+                let kind = if std::mem::take(&mut fx.ready_level2[t]) {
+                    0x13
+                } else {
+                    3
+                };
                 fx.fire(&[ev::HUD, side(team), kind]);
                 if !w.teams[other].meter_full() {
                     fx.stop_loop(ev::READY_LOOP);
                     if let Some(speech) = speech.as_deref_mut() {
-                        speech.resume(true);
+                        speech.resume(false);
                     }
                 }
             }
@@ -2090,7 +2117,7 @@ pub(crate) fn fire_events(
             // the loop 0x21 (`FUN_0019ee90`) and transition 1.
             Event::Gamebreaker { player, level } => {
                 fx.breaking = w.players.get(player).map(|p| p.team.min(1));
-                fx.level2 = level >= 2 && w.sequence.is_some();
+                fx.level2 = level >= 2 && (w.sequence.is_some() || w.staged_start.is_some());
                 if fx.level2 {
                     fx.fire(&[ev::TRANSITION, 3]);
                 } else {
@@ -2107,16 +2134,17 @@ pub(crate) fn fire_events(
                 if !w.teams[other].meter_full() {
                     fx.stop_loop(ev::READY_LOOP);
                     if let Some(speech) = speech.as_deref_mut() {
-                        speech.resume(true);
+                        speech.resume(false);
                     }
                 }
                 fx.fire(&[ev::HUD, side(team), 0x10]);
             }
-            Event::Cancel { .. } => {
+            Event::Cancel { team } => {
+                fx.ready_level2[1 - team.min(1)] = false;
                 fx.fire(&[ev::CROWD, 1]);
                 fx.stop_loop(ev::READY_LOOP);
                 if let Some(speech) = speech.as_deref_mut() {
-                    speech.resume(true);
+                    speech.resume(false);
                 }
             }
             Event::Combo { team, points, .. } if points > 5000 => {
@@ -2203,7 +2231,7 @@ fn shot_clock_cue(
 /// `0x1a74f8`: a contact's speed (per update) as its sound's level, the
 /// speed times 500 truncated, its size, at most 1000.
 fn contact_level(speed: f32) -> i32 {
-    ((speed * 500.0) as i32).abs().min(1000)
+    ((speed.abs() * 500.0).trunc() as i32).min(1000)
 }
 
 #[cfg(test)]
@@ -3033,5 +3061,40 @@ mod tests {
             shot_clock_cue(6, 4.9, true, false, false),
             (5, true, true, false)
         );
+    }
+
+    #[test]
+    fn voice_plays_loop_intro_and_final_frame_and_contact_level_handles_neg_inf() {
+        let mut looped = Voice::new(
+            1,
+            Src::Pcm {
+                data: Arc::from([0.1f32, 0.2, 0.3, 0.4, 0.5]),
+                channels: 1,
+                looping: Some((2, 4)),
+            },
+            RATE,
+            params(0x7fff),
+        );
+        let first = looped.frame()[0];
+        assert!((first - 0.1).abs() < 1e-5, "got {first}");
+
+        let mut single = Voice::new(
+            2,
+            Src::Pcm {
+                data: Arc::from([0.75f32]),
+                channels: 1,
+                looping: None,
+            },
+            RATE,
+            params(0x7fff),
+        );
+        let sample = single.frame()[0];
+        assert!(sample > 0.0, "single-frame clip should play: {sample}");
+        assert!(!single.done);
+        let _ = single.frame();
+        assert!(single.done);
+
+        assert_eq!(contact_level(f32::NEG_INFINITY), 1000);
+        assert_eq!(contact_level(-1.0), 500);
     }
 }

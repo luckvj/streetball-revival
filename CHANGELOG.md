@@ -5,6 +5,20 @@ its version's part.
 
 ## Unreleased
 
+- **Harden speech parsing/queueing, resampler EOF, and in-game SFX playback/cues (`speech.rs`, `resample.rs`, `sfx.rs`).**
+  Checked `SpeechHeader::parse` offset shifts in `u64` and guarded
+  `HeaderTable::parse`/`Commentary::open` header slot arithmetic against
+  `u16` overflow and `u16::MAX`; clamped `words_packet` to 19 words; replaced
+  narrowing `as u16` casts with `u16::try_from` in speech selection and player
+  header loading; made `SpeechQueue::service` superseding compare wrapping
+  tick order; latched `Resampler::ended` on initial empty input; fixed looped
+  PCM intro interpolation and non-looped final-frame playback in `sfx::Voice`;
+  included `staged_start` in `Event::Gamebreaker`'s `fx.level2`; switched
+  `sfx::fire_events` resumes to `resume(false)` to keep same-tick commentary;
+  cleared `ready_level2` on `Cancel`/`MeterDropped`; reset `fx.staged` on
+  script rewind/restart; applied `.abs()` before `as i32` in `contact_level`;
+  and enabled `MenuSfxBus` during `Screen::Boot` and `Screen::Loading`.
+
 - **Reset transient restart/intercept/toss state, unify alley-oop `Launched` flag, filter AI pass targets, preserve locomotion `step`, and fix tournament card/slot assignment (`lib.rs`, `passing.rs`, `touch.rs`, `story.rs`).**
   Cleared `ball.shooter` and player `flight.recover`/`posting`/`dribble`/
   `cooldown`/`box_cooldown` in `snap_formation`, and gated `recover_hold` on
