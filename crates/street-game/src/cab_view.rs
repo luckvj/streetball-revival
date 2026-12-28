@@ -454,19 +454,16 @@ fn dp_words(look: &Look, file: &str, index: usize, plain: &str, n: i64) -> Strin
         .replace("%1d", &count)
 }
 
-/// The premade picker's values for premade `record`: its first and last
-/// names (elements 8, 12) and size (13, 17) on the left, its seven skill
-/// bars on the meters (62..68), the total (3).
-pub fn premade_values(look: &Look, disc: &Disc, record: usize) -> Values {
+/// The premade picker's values for an already-resolved premade player: its
+/// first and last names (elements 8, 12) and size (13, 17) on the left, its
+/// seven skill bars on the meters (62..68), the total (3).
+pub fn premade_values_for(look: &Look, p: &street_assets::db::Player) -> Values {
     let mut v = Values {
         // The list deletes its arrows (elements 4, 5) to draw them itself;
         // element 160's "Choose Baller" (0x2200) goes to the screen's
         // title (`FUN_00277cf0`).
         hidden: vec![4, 5, 160],
         ..Default::default()
-    };
-    let Some(p) = disc.players.get(record) else {
-        return v;
     };
     v.words.push((8, p.first_name.clone()));
     v.words.push((12, p.last_name.clone()));

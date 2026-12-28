@@ -537,7 +537,7 @@ pub struct Menus {
     /// A deleted baller's record, to put back as the disc has it.
     restore: Option<usize>,
     /// Update Team, offered after a story win.
-    update: Option<UpdateTeam>,
+    pub(crate) update: Option<UpdateTeam>,
     /// A DVD page's movies, asked for by its keys (`DAT_003fdf44`): the
     /// page goes forward into itself through them.
     pub(crate) dvd: Option<&'static [&'static str]>,
@@ -1041,60 +1041,72 @@ fn menu_bg(mut commands: Commands, art: Option<Res<art::Art>>, has: Query<(), Wi
     }
 }
 
-fn spawn_menu(mut commands: Commands, mut menus: ResMut<Menus>) {
+fn restore_return_page(menus: &mut Menus) {
     // Back from a match: the story pages resume where they were. (Picking
     // for an online lobby opens the menus on its own pages.)
-    if menus.top().0 != Page::Title && menus.online_pick.is_none() {
-        menus.stack.truncate(2);
-        if let Some(page) = menus.return_page.take() {
-            // A city's page sits on the map, a bracket on its city's page,
-            // and Update Team on the event's page.
-            let ev = match page {
-                Page::Bracket(ev) => Some(ev),
-                Page::UpdateTeam(_) => menus.update.as_ref().map(|u| u.ev),
-                _ => None,
-            };
-            if matches!(
-                page,
-                Page::Story
-                    | Page::Bracket(_)
-                    | Page::UpdateTeam(_)
-                    | Page::City(_)
-                    | Page::Completed(1)
-            ) {
-                menus.push(Page::PlayIt, PLAY_IT_LEGEND);
-                menus.push(Page::Difficulty, difficulty_row(Difficulty::Easy));
-                menus.push(Page::Careers, 0);
-            }
-            if matches!(
-                page,
-                Page::Bracket(_) | Page::UpdateTeam(_) | Page::City(_) | Page::Completed(1)
-            ) {
-                menus.push(Page::Story, 0);
-            }
-            if page == Page::Completed(0) {
-                menus.push(Page::League, 0);
-            }
-            if let Some(ev) = ev {
-                let city = street_sim::story::city_of(ev);
-                let row = crate::map_view::city_event_row(city, ev).unwrap_or(0);
-                menus.push(Page::City(city), row);
-                if matches!(page, Page::UpdateTeam(_))
-                    && street_sim::story::EVENTS[ev].kind
-                        == street_sim::story::EventKind::Tournament
-                {
-                    menus.push(Page::Bracket(ev), 0);
-                }
-            }
-            // Back from Street School: Play It on its row.
-            let row = if page == Page::PlayIt {
-                PLAY_IT_SCHOOL
-            } else {
-                0
-            };
-            menus.push(page, row);
-        }
+    if menus.top().0 == Page::Title || menus.online_pick.is_some() {
+        return;
     }
+    menus.stack.truncate(2);
+    if let Some(page) = menus.return_page.take() {
+        // A city's page sits on the map, a bracket on its city's page,
+        // and Update Team on the event's page.
+        let ev = match page {
+            Page::Bracket(ev) => Some(ev),
+            Page::UpdateTeam(_) => menus.update.as_ref().map(|u| u.ev),
+            _ => None,
+        };
+        if matches!(
+            page,
+            Page::Story
+                | Page::Bracket(_)
+                | Page::UpdateTeam(_)
+                | Page::City(_)
+                | Page::Completed(1)
+        ) {
+            menus.push(Page::PlayIt, PLAY_IT_LEGEND);
+            menus.push(Page::Difficulty, difficulty_row(Difficulty::Easy));
+            menus.push(Page::Careers, 0);
+        }
+        if matches!(
+            page,
+            Page::Bracket(_) | Page::UpdateTeam(_) | Page::City(_) | Page::Completed(1)
+        ) {
+            menus.push(Page::Story, 0);
+        }
+        if page == Page::Completed(0) {
+            menus.push(Page::League, 0);
+        }
+        if matches!(page, Page::LeagueRegion(_)) {
+            menus.push(Page::PlayIt, PLAY_IT_LEAGUE);
+            menus.push(Page::Difficulty, difficulty_row(Difficulty::Easy));
+            menus.push(Page::League, 0);
+        }
+        if page == Page::Rewards {
+            menus.rewards = Default::default();
+        }
+        if let Some(ev) = ev {
+            let city = street_sim::story::city_of(ev);
+            let row = crate::map_view::city_event_row(city, ev).unwrap_or(0);
+            menus.push(Page::City(city), row);
+            if matches!(page, Page::UpdateTeam(_))
+                && street_sim::story::EVENTS[ev].kind == street_sim::story::EventKind::Tournament
+            {
+                menus.push(Page::Bracket(ev), 0);
+            }
+        }
+        // Back from Street School: Play It on its row.
+        let row = if page == Page::PlayIt {
+            PLAY_IT_SCHOOL
+        } else {
+            0
+        };
+        menus.push(page, row);
+    }
+}
+
+fn spawn_menu(mut commands: Commands, mut menus: ResMut<Menus>) {
+    restore_return_page(&mut menus);
     commands.spawn((
         Camera2d,
         Camera {
@@ -1245,7 +1257,12 @@ fn items(
         // one for each created baller: the cursor runs over them.
         Page::DevelopmentRecipient(_) => crate::rewards::development_recipients(&save.story)
             .iter()
-            .map(|&r| disc.players[usize::from(r)].name())
+            .map(|&r| {
+                disc.players
+                    .get(usize::from(r))
+                    .map(|p| p.name())
+                    .unwrap_or_default()
+            })
             .collect(),
         Page::LeagueRegion(r) => story::league_match_items(&save.story, r, disc),
         Page::Rewards | Page::RewardAsk => Vec::new(),
@@ -1730,7 +1747,7 @@ fn navigate(
     menus.style = input.style();
     // Pads that went away leave their seats and user names in lockstep.
     let devices = menus.devices.clone();
-    prune_disconnected_seats(&mut setup, &devices);
+    prune_disconnected_seats(&mut setup, &mut menus, &mut typing, &devices);
     let (page, cursor) = menus.top();
     if (page, cursor) != (Page::PcSettings, options::pc::UNLOCK) {
         menus.unlock_asked = false;
@@ -2143,8 +2160,10 @@ fn navigate(
             leave_completed(mode, &mut menus, &disc, &mut save);
             return;
         }
-        if matches!(page, Page::Bracket(ev) if tournament_over(&save.story, ev)) {
-            leave_bracket(&mut menus);
+        if let Page::Bracket(ev) = page
+            && tournament_over(&save.story, ev)
+        {
+            leave_bracket(&mut menus, ev);
             return;
         }
         // Leaving the rewrite's settings keeps them for the next run.
@@ -2618,7 +2637,7 @@ fn navigate(
             // (`FUN_002cd0f8`: the final's winner 0x25 goes to 0x60), else
             // through the card's save (`+0x11c` 0x38, `FUN_002d8460`).
             if tournament_over(&save.story, ev) {
-                leave_bracket(&mut menus);
+                leave_bracket(&mut menus, ev);
                 return;
             }
             match cursor {
@@ -2673,7 +2692,10 @@ fn navigate(
                     message.0 = format!(
                         "+{} DP for {}",
                         card.index,
-                        disc.players[usize::from(recipient)].name()
+                        disc.players
+                            .get(usize::from(recipient))
+                            .map(|p| p.name())
+                            .unwrap_or_default()
                     );
                     menus.stack.pop();
                 } else {
@@ -2755,9 +2777,9 @@ fn navigate(
         Page::PremadeAsk(slot) if menus.premade_team.is_some() => {
             menus.stack.pop();
             let at = menus.top().1;
-            let record = usize::from(street_sim::story::BALLER_RECORDS) + at;
             if cursor <= 1
-                && let Some(p) = disc.players.get(record)
+                && at < street_sim::story::BALLER_SLOTS
+                && let Some(p) = premade_player(&disc, original.as_deref(), at)
             {
                 let mut b = ballers::new(slot, p);
                 b.first_name = p.first_name.clone();
@@ -3534,6 +3556,7 @@ fn exit_to_main(
     editing.start = None;
     menus.wizard_career = None;
     menus.premade_team = None;
+    menus.update = None;
     menus.cab_ask = None;
     menus.moves.preview = None;
     menus.options_before = None;
@@ -3606,6 +3629,7 @@ fn keep_options(
 /// Challenge team holds created ballers, opens "join a team" (`FUN_002a4898`);
 /// otherwise saves to the card and returns to Main (`FUN_002a4878`).
 fn leave_completed(mode: usize, menus: &mut Menus, disc: &Disc, save: &mut crate::story::Save) {
+    menus.update = None;
     if mode == 0 {
         let joiners = crate::join_view::joiners(disc, &save.story);
         save.story.restart_league();
@@ -3625,8 +3649,8 @@ fn leave_completed(mode: usize, menus: &mut Menus, disc: &Disc, save: &mut crate
 /// Leaving a decided tournament's bracket: Update Team when the title
 /// offered a player (it saves on its accept, `FUN_002d7238`), else the
 /// city's page through the card's save.
-fn leave_bracket(menus: &mut Menus) {
-    if menus.update.is_some() {
+fn leave_bracket(menus: &mut Menus, ev: usize) {
+    if menus.update.as_ref().is_some_and(|u| u.ev == ev) {
         if let Some(top) = menus.stack.last_mut() {
             *top = (Page::UpdateTeam(UpdateStage::Ask), 0);
         }
@@ -3723,9 +3747,29 @@ fn delete_entry(
                     None,
                 );
             }
+            let in_career = save.story.crew.contains(&record)
+                || save
+                    .story
+                    .careers
+                    .iter()
+                    .flatten()
+                    .any(|c| c.crew.contains(&record));
+            if in_career {
+                return (
+                    format!(
+                        "{} is on a Be A Legend career and cannot be deleted.",
+                        crate::boards::join_name(&b.first_name, &b.last_name, " "),
+                    ),
+                    None,
+                );
+            }
             save.story.ballers.remove(row);
             // Its place on a league team goes with it.
             save.story.leave_team(record);
+            save.story.league_roster.retain(|&r| r != record);
+            for user in &mut save.story.records.users {
+                user.league.roster.retain(|&r| r != record);
+            }
             team_editing.dirty = true;
             (done(), Some(b.record()))
         }
@@ -3988,6 +4032,8 @@ fn screen_row_available(row: usize, rows: usize) -> bool {
 /// Play It's arms below by row: Pick Up Game, League Challenge, Be A Legend
 /// and Street School (`playit.txt` 2, 3, 4, 1 on the authored four).
 const PLAY_IT_ROWS: [usize; 4] = [0, 2, 3, 4];
+/// League Challenge's row on Play It.
+const PLAY_IT_LEAGUE: usize = 1;
 /// Be A Legend's row on Play It.
 const PLAY_IT_LEGEND: usize = 2;
 /// Street School's row on Play It.
@@ -5662,21 +5708,29 @@ fn moves_keys(
             }
             if pad_start || input.any(&[KeyCode::Escape], &[]) {
                 menus.moves.preview = None;
-                menus.stack.pop();
                 // From a baller's dialog the moves are the baller's at once.
-                if menus.moves.alone && matches!(menus.top().0, Page::EditBaller(_)) {
+                let alone_edit = menus.moves.alone
+                    && menus.stack.len() >= 2
+                    && matches!(menus.stack[menus.stack.len() - 2].0, Page::EditBaller(_));
+                if alone_edit {
                     let before = save.story.ballers.clone();
                     match ballers::commit(editing, &mut save.story) {
                         Ok(()) => {
                             save.store();
+                            menus.stack.pop();
                             menus.stack.pop();
                             // Changed moves save (`FUN_0028c3f0`).
                             if save.story.ballers != before {
                                 menus.save_to_card();
                             }
                         }
-                        Err(e) => message.0 = e,
+                        Err(e) => {
+                            message.0 = e;
+                            menus.cue = Some(crate::audio::cue::MENU_REFUSE);
+                        }
                     }
+                } else {
+                    menus.stack.pop();
                 }
                 return;
             }
@@ -5916,7 +5970,7 @@ struct LookParams<'w, 's> {
 #[allow(clippy::too_many_arguments)]
 fn draw(
     menus: Res<Menus>,
-    disc: Res<Disc>,
+    (disc, original): (Res<Disc>, Option<Res<crate::roster::Original>>),
     setup: Res<MatchSetup>,
     save: Res<story::Save>,
     (sound, pads, opts, sounds): (
@@ -6590,8 +6644,14 @@ fn draw(
                 .iter()
                 .find(|l| l.class == crate::cab_view::PREMADE)
         {
-            let record = usize::from(street_sim::story::BALLER_RECORDS) + base_cursor;
-            let values = crate::cab_view::premade_values(look, &disc, record);
+            let premade = premade_player(&disc, original.as_deref(), base_cursor);
+            let values = match premade {
+                Some(p) => crate::cab_view::premade_values_for(look, p),
+                None => crate::cab_view::Values {
+                    hidden: vec![4, 5, 160],
+                    ..Default::default()
+                },
+            };
             pieces.extend(crate::cab_view::panel_pieces(
                 look,
                 &mut fe.labels,
@@ -6601,11 +6661,7 @@ fn draw(
                 layout,
                 &values,
             ));
-            let name = disc
-                .players
-                .get(record)
-                .map(|p| p.name().to_uppercase())
-                .unwrap_or_default();
+            let name = premade.map(|p| p.name().to_uppercase()).unwrap_or_default();
             crate::cab_view::header(
                 &mut pieces,
                 look,
@@ -6900,7 +6956,12 @@ fn draw(
         if let (Page::DevelopmentRecipient(_), Some(gm)) = (page, fe.gm.as_deref()) {
             let names: Vec<String> = crate::rewards::development_recipients(&save.story)
                 .iter()
-                .map(|&r| disc.players[usize::from(r)].name())
+                .map(|&r| {
+                    disc.players
+                        .get(usize::from(r))
+                        .map(|p| p.name())
+                        .unwrap_or_default()
+                })
                 .collect();
             pieces.extend(crate::rewards_view::recipient_pieces(
                 look,
@@ -7627,8 +7688,9 @@ fn draw(
             Page::StoryTeam => save.story.crew.get(cursor).map(|&r| usize::from(r)),
             _ => None,
         };
-        if let Some(record) = shown {
-            let p = &disc.players[record];
+        if let Some(record) = shown
+            && let Some(p) = disc.players.get(record)
+        {
             let rows: Vec<(String, u8)> = ballers::SKILLS
                 .iter()
                 .enumerate()
@@ -8997,8 +9059,14 @@ fn user_columns<'a>(
 }
 
 /// Drops disconnected devices from `setup.seats` and removes their aligned
-/// entries (plus any stale trailing entries) from `setup.users`.
-fn prune_disconnected_seats(setup: &mut MatchSetup, devices: &[Device]) {
+/// entries (plus any stale trailing entries) from `setup.users` and
+/// `menus.user_stages`, remapping or clearing `menus.naming` / `typing.field`.
+fn prune_disconnected_seats(
+    setup: &mut MatchSetup,
+    menus: &mut Menus,
+    typing: &mut Typing,
+    devices: &[Device],
+) {
     let kept: Vec<bool> = setup
         .seats
         .iter()
@@ -9016,6 +9084,22 @@ fn prune_disconnected_seats(setup: &mut MatchSetup, devices: &[Device]) {
         u += 1;
         keep
     });
+    let mut s = 0;
+    menus.user_stages.retain(|_| {
+        let keep = kept.get(s).copied().unwrap_or(false);
+        s += 1;
+        keep
+    });
+    if let Some(k) = menus.naming {
+        if kept.get(k).copied().unwrap_or(false) {
+            menus.naming = Some(kept[..k].iter().filter(|&&b| b).count());
+        } else {
+            menus.naming = None;
+            if typing.field == Some(Field::UserName) {
+                typing.field = None;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -10206,9 +10290,28 @@ mod tests {
             online: false,
             actor_order: false,
         };
-        prune_disconnected_seats(&mut setup, &[Device::Keyboard]);
+        let mut menus = Menus {
+            user_stages: vec![UserStage::Ready, UserStage::Typing, UserStage::Ready],
+            naming: Some(1),
+            ..Default::default()
+        };
+        let mut typing = Typing {
+            field: Some(Field::UserName),
+            ..Default::default()
+        };
+        prune_disconnected_seats(&mut setup, &mut menus, &mut typing, &[Device::Keyboard]);
         assert_eq!(setup.seats, vec![(Device::Keyboard, 1)]);
         assert_eq!(setup.users, vec![Some("P2".into())]);
+        assert_eq!(menus.user_stages, vec![UserStage::Typing]);
+        assert_eq!(menus.naming, Some(0));
+        assert_eq!(typing.field, Some(Field::UserName));
+
+        prune_disconnected_seats(&mut setup, &mut menus, &mut typing, &[]);
+        assert!(setup.seats.is_empty());
+        assert!(setup.users.is_empty());
+        assert!(menus.user_stages.is_empty());
+        assert_eq!(menus.naming, None);
+        assert_eq!(typing.field, None);
     }
 
     #[test]
@@ -10230,6 +10333,7 @@ mod tests {
 
         menus.online_picked = true;
         menus.online_others = [Some((1, true)), None];
+        menus.offer_update(2, vec![10]);
         let mut save = story::Save {
             path: std::path::PathBuf::new(),
             story,
@@ -10253,6 +10357,7 @@ mod tests {
         assert!(menus.online_pick.is_none());
         assert!(!menus.online_picked);
         assert_eq!(menus.online_others, [None, None]);
+        assert!(menus.update.is_none());
     }
 
     #[test]
@@ -10330,5 +10435,99 @@ mod tests {
         assert_eq!(story.records.users[1].league.team, Some(49));
         assert_eq!(story.league_team, Some(49));
         assert_eq!(setup.teams, [0, 49]);
+    }
+
+    #[test]
+    fn leave_bracket_only_opens_update_team_for_matching_event() {
+        let mut menus = Menus {
+            stack: vec![
+                (Page::Title, 0),
+                (Page::Main, 0),
+                (Page::City(0), 0),
+                (Page::Bracket(5), 0),
+            ],
+            ..Default::default()
+        };
+        menus.offer_update(2, vec![10]);
+        leave_bracket(&mut menus, 5);
+        assert_eq!(menus.top().0, Page::City(0));
+
+        menus.push(Page::Bracket(5), 0);
+        menus.offer_update(5, vec![10]);
+        leave_bracket(&mut menus, 5);
+        assert_eq!(menus.top().0, Page::UpdateTeam(UpdateStage::Ask));
+    }
+
+    #[test]
+    fn delete_entry_protects_career_crew_and_strips_league_rosters() {
+        let mut story = street_sim::story::Story::default();
+        let baller = street_sim::story::CreatedBaller {
+            slot: 0,
+            first_name: "Ace".into(),
+            last_name: "One".into(),
+            ..Default::default()
+        };
+        let record = baller.record() as u16;
+        story.ballers.push(baller);
+        story.crew.push(record);
+        let mut save = story::Save {
+            path: std::path::PathBuf::new(),
+            story,
+            last_error: None,
+        };
+        let mut team_editing = teams::TeamEditing::default();
+        let (msg, restored) = delete_entry(2, 0, &mut save, &mut team_editing, 40, None);
+        assert!(msg.contains("Be A Legend"));
+        assert_eq!(restored, None);
+        assert_eq!(save.story.ballers.len(), 1);
+
+        save.story.crew.clear();
+        save.story.careers[1] = Some(street_sim::story::Career {
+            crew: vec![record],
+            ..Default::default()
+        });
+        let (msg, restored) = delete_entry(2, 0, &mut save, &mut team_editing, 40, None);
+        assert!(msg.contains("Be A Legend"));
+        assert_eq!(restored, None);
+        assert_eq!(save.story.ballers.len(), 1);
+
+        save.story.careers[1] = None;
+        save.story.league_roster = vec![1, record, 2];
+        save.story.records.add_user("U1").unwrap();
+        save.story.records.users[0].league.roster = vec![record, 3];
+        let (msg, restored) = delete_entry(2, 0, &mut save, &mut team_editing, 40, None);
+        assert_eq!(msg, "Delete successful.");
+        assert_eq!(restored, Some(usize::from(record)));
+        assert!(save.story.ballers.is_empty());
+        assert_eq!(save.story.league_roster, vec![1, 2]);
+        assert_eq!(save.story.records.users[0].league.roster, vec![3]);
+    }
+
+    #[test]
+    fn restore_return_page_builds_league_stack_and_resets_rewards() {
+        let mut menus = Menus {
+            stack: vec![(Page::Title, 0), (Page::Main, 0), (Page::League, 0)],
+            ..Default::default()
+        };
+        menus.set_return(Some(Page::LeagueRegion(2)));
+        restore_return_page(&mut menus);
+        assert_eq!(
+            menus.stack,
+            vec![
+                (Page::Title, 0),
+                (Page::Main, 0),
+                (Page::PlayIt, PLAY_IT_LEAGUE),
+                (Page::Difficulty, difficulty_row(Difficulty::Easy)),
+                (Page::League, 0),
+                (Page::LeagueRegion(2), 0),
+            ]
+        );
+
+        menus.rewards.tab = 3;
+        menus.rewards.col = 2;
+        menus.set_return(Some(Page::Rewards));
+        restore_return_page(&mut menus);
+        assert_eq!(menus.top(), (Page::Rewards, 0));
+        assert_eq!(menus.rewards, Default::default());
     }
 }

@@ -987,10 +987,20 @@ pub fn commit(e: &mut Editing, story: &mut Story) -> Result<(), String> {
 
 /// Writes a just-saved baller over its record (after the menu's input).
 pub fn apply_commit(mut e: ResMut<Editing>, mut disc: ResMut<Disc>) {
-    if let Some(b) = e.committed.take()
-        && let Some(p) = disc.players.get_mut(b.record())
+    if let Some(b) = e.committed.take() {
+        apply_to_players(&mut disc.players, &b);
+    }
+}
+
+fn apply_to_players(players: &mut Vec<db::Player>, b: &CreatedBaller) {
+    let wanted = b.record() + 1;
+    if wanted > players.len()
+        && let Some(template) = players.get(usize::from(BALLER_RECORDS)).cloned()
     {
-        apply(p, &b);
+        players.resize(wanted, template);
+    }
+    if let Some(p) = players.get_mut(b.record()) {
+        apply(p, b);
     }
 }
 
@@ -1613,6 +1623,26 @@ mod tests {
         // The projection read at run time: 5 degrees across the 199
         // pixels, 6.83 down the 272.
         assert!((viewer_fov().to_degrees() - 6.8304).abs() < 1e-3);
+    }
+
+    #[test]
+    fn apply_to_players_resizes_for_career_star_slots() {
+        let template_index = usize::from(BALLER_RECORDS);
+        let mut players: Vec<db::Player> = (0..=template_index + 5)
+            .map(street_assets::roster_share::blank)
+            .collect();
+        players[template_index].first_name = "Template".into();
+        let b = CreatedBaller {
+            slot: 9,
+            first_name: "Star".into(),
+            last_name: "Nine".into(),
+            ..Default::default()
+        };
+        apply_to_players(&mut players, &b);
+        assert_eq!(players.len(), b.record() + 1);
+        assert_eq!(players[template_index + 6].first_name, "Template");
+        assert_eq!(players[b.record()].first_name, "Star");
+        assert_eq!(players[b.record()].last_name, "Nine");
     }
 }
 

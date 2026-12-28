@@ -582,7 +582,7 @@ fn baller_from_original(bytes: &[u8], slot: u8) -> CreatedBaller {
         facial_hair_style: half(bytes, 0xac) as i8,
         facial_hair_color: half(bytes, 0xae).max(0) as u8,
         clothing: (clothing & 0x3fff) as u8,
-        clothing_variant: (clothing >> 14) as u8,
+        clothing_variant: ((clothing >> 14).min(2)) as u8,
         shoes: half(bytes, 0xa6).max(0) as u8,
         skills: [0, 2, 4, 5, 6, 7, 3]
             .map(|rating| half(bytes, 0x5c + rating * 2).clamp(0, 99) as u8),
@@ -744,6 +744,16 @@ mod tests {
         assert_eq!(b.moves[2][10], 69);
         assert_eq!(b.unlocked, vec![69]);
         assert!(b.moves[0].is_empty());
+    }
+
+    #[test]
+    fn baller_from_original_clamps_clothing_variant_to_two() {
+        let mut bytes = vec![0; 0x130];
+        let raw_clothing = (3u16 << 14) | 7u16;
+        bytes[0xa2..0xa4].copy_from_slice(&(raw_clothing as i16).to_le_bytes());
+        let b = baller_from_original(&bytes, 0);
+        assert_eq!(b.clothing, 7);
+        assert_eq!(b.clothing_variant, 2);
     }
 
     #[test]

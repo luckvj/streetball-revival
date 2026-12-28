@@ -5,6 +5,22 @@ its version's part.
 
 ## Unreleased
 
+- **Harden baller commits, pause/notice precedence, menu flows, and `clothing_variant` clamping (`street-game/{ballers,cab_view,game,menu,original_save}.rs`).**
+  Resized `disc.players` from `BALLER_RECORDS` in `apply_commit` and switched
+  unchecked `disc.players[...]` indexing in `menu.rs` to `.get()`; cleared
+  `challenge`/`asking` in `Paused::hold` and prioritized `paused.notice` over
+  `paused.challenge` in `pause`/`draw_pause`; reset `Rematch` before
+  `setup::load_match`; reset `HudState` on lesson launch; checked
+  `champ_before` before `story.play` so `StreetChamp` fires once and cleared
+  `menus.update` on `Completed(1)`, `exit_to_main`, and `leave_completed`;
+  synced `user_stages` and `naming`/`typing.field` in
+  `prune_disconnected_seats`; resolved unedited premades via
+  `cab_view::premade_values_for` and `premade_player`; matched `u.ev == ev` in
+  `leave_bracket`; protected crew/career ballers from deletion and stripped
+  deleted ballers from league rosters; restored league/rewards return stacks
+  and reset `menus.rewards`; committed before popping `MoveSlots` on `alone`
+  exit; and clamped `clothing_variant` to `2` in `original_save.rs`.
+
 - **Harden `street-assets` bounds, playback rates/waits, bitstream alignment, EAGL selection, and kit clamping (`street-assets/{ssh,playback,anim,eagl,eagl_gc,db,font,timeline}.rs`).**
   Used checked pixel/RGBA/RGB sizes in `ssh::decode`; dropped the off-by-one
   `0x8d` peek (`0xef => WaitTicks::Other`), rejected non-finite/`<= 0`

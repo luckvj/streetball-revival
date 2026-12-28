@@ -157,6 +157,8 @@ impl Paused {
             self.notice = Some(why);
             self.open = true;
             self.choice = 0;
+            self.challenge = false;
+            self.asking = false;
         }
     }
 
@@ -879,6 +881,7 @@ fn load_after_a_frame(world: &mut World, mut frames: Local<u32>, mut since: Loca
     }
     *frames = 0;
     *since = None;
+    world.resource_mut::<Rematch>().0 = false;
     match setup::load_match(world) {
         Ok(()) => {
             if let Some(story::Run::School(lesson)) = world.resource::<story::Running>().0 {
@@ -909,7 +912,6 @@ fn load_after_a_frame(world: &mut World, mut frames: Local<u32>, mut since: Loca
                 && !setup.online
                 && !rematch
                 && next == Screen::Playing;
-            world.resource_mut::<Rematch>().0 = false;
             if waits {
                 world
                     .resource_mut::<crate::loading_view::LoadingScreen>()
@@ -1577,7 +1579,7 @@ fn pause(
         } else {
             paused.open = false;
         }
-    } else if paused.open && paused.challenge {
+    } else if paused.open && !held && paused.challenge {
         if input.up() || input.down() {
             paused.choice = 1 - paused.choice.min(1);
         }
@@ -1834,12 +1836,13 @@ fn school_menu_keys(
     (mut lesson_passed, mut lesson_run): (ResMut<LessonPassed>, ResMut<school::LessonRun>),
     mut prompt: ResMut<crate::school_prompt::Prompt>,
     mut narration: Option<ResMut<crate::audio::Narration>>,
-    (mut fx, mut replay, mut tape, mut gamebreaker_task, mut director): (
+    (mut fx, mut replay, mut tape, mut gamebreaker_task, mut director, mut hud): (
         Option<ResMut<crate::screen_fx::ScreenFx>>,
         Option<ResMut<Replay>>,
         Option<ResMut<crate::tape::Tape>>,
         Option<ResMut<crate::tape::GamebreakerTask>>,
         Option<ResMut<crate::tape::Director>>,
+        Option<ResMut<crate::hud::HudState>>,
     ),
 ) {
     use crate::school_menu::Key;
@@ -1901,6 +1904,9 @@ fn school_menu_keys(
         }
         if let Some(director) = director.as_mut() {
             **director = default();
+        }
+        if let Some(hud) = hud.as_mut() {
+            **hud = default();
         }
         prompt.launch(lesson);
         menu.open = false;
@@ -2123,16 +2129,16 @@ fn draw_pause(
                 },
             )
         };
-        if paused.challenge {
-            // `challengercomes.txt` (0x64): the question, Accept
-            // Challenge, Continue.
-            let rows = [gm.text(0x6401).to_owned(), gm.text(0x6402).to_owned()];
-            out = dialog(gm.text(0x6400), &rows, 0.0);
-        } else if let Some(why) = paused.notice {
+        if let Some(why) = paused.notice {
             // The rewrite's own: the original's held-pause notice is not
             // traced.
             let rows = [gm.text(0x580a).to_owned(), gm.text(0x580c).to_owned()];
             out = dialog(why, &rows, 0.0);
+        } else if paused.challenge {
+            // `challengercomes.txt` (0x64): the question, Accept
+            // Challenge, Continue.
+            let rows = [gm.text(0x6401).to_owned(), gm.text(0x6402).to_owned()];
+            out = dialog(gm.text(0x6400), &rows, 0.0);
         } else if online.is_some() {
             let rows = ONLINE_ITEMS.map(String::from);
             out = dialog("", &rows, 0.0);
@@ -2367,6 +2373,13 @@ fn results(
             }
             Some(crate::story::Run::StoryEvent(ev)) => {
                 kind = crate::boards::Kind::Legend(ev);
+                let champ_cleared = |story: &street_sim::story::Story| {
+                    street_sim::story::EVENTS
+                        .iter()
+                        .position(|e| e.court == 10)
+                        .is_some_and(|e| story.cleared(e))
+                };
+                let champ_before = champ_cleared(&save.story);
                 let mut earned_notes = save.story.play(ev, &outcome);
                 // The event's court, once it is cleared (kind 2).
                 if let Some(court) = crate::rewards::grant_event_court(&mut save.story, &disc, ev) {
@@ -2395,11 +2408,7 @@ fn results(
                 // The Street Champ jersey, from the Legendary Challenge's
                 // clearing until the completion board is passed (the
                 // board follows the game that completes the mode).
-                let champ = street_sim::story::EVENTS
-                    .iter()
-                    .position(|e| e.court == 10)
-                    .is_some_and(|e| save.story.cleared(e));
-                if champ && !legend_before {
+                if champ_cleared(&save.story) && !champ_before {
                     shown.push(street_sim::story::Notice::StreetChamp);
                 }
                 // A tournament goes back to its bracket.
@@ -2506,6 +2515,7 @@ fn results(
         // Be A Legend finished: the crew's star joins the Street Legends,
         // and the mode's end board follows.
         if !legend_before && save.story.legend_complete() {
+            menus.update = None;
             menus.set_return(Some(menu::Page::Completed(1)));
             let star = save
                 .story
@@ -3987,6 +3997,11 @@ mod tests {
         fx.set_test_blur_on();
         let mut tape = crate::tape::Tape::default();
         tape.control.started = true;
+        let hud = crate::hud::HudState {
+            combo: Some(("stale".into(), 12)),
+            violation: 5,
+            ..default()
+        };
         let mut keys = ButtonInput::<KeyCode>::default();
         keys.press(KeyCode::Space);
         app.init_resource::<Paused>()
@@ -4018,6 +4033,7 @@ mod tests {
                 kind: Some(1),
                 ..default()
             }))
+            .insert_resource(hud)
             .add_systems(Update, school_menu_keys);
         app.update();
 
@@ -4037,5 +4053,26 @@ mod tests {
                 .kind
                 .is_none()
         );
+        assert_eq!(
+            *app.world().resource::<crate::hud::HudState>(),
+            crate::hud::HudState::default()
+        );
+    }
+
+    #[test]
+    fn paused_hold_clears_challenge_and_asking() {
+        let mut paused = Paused {
+            open: false,
+            choice: 2,
+            challenge: true,
+            asking: true,
+            ..default()
+        };
+        paused.hold("Controller disconnected");
+        assert!(paused.open);
+        assert_eq!(paused.notice, Some("Controller disconnected"));
+        assert_eq!(paused.choice, 0);
+        assert!(!paused.challenge);
+        assert!(!paused.asking);
     }
 }
