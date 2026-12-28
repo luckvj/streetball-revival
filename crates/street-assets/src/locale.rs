@@ -59,7 +59,7 @@ pub fn c0fb(data: &[u8]) -> Result<Vec<C0fbEntry>> {
         let offset = u24_be(data, pos)?;
         let size = u24_be(data, pos + 3)?;
         let name = bytes::cstr(data, pos + 6)?;
-        pos += 6 + name.len() + 1;
+        pos += 6 + name.chars().count() + 1;
         if offset as usize + size as usize > data.len() {
             return Err(Error::format(format!(
                 "c0 fb file {name:?} lies outside the archive"
@@ -216,11 +216,14 @@ fn texts(file: &[u8]) -> Result<Vec<String>> {
         let start = loc
             .checked_add(off)
             .ok_or_else(|| Error::format("LOCL string offset overflow"))?;
+        if start.checked_add(2).is_none_or(|e| e > file.len()) {
+            return Err(Error::format("unterminated LOCL string"));
+        }
         let mut end = start;
-        while end + 2 <= file.len() && file[end..end + 2] != [0, 0] {
+        while end.checked_add(2).is_some_and(|e| e <= file.len()) && file[end..end + 2] != [0, 0] {
             end += 2;
         }
-        if end + 2 > file.len() {
+        if end.checked_add(2).is_none_or(|e| e > file.len()) {
             return Err(Error::format("unterminated LOCL string"));
         }
         total_bytes = total_bytes.saturating_add(end - start);
@@ -372,5 +375,33 @@ mod tests {
         }
         dup.extend_from_slice(&[0, 0]);
         assert!(texts(&dup).is_err());
+
+        // Start offset right at end of buffer must error cleanly.
+        let mut past_end = b"LOCL".to_vec();
+        past_end.extend_from_slice(&0u32.to_le_bytes());
+        past_end.extend_from_slice(&0u32.to_le_bytes());
+        past_end.extend_from_slice(&1u32.to_le_bytes());
+        past_end.extend_from_slice(&20u32.to_le_bytes());
+        assert!(texts(&past_end).is_err());
+    }
+
+    #[test]
+    fn c0fb_advances_past_latin1_names_by_raw_byte_length() {
+        let mut out = b"\xc0\xfb".to_vec();
+        out.extend_from_slice(&[0, 2]);
+        out.extend_from_slice(&2u16.to_be_bytes());
+        // Entry 0: raw Latin-1 name with byte 0xe9 (expands to 2 UTF-8 bytes).
+        out.extend_from_slice(&[0, 0, 0x17]); // offset 23
+        out.extend_from_slice(&[0, 0, 1]); // size 1
+        out.extend_from_slice(&[b'c', 0xe9, 0]);
+        // Entry 1: plain ASCII name.
+        out.extend_from_slice(&[0, 0, 0x18]); // offset 24
+        out.extend_from_slice(&[0, 0, 1]); // size 1
+        out.extend_from_slice(b"b\0");
+        out.extend_from_slice(&[1, 2]);
+        let entries = c0fb(&out).expect("latin1 c0fb parses");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].name, "c\u{00e9}");
+        assert_eq!(entries[1].name, "b");
     }
 }

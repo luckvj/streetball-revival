@@ -827,19 +827,24 @@ impl V3 {
             hair_colour: 1,
             ..Recipe::default()
         };
+        let mut budget = 4096usize;
         for f in fields {
             if let Some(id) = p.pool_word(r, f)?.filter(|&v| v != 0) {
-                self.add(&mut state, id, 0)?;
+                self.add(&mut state, id, 0, &mut budget)?;
             }
         }
         Ok(state)
     }
 
     /// 0x801fd8a0 + 0x801fda28: make an item of look record `id` and add it.
-    fn add(&self, state: &mut Recipe, id: u32, depth: usize) -> Result<()> {
+    fn add(&self, state: &mut Recipe, id: u32, depth: usize, budget: &mut usize) -> Result<()> {
         if depth > 16 {
             return Err(Error::format(format!("look {id}: recipes nest too deep")));
         }
+        if *budget == 0 {
+            return Err(Error::format(format!("look {id}: recipe expansion limit")));
+        }
+        *budget -= 1;
         let Some((slot, kind, recipe)) = self.looks.get(&id) else {
             return Ok(());
         };
@@ -860,13 +865,20 @@ impl V3 {
             !((old.slot.eq_ignore_ascii_case(slot) && old.kind.eq_ignore_ascii_case(kind))
                 || (hairy(&old.kind) && hairy(kind)))
         });
-        self.parse(state, &mut item, recipe, depth)?;
+        self.parse(state, &mut item, recipe, depth, budget)?;
         state.items.push(item);
         Ok(())
     }
 
     /// 0x801fa8bc: one recipe string into `item`.
-    fn parse(&self, state: &mut Recipe, item: &mut Item, recipe: &str, depth: usize) -> Result<()> {
+    fn parse(
+        &self,
+        state: &mut Recipe,
+        item: &mut Item,
+        recipe: &str,
+        depth: usize,
+        budget: &mut usize,
+    ) -> Result<()> {
         for part in recipe.split(',') {
             let part = part.trim();
             let (head, options) = part.split_once('?').unwrap_or((part, ""));
@@ -882,16 +894,16 @@ impl V3 {
             let id_of = |s: &str| s.trim().parse::<u32>().ok();
             if let Some(n) = head.strip_prefix("arefmale:").and_then(id_of) {
                 if !state.female {
-                    self.inline(state, item, n, depth)?;
+                    self.inline(state, item, n, depth, budget)?;
                 }
             } else if let Some(n) = head.strip_prefix("areffemale:").and_then(id_of) {
                 if state.female {
-                    self.inline(state, item, n, depth)?;
+                    self.inline(state, item, n, depth, budget)?;
                 }
             } else if let Some(n) = head.strip_prefix("aref:").and_then(id_of) {
-                self.inline(state, item, n, depth)?;
+                self.inline(state, item, n, depth, budget)?;
             } else if let Some(n) = head.strip_prefix("add:").and_then(id_of) {
-                self.add(state, n, depth + 1)?;
+                self.add(state, n, depth + 1, budget)?;
             } else if let Some(m) = head.strip_prefix("morph:") {
                 if let Some((name, w)) = m.rsplit_once('_')
                     && let Ok(w) = w.parse::<f32>()
@@ -925,12 +937,23 @@ impl V3 {
         Ok(())
     }
 
-    fn inline(&self, state: &mut Recipe, item: &mut Item, id: u32, depth: usize) -> Result<()> {
+    fn inline(
+        &self,
+        state: &mut Recipe,
+        item: &mut Item,
+        id: u32,
+        depth: usize,
+        budget: &mut usize,
+    ) -> Result<()> {
         if depth > 16 {
             return Err(Error::format(format!("look {id}: recipes nest too deep")));
         }
+        if *budget == 0 {
+            return Err(Error::format(format!("look {id}: recipe expansion limit")));
+        }
+        *budget -= 1;
         if let Some((_, _, recipe)) = self.looks.get(&id) {
-            self.parse(state, item, recipe, depth + 1)?;
+            self.parse(state, item, recipe, depth + 1, budget)?;
         }
         Ok(())
     }
@@ -1213,5 +1236,37 @@ mod tests {
         let at = 4;
         assert_eq!(&t.rgba[at..at + 4], &[200, 100, 50, 128]);
         assert!(t.alpha);
+    }
+
+    #[test]
+    fn v3_recipe_rejects_exponential_expansion_within_depth_limit() {
+        let mut empty = vec![0u8; 28];
+        empty[0..4].copy_from_slice(&1u32.to_le_bytes()); // 1 field, 0 records
+        for off in [8usize, 12, 16] {
+            empty[off..off + 4].copy_from_slice(&28u32.to_le_bytes());
+        }
+        let mut looks = HashMap::new();
+        for i in 1u32..14 {
+            let next = i + 1;
+            looks.insert(
+                i,
+                (
+                    "slot".into(),
+                    "kind".into(),
+                    format!("add:{next},add:{next}"),
+                ),
+            );
+        }
+        looks.insert(14, ("slot".into(), "kind".into(), "tex:leaf".into()));
+        let v3 = V3 {
+            players: Table::parse(empty.clone()).unwrap(),
+            teams: Table::parse(empty).unwrap(),
+            looks,
+            entries: HashMap::new(),
+        };
+        let mut state = Recipe::default();
+        let mut budget = 4096;
+        assert!(v3.add(&mut state, 1, 0, &mut budget).is_err());
+        assert_eq!(budget, 0);
     }
 }

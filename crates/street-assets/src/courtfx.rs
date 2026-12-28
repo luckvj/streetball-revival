@@ -88,7 +88,7 @@ fn number(word: &str) -> Option<f32> {
         dot |= c == '.';
         end = i + c.len_utf8();
     }
-    word[..end].parse().ok()
+    word[..end].parse::<f32>().ok().filter(|v| v.is_finite())
 }
 
 impl CourtFx {
@@ -115,8 +115,8 @@ impl CourtFx {
                 "SHADOW_COLOUR" if floats.len() >= 4 => {
                     fx.shadow_colour = [floats[0], floats[1], floats[2], floats[3]];
                 }
-                "INDICATOR_CIRCLE" => fx.indicator_circle = bytes(),
-                "INDICATOR_STAR" => fx.indicator_star = bytes(),
+                "INDICATOR_CIRCLE" if floats.len() >= 4 => fx.indicator_circle = bytes(),
+                "INDICATOR_STAR" if floats.len() >= 4 => fx.indicator_star = bytes(),
                 _ => {}
             }
             fx.lines.push(words);
@@ -240,5 +240,24 @@ mod tests {
         );
         assert!(!fx.cold());
         assert!(CourtFx::parse("COLD 0\r\n~").cold());
+    }
+
+    #[test]
+    fn rejects_non_finite_numbers_and_short_indicator_lines() {
+        let huge = "9".repeat(50);
+        assert_eq!(number(&huge), None);
+        let fx = CourtFx::parse(&format!(
+            "DRIFT {huge} leaf 2 trash 10.0 10.0\r\n\
+             INDICATOR_CIRCLE 10 20\r\nINDICATOR_STAR 30\r\n~\r\n"
+        ));
+        assert_eq!(fx.drift().unwrap().kinds[0], ("leaf".into(), 0));
+        assert!(
+            CourtFx::parse(&format!("DRIFT 1 leaf 2 trash {huge} 10.0\r\n~"))
+                .drift()
+                .is_none()
+        );
+        let defaults = CourtFx::default();
+        assert_eq!(fx.indicator_circle, defaults.indicator_circle);
+        assert_eq!(fx.indicator_star, defaults.indicator_star);
     }
 }

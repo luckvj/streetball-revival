@@ -49,7 +49,7 @@ fn table(header: &[u8], archive_len: usize) -> Result<Vec<BigEntry>> {
         let offset = bytes::u32_be(header, pos)?;
         let size = bytes::u32_be(header, pos + 4)?;
         let name = bytes::cstr(header, pos + 8)?;
-        pos += 8 + name.len() + 1;
+        pos += 8 + name.chars().count() + 1;
         if u64::from(offset)
             .checked_add(u64::from(size))
             .and_then(|end| usize::try_from(end).ok())
@@ -188,5 +188,27 @@ mod tests {
         head[12..16].copy_from_slice(&64u32.to_be_bytes());
         assert_eq!(header_len(&head, 100).unwrap(), 64);
         assert_eq!(header_len(&head, 32).unwrap(), 32);
+    }
+
+    #[test]
+    fn big_table_advances_past_latin1_names_by_raw_byte_length() {
+        let header_len: usize = 16 + (8 + 3) + (8 + 2);
+        let mut out = b"BIGF".to_vec();
+        out.extend(0u32.to_le_bytes());
+        out.extend(2u32.to_be_bytes());
+        out.extend((header_len as u32).to_be_bytes());
+        // Entry 0: raw Latin-1 byte 0xe9.
+        out.extend((header_len as u32).to_be_bytes());
+        out.extend(1u32.to_be_bytes());
+        out.extend([b'a', 0xe9, 0]);
+        // Entry 1.
+        out.extend((header_len as u32 + 1).to_be_bytes());
+        out.extend(1u32.to_be_bytes());
+        out.extend(b"b\0");
+        out.extend([10, 20]);
+        let big = Big::parse(&out).expect("latin1 BIG parses");
+        assert_eq!(big.entries().len(), 2);
+        assert_eq!(big.entries()[0].name, "a\u{00e9}");
+        assert_eq!(big.entries()[1].name, "b");
     }
 }

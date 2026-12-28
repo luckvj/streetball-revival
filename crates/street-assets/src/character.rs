@@ -179,7 +179,13 @@ pub fn bind_mismatch(skeleton: &Skeleton) -> f32 {
             invert_affine(&b.inverse_bind)
                 .iter()
                 .zip(m)
-                .map(|(x, y)| (x - y).abs())
+                .map(|(x, y)| {
+                    if !x.is_finite() || !y.is_finite() {
+                        f32::INFINITY
+                    } else {
+                        (x - y).abs()
+                    }
+                })
                 .fold(0.0f32, f32::max)
         })
         .fold(0.0, f32::max)
@@ -354,7 +360,7 @@ pub fn invert_affine(m: &[f32; 16]) -> [f32; 16] {
     let det = a(0, 0) * (a(1, 1) * a(2, 2) - a(1, 2) * a(2, 1))
         - a(0, 1) * (a(1, 0) * a(2, 2) - a(1, 2) * a(2, 0))
         + a(0, 2) * (a(1, 0) * a(2, 1) - a(1, 1) * a(2, 0));
-    if det.abs() < 1e-12 {
+    if !det.is_finite() || det.abs() < 1e-12 {
         return *m;
     }
     let inv = |r: usize, c: usize| {
@@ -409,5 +415,30 @@ mod tests {
         let (s, r, t) = decompose(&m);
         let again = trs(s, r, t);
         assert!(again.iter().zip(&m).all(|(a, b)| (a - b).abs() < 1e-5));
+    }
+
+    #[test]
+    fn non_finite_matrices_do_not_hide_behind_nan() {
+        let mut nan_det = [0.0f32; 16];
+        nan_det[0] = f32::INFINITY;
+        nan_det[5] = f32::INFINITY;
+        nan_det[10] = 1.0;
+        nan_det[1] = f32::INFINITY;
+        nan_det[4] = f32::INFINITY;
+        nan_det[15] = 1.0;
+        assert_eq!(invert_affine(&nan_det)[0], f32::INFINITY);
+
+        let skel = Skeleton {
+            bones: vec![Bone {
+                name: "root".into(),
+                parent: None,
+                scale: [1.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                translation: [0.0; 3],
+                id: 0,
+                inverse_bind: nan_det,
+            }],
+        };
+        assert_eq!(bind_mismatch(&skel), f32::INFINITY);
     }
 }

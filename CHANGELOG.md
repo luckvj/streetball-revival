@@ -5,6 +5,15 @@ its version's part.
 
 ## Unreleased
 
+- **Fix Latin-1 table strides, `LOCL` bounds, non-finite FX/matrices, recipe expansion budget, and ISO walk cap (`street-assets/{locale,big,courtfx,gc_character,character,iso}.rs`).**
+  Used raw Latin-1 character counts for `locale::c0fb` and `big::table`
+  strides; added `checked_add(2)` bounds checks in `locale::texts`; filtered
+  `courtfx::number` to finite `f32` and added 4-float guards on
+  `INDICATOR_CIRCLE`/`INDICATOR_STAR`; threaded a 4096-step expansion budget
+  through `V3::{recipe,add,parse,inline}` in `gc_character.rs`; guarded
+  non-finite bind/local matrices in `bind_mismatch` and `!det.is_finite()` in
+  `invert_affine`; and added a 64 MiB cumulative directory cap to `iso::walk`.
+
 - **Harden animation, launcher, NFX, net roster checks, and export guards (`street-render/{animation,app}.rs`, `street-launcher/src/main.rs`, `street-video/src/nfx.rs`, `street-net/src/roster.rs`, `street-export/{headshot,check}.rs`).**
   Guarded `animation.rs` against non-finite headings, fade progress, and tail
   weights (falling back to `1.0`) and called `end_tail()` before same-clip early

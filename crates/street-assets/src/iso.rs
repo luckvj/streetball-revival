@@ -18,6 +18,8 @@ const SECTOR: u64 = 2048;
 const MAX_DEPTH: usize = 16;
 /// Larger than any real disc directory; stops a corrupt image from OOMing on open.
 const MAX_DIR_SIZE: usize = 16 << 20;
+/// Cumulative cap across all directories visited while opening an image.
+const MAX_TOTAL_DIR_SIZE: usize = 64 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IsoFile {
@@ -50,6 +52,7 @@ impl<R: Read + Seek> Iso<R> {
         let (lba, size) = (bytes::u32_le(root, 2)?, bytes::u32_le(root, 10)?);
         let mut files = BTreeMap::new();
         let mut visited = HashSet::new();
+        let mut total_dir_bytes = 0usize;
         walk(
             &mut reader,
             disc_len,
@@ -58,6 +61,7 @@ impl<R: Read + Seek> Iso<R> {
             "",
             0,
             &mut visited,
+            &mut total_dir_bytes,
             &mut files,
         )?;
         Ok(Self {
@@ -136,6 +140,7 @@ fn walk<R: Read + Seek>(
     prefix: &str,
     depth: usize,
     visited: &mut HashSet<u32>,
+    total_dir_bytes: &mut usize,
     out: &mut BTreeMap<String, IsoFile>,
 ) -> Result<()> {
     if depth > MAX_DEPTH {
@@ -148,6 +153,13 @@ fn walk<R: Read + Seek>(
     if dir_size > MAX_DIR_SIZE {
         return Err(Error::format("ISO directory size too large"));
     }
+    let next_total = total_dir_bytes
+        .checked_add(dir_size)
+        .ok_or_else(|| Error::format("ISO total directory size overflow"))?;
+    if next_total > MAX_TOTAL_DIR_SIZE {
+        return Err(Error::format("ISO total directory size too large"));
+    }
+    *total_dir_bytes = next_total;
     let dir = read_at(r, disc_len, lba as u64 * SECTOR, dir_size)?;
     let mut i = 0;
     while i < dir.len() {
@@ -183,6 +195,7 @@ fn walk<R: Read + Seek>(
                 &path,
                 depth + 1,
                 visited,
+                total_dir_bytes,
                 out,
             )?;
         } else {
@@ -286,5 +299,27 @@ mod tests {
         dag[d2 + 32] = 1;
         dag[d2 + 33] = b'B';
         assert!(Iso::new(Cursor::new(dag)).is_err());
+
+        // Cumulative directory-byte cap rejects walks past MAX_TOTAL_DIR_SIZE.
+        let img = tiny_iso();
+        let disc_len = img.len() as u64;
+        let mut cursor = Cursor::new(img);
+        let mut visited = HashSet::new();
+        let mut total_dir_bytes = MAX_TOTAL_DIR_SIZE - 1;
+        let mut files = BTreeMap::new();
+        assert!(
+            walk(
+                &mut cursor,
+                disc_len,
+                18,
+                SECTOR as u32,
+                "",
+                0,
+                &mut visited,
+                &mut total_dir_bytes,
+                &mut files,
+            )
+            .is_err()
+        );
     }
 }
