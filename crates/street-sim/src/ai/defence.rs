@@ -38,6 +38,12 @@ const RING: usize = 40;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Ring([f32; RING]);
 
+impl Ring {
+    pub(crate) fn valid(&self, f: impl Fn(f32) -> bool) -> bool {
+        self.0.iter().copied().all(f)
+    }
+}
+
 impl Default for Ring {
     fn default() -> Self {
         Self([0.0; RING])
@@ -158,7 +164,7 @@ impl Defense {
         {
             self.inbound = true;
         }
-        if self.gamble_timer == 0 {
+        if self.gamble_timer <= 0 {
             // `0x106544..0x1065e0`: two draws every three seconds, the
             // spot's sags (`[0x1f]`, `[0x20]`).
             let p = skill::percent(ctx, team, 0, 0, 0x5e, 100);
@@ -257,7 +263,7 @@ impl Defense {
             self.press = false;
             return;
         }
-        if self.press_timer != 0 {
+        if self.press_timer > 0 {
             self.press_timer -= 1;
             return;
         }
@@ -598,7 +604,7 @@ impl Defense {
     /// defender in the pass's lane ([`in_lane`]), then `r % 100 <
     /// skill(0, 5, 50, 100)` through the pad builder.
     fn pass_jump(&mut self, ctx: &mut Ctx, b: &mut Brain, i: usize) -> bool {
-        if self.pass_timer != 0 {
+        if self.pass_timer > 0 {
             self.pass_timer -= 1;
             return false;
         }

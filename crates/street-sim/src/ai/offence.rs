@@ -1301,7 +1301,7 @@ impl Drive {
         if self.committed {
             self.avoid = 0;
             b.face_point(ctx, i, ctx.goal(ctx.team(i)), 3, 0);
-        } else if self.timer == 0 {
+        } else if self.timer <= 0 {
             self.timer = 6; // fps × 0.1
             self.avoid = self.juke_or_avoid(ctx, b, i);
         } else {
@@ -1792,7 +1792,7 @@ impl KeepAway {
             return;
         }
         let span = (60.0 * f32::from_bits(0x3ecc_cccd)) as i32;
-        if self.timer == 0 {
+        if self.timer <= 0 {
             self.timer = span;
         } else {
             self.timer -= 1;
@@ -1949,7 +1949,7 @@ impl PostUp {
         }
         if self.count != 0 {
             self.avoid = 1;
-        } else if self.timer == 0 {
+        } else if self.timer <= 0 {
             self.timer = (60.0 * f32::from_bits(0x3dcc_cccd)) as i32;
             self.avoid = self.avoid_mode(ctx, b, i);
         } else {

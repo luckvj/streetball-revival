@@ -5,6 +5,17 @@ its version's part.
 
 ## Unreleased
 
+- **Fix AI queue retirement, varint/state bounds, handler team guards, and `GoalTend` safety (`street-sim/src/ai/{mod,defence,fastbreak,loose,offence,playbook,plays,spots,team}.rs`).**
+  Stopped re-inserting finished front nodes in `run_player`; rejected 5-byte
+  varint overflow in `State::decode`; validated `LooseBall::mode`,
+  `Defense::{samples,ring,timers}`, `FastBreak::respot`,
+  `Drive`/`KeepAway`/`PostUp` timers, and `fast_break.flip` in `Act::valid` /
+  `Coach::valid`; switched decrement timer checks to `<= 0`/`> 0`; returned
+  immediately after `PostCut` pushes `PostPause`; guarded `POST_CUT`
+  `self.invalid`, `has_ball(h)`, and `h != s`; reset `Playbook::shot_wait` in
+  `start()`; guarded `handler()` team membership in `playbook`/`spots`; and
+  guarded/clamped/saturated `GoalTend` timing math.
+
 - **Harden rendering bounds, effects, story preparation, save load/reset, and menu state (`street-game/{art,ballfx,banner,boot,bracket_view,head_turn,loading,main,menu,movie,prompts,roster,school,screen_fx,sony_hid,squeak,story,trails,transition}.rs`).**
   Made `roster` reload/`with_save`, `school::prepare`, and `story::prepare` /
   `prepare_league` atomic; capped/deduplicated `screen_fx::queue`, ignored

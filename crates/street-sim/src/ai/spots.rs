@@ -704,11 +704,11 @@ impl PostCut {
             self.done = true;
             let p = PostPause::new(ctx);
             b.push(Act::PostPause(p));
-        } else {
-            b.move_to(ctx, i, self.spot, self.level as usize, 1);
-            if self.level == 3 {
-                b.sprint(ctx, i);
-            }
+            return;
+        }
+        b.move_to(ctx, i, self.spot, self.level as usize, 1);
+        if self.level == 3 {
+            b.sprint(ctx, i);
         }
         if i32::from(b.age) <= 42 || !ctx.closing_on_ball(i) {
             return;
@@ -868,7 +868,7 @@ impl PostPause {
             self.done = true;
             return;
         }
-        if self.set_pick_call(ctx, b) {
+        if self.set_pick_call(ctx, b, i) {
             b.push(Act::SetPick(SetPick::new(ctx, true)));
             self.done = true;
             return;
@@ -888,11 +888,11 @@ impl PostPause {
     /// (`FUN_00113f38`) `fps × 2.5` frames in, the holder within 35.75 of
     /// the rim (`FUN_0017dd10`) with his defender (`FUN_0017f238`) within
     /// 15 of him.
-    pub(super) fn set_pick_call(&self, ctx: &Ctx, b: &Brain) -> bool {
+    pub(super) fn set_pick_call(&self, ctx: &Ctx, b: &Brain, i: usize) -> bool {
         if ctx.w.lesson == Some(15) || !self.early || i32::from(b.age) < 150 {
             return false;
         }
-        let Some(h) = ctx.w.handler() else {
+        let Some(h) = ctx.w.handler().filter(|&h| ctx.team(h) == ctx.team(i)) else {
             return false;
         };
         ctx.hoop_dist(h) < 35.75 && defender(ctx, h).is_some_and(|d| ctx.between(h, d) <= 15.0)
@@ -907,7 +907,10 @@ pub(super) fn pick_off_ball_call(ctx: &Ctx, i: usize) -> bool {
     if ctx.w.lesson == Some(15) {
         return false;
     }
-    let (Some(t), Some(h)) = (ctx.third_man(i), ctx.w.handler()) else {
+    let (Some(t), Some(h)) = (
+        ctx.third_man(i),
+        ctx.w.handler().filter(|&h| ctx.team(h) == ctx.team(i)),
+    ) else {
         return false;
     };
     let p = ctx.pos(t);
@@ -938,7 +941,7 @@ pub(super) fn pick_off_ball_call(ctx: &Ctx, i: usize) -> bool {
 /// the middle in x, on it the holder's angle about the rim over 341 or
 /// under 0xab.
 fn lob_ready(ctx: &Ctx, i: usize, hold: i32) -> bool {
-    let Some(h) = ctx.w.handler() else {
+    let Some(h) = ctx.w.handler().filter(|&h| ctx.team(h) == ctx.team(i)) else {
         return false;
     };
     if 0 < hold && (defended(ctx, i, 6.5, 1.0) || 48 < hold) {

@@ -126,6 +126,7 @@ impl Playbook {
         }
         self.human_wait = 60;
         self.shot_timer = 0;
+        self.shot_wait = 0;
         self.shot_hold = 0;
         self.pick = -1;
         self.pick_wait = 0;
@@ -492,7 +493,7 @@ pub(super) fn update(ctx: &mut Ctx, pb: &mut Playbook, brains: &mut [Brain], tea
         // wait over, the first teammate placed for one (`FUN_0012abe0`)
         // sets a pick for the person (`FUN_0012b0c0`); in the Pick lesson
         // (game vt+0xb4 0xf, `0x128130`) the play ends instead.
-        if let Some(h) = ctx.w.handler()
+        if let Some(h) = ctx.w.handler().filter(|&h| ctx.team(h) == team)
             && !pick_under_way(ctx, brains, team)
             && pb.human_wait == 0
         {
@@ -600,7 +601,7 @@ fn pick_placed(ctx: &Ctx, pb: &Playbook, h: usize, j: usize) -> bool {
 /// 27.75), the third man goes to the perimeter, and the side may not call
 /// another for a second (`[0x27]`).
 fn pick_call(ctx: &mut Ctx, pb: &mut Playbook, brains: &mut [Brain], team: usize, s: usize) {
-    let Some(h) = ctx.w.handler() else {
+    let Some(h) = ctx.w.handler().filter(|&h| ctx.team(h) == team) else {
         return;
     };
     if !ctx.human[team] {
@@ -626,7 +627,7 @@ fn pick_call(ctx: &mut Ctx, pb: &mut Playbook, brains: &mut [Brain], team: usize
 /// paint, or a pick already under way) the call is cancelled: everyone to
 /// the perimeter, and no call for `fps × 0.6` frames.
 pub(super) fn call(ctx: &mut Ctx, pb: &mut Playbook, brains: &mut [Brain], team: usize) {
-    let Some(h) = ctx.w.handler() else {
+    let Some(h) = ctx.w.handler().filter(|&h| ctx.team(h) == team) else {
         return;
     };
     let squad = ctx.squad(team);

@@ -93,7 +93,7 @@ impl FastBreak {
             }
             return;
         }
-        if self.respot == 0 || dist(ctx.pos(i), self.spot) < 1.0 {
+        if self.respot <= 0 || dist(ctx.pos(i), self.spot) < 1.0 {
             self.choose(ctx, b, i);
             self.respot = 30; // fps × 0.5
         } else {

@@ -255,15 +255,25 @@ impl Act {
             | Act::Pause(_)
             | Act::PerimPause(_)
             | Act::DriftUpCourt(_)
-            | Act::LooseBall(_)
             | Act::LessonHold(_)
             | Act::LessonJuke(_) => true,
+            Act::LooseBall(a) => (0..=3).contains(&a.mode),
             Act::Pass(a) => idx(a.to),
-            Act::Drive(a) => f(a.reach) && f2(a.target),
+            Act::Drive(a) => f(a.reach) && f2(a.target) && a.timer >= 0,
             Act::Iso(a) => idx(a.defender) && f(a.margin) && f2(a.spot),
-            Act::Defense(a) => idx(a.man) && idx(a.help) && idx(a.shooter) && lvl(a.level),
+            Act::Defense(a) => {
+                idx(a.man)
+                    && idx(a.help)
+                    && idx(a.shooter)
+                    && lvl(a.level)
+                    && (0..i32::MAX - 1).contains(&a.samples)
+                    && a.ring.valid(f)
+                    && a.gamble_timer >= 0
+                    && a.press_timer >= 0
+                    && a.pass_timer >= 0
+            }
             Act::PrepareRebound(a) => f2(a.spot) && lvl(a.level),
-            Act::FastBreak(a) => f2(a.spot),
+            Act::FastBreak(a) => f2(a.spot) && a.respot >= 0,
             Act::CutMove(a) => f2(a.spot) && f(a.radius) && f2(a.mid),
             Act::PostCut(a) => f2(a.spot) && lvl(a.level),
             Act::PostPause(a) => f2(a.at),
@@ -291,8 +301,8 @@ impl Act {
                     && f2(a.pause.step)
             }
             Act::PickOffBall(a) => idx(a.man) && idx(a.defender) && lvl(a.level),
-            Act::KeepAway(a) => f2(a.spot),
-            Act::PostUp(a) => f(a.near) && f(a.far),
+            Act::KeepAway(a) => f2(a.spot) && a.timer >= 0,
+            Act::PostUp(a) => f(a.near) && f(a.far) && a.timer >= 0,
             Act::Feeder(a) => idx(a.partner) && f2(a.spot),
             Act::TrickPass(a) => idx(a.to),
         }
@@ -900,7 +910,7 @@ impl State {
             loop {
                 let byte = *bytes.get(at).ok_or("AI state cut short")?;
                 at += 1;
-                if shift > 28 {
+                if shift > 28 || (shift == 28 && byte & 0xf0 != 0) {
                     return Err("AI varint too long".into());
                 }
                 z |= u32::from(byte & 0x7f) << shift;
@@ -1366,8 +1376,8 @@ fn run_player(ctx: &mut Ctx, b: &mut Brain, i: usize) {
             b.age = node.age;
             node.act.update(ctx, b, i);
             b.age = 0;
+            b.queue.insert(0, node);
         }
-        b.queue.insert(0, node);
     }
     b.updating = false;
     b.prev = b.pad.buttons;

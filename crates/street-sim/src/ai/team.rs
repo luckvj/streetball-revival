@@ -103,6 +103,7 @@ impl Coach {
             && (-1..16).contains(&self.playbook.forced)
             && (-1..16).contains(&self.playbook.play.kind)
             && (0..=5).contains(&self.holder)
+            && (0..=1).contains(&self.fast_break.flip)
     }
 }
 

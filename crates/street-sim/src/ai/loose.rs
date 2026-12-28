@@ -578,10 +578,10 @@ impl GoalTend {
         let far = dist(self.spot, [ball[0], ball[2]]);
         let v = ctx.w.ball.velocity;
         let speed = crate::math::len(v[0], v[2]) / 60.0;
-        self.left = if 0.0 < speed {
-            let t = (far / speed) as i32;
+        self.left = if speed > 1e-4 && far.is_finite() {
+            let t = (far / speed).clamp(0.0, i32::MAX as f32) as i32;
             let r = ctx.rand();
-            t - ((r % 6) as i32 - 2)
+            t.saturating_sub((r % 6) as i32 - 2)
         } else {
             0
         };
@@ -593,8 +593,8 @@ impl GoalTend {
 
     pub fn update(&mut self, ctx: &mut Ctx, b: &mut Brain, i: usize) {
         let d = dist(ctx.pos(i), self.spot);
-        self.left -= 1;
-        if d < 5.0 && self.left - 20 < 1 {
+        self.left = self.left.saturating_sub(1);
+        if d < 5.0 && self.left <= 20 {
             if 10 < self.left {
                 super::offence::build(ctx, b, i, bits::BLOCK);
             }

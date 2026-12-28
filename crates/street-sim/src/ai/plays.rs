@@ -391,12 +391,15 @@ impl Play {
                 self.invalid || ctx.game.ball == 5 || 420 < age || self.get(V34) < self.get(V30)
             }
             // `FUN_00120bc0`.
-            kind::POST_CUT => match holder(ctx, team) {
-                Some(o) if id(Some(o)) != self.star => {
-                    self.get(V2C) != 0 || id(Some(o)) != self.handler
-                }
-                _ => false,
-            },
+            kind::POST_CUT => {
+                self.invalid
+                    || match holder(ctx, team) {
+                        Some(o) if id(Some(o)) != self.star => {
+                            self.get(V2C) != 0 || id(Some(o)) != self.handler
+                        }
+                        _ => false,
+                    }
+            }
             // `FUN_0011b460`.
             kind::ALLEY_OOP => self.invalid || self.star < 0,
             _ => true,
@@ -1879,8 +1882,10 @@ impl Play {
             return;
         };
         if self.age == 2 {
-            let a = pass(ctx, h, Some(s));
-            brains[h].replace(ctx, h, a);
+            if ctx.has_ball(h) && h != s {
+                let a = pass(ctx, h, Some(s));
+                brains[h].replace(ctx, h, a);
+            }
         } else if self.get(V28) == 0 && ctx.has_ball(s) {
             self.set(V28, 1);
             let d = Drive::new(ctx, s);

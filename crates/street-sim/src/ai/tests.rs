@@ -277,7 +277,7 @@ fn the_post_man_sets_a_pick_once_the_window_stands_long_enough() {
                 age,
                 ..Default::default()
             };
-            pause.set_pick_call(ctx, &b)
+            pause.set_pick_call(ctx, &b, 2)
         })
         .0
     };
@@ -2516,4 +2516,163 @@ fn computer_pick_press_updates_wanted_facing_from_moving_stick() {
     assert_ne!(pad_angle, 100);
     assert_eq!(crate::timing::facing_word(w.players[1].wanted), pad_angle);
     assert_eq!(crate::timing::facing_word(w.players[1].course), pad_angle);
+}
+
+#[test]
+fn run_player_does_not_reinsert_finished_front_node() {
+    let w = three_on_three(1);
+    let mut b = Brain {
+        queue: vec![
+            Node {
+                act: Act::Pause(offball::Pause::new(0)),
+                started: false,
+                age: 0,
+            },
+            Node {
+                act: Act::Pause(offball::Pause::new(10)),
+                started: false,
+                age: 0,
+            },
+        ],
+        ..Default::default()
+    };
+    with_ctx(&w, |ctx| run_player(ctx, &mut b, 0));
+    assert_eq!(b.queue.len(), 1);
+    assert_eq!(name(&b.queue[0].act), "wait");
+}
+
+#[test]
+fn state_decode_rejects_overlong_five_byte_varint() {
+    let err = State::decode(&[0x80, 0x80, 0x80, 0x80, 0x10]).unwrap_err();
+    assert_eq!(err, "AI varint too long");
+}
+
+#[test]
+fn act_and_coach_validation_reject_bad_timers_modes_ring_and_flip() {
+    assert!(
+        !Act::LooseBall(loose::LooseBall {
+            mode: 4,
+            ..Default::default()
+        })
+        .valid(6)
+    );
+    assert!(
+        !Act::FastBreak(fastbreak::FastBreak {
+            respot: -1,
+            ..Default::default()
+        })
+        .valid(6)
+    );
+    assert!(
+        !Act::Drive(offence::Drive {
+            timer: -1,
+            ..Default::default()
+        })
+        .valid(6)
+    );
+    assert!(
+        !Act::KeepAway(offence::KeepAway {
+            timer: -1,
+            ..Default::default()
+        })
+        .valid(6)
+    );
+    assert!(
+        !Act::PostUp(offence::PostUp {
+            timer: -1,
+            ..Default::default()
+        })
+        .valid(6)
+    );
+    let mut def = defence::Defense {
+        samples: -1,
+        ..Default::default()
+    };
+    assert!(!Act::Defense(def).valid(6));
+    def.samples = i32::MAX - 1;
+    assert!(!Act::Defense(def).valid(6));
+    def.samples = 0;
+    def.gamble_timer = -1;
+    assert!(!Act::Defense(def).valid(6));
+    def.gamble_timer = 0;
+    def.press_timer = -1;
+    assert!(!Act::Defense(def).valid(6));
+    def.press_timer = 0;
+    def.pass_timer = -1;
+    assert!(!Act::Defense(def).valid(6));
+    let mut words = Vec::new();
+    defence::Ring::default().put(&mut words);
+    words[0] = 2e5_f32.to_bits();
+    let bad_ring = defence::Ring::get(&mut Reader::new(&words)).unwrap();
+    def.pass_timer = 0;
+    def.ring = bad_ring;
+    assert!(!Act::Defense(def).valid(6));
+    let mut coach = Coach::new(0);
+    coach.fast_break.flip = 2;
+    assert!(!coach.valid(6));
+}
+
+#[test]
+fn post_cut_returns_after_pushing_post_pause_when_already_at_spot() {
+    let mut w = front_court(4);
+    w.players[2].position = [10.0, 5.0];
+    let mut cut = spots::PostCut {
+        spot: [10.0, 5.0],
+        again: true,
+        level: 2,
+        ..Default::default()
+    };
+    let mut b = Brain {
+        age: 50,
+        ..Default::default()
+    };
+    with_ctx(&w, |ctx| cut.update(ctx, &mut b, 2));
+    assert!(cut.done);
+    assert_eq!(b.queue.len(), 1);
+    assert_eq!(name(&b.queue[0].act), "post pause");
+}
+
+#[test]
+fn post_cut_play_invalid_and_opponent_handler_guards() {
+    let mut w = front_court(4);
+    w.ball.state = BallState::Held(3);
+    w.possession = 1;
+    let mut pb = playbook::Playbook::new();
+    let mut brains = vec![Brain::default(); 6];
+    let p = plays::Play {
+        kind: plays::kind::POST_CUT,
+        invalid: true,
+        ..Default::default()
+    };
+    assert!(with_ctx(&w, |ctx| p.done(ctx, &brains, 0)).0);
+    assert!(!with_ctx(&w, |ctx| spots::pick_off_ball_call(ctx, 2)).0);
+    let ok = with_ctx(&w, |ctx| {
+        let pause = spots::PostPause::new(ctx);
+        let b = Brain {
+            age: 150,
+            ..Default::default()
+        };
+        pause.set_pick_call(ctx, &b, 2)
+    })
+    .0;
+    assert!(!ok);
+    with_ctx(&w, |ctx| playbook::call(ctx, &mut pb, &mut brains, 0));
+    assert!(brains[..3].iter().all(|b| b.queue.is_empty()));
+}
+
+#[test]
+fn playbook_start_resets_shot_wait_and_goal_tend_guards_bounds() {
+    let mut w = front_court(4);
+    w.ball.velocity = [1e-6, 0.0, 0.0];
+    let mut pb = playbook::Playbook::new();
+    pb.shot_wait = 99;
+    with_ctx(&w, |ctx| pb.start(ctx, 0));
+    assert_eq!(pb.shot_wait, 0);
+    let mut gt = loose::GoalTend::default();
+    with_ctx(&w, |ctx| gt.enter(ctx));
+    assert_eq!(gt.left, 0);
+    gt.left = i32::MIN;
+    let mut b = Brain::default();
+    with_ctx(&w, |ctx| gt.update(ctx, &mut b, 0));
+    assert_eq!(gt.left, i32::MIN);
 }
