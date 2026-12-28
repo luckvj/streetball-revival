@@ -273,7 +273,9 @@ fn check_world(
                 if !raw.is_finite() || !(0..=max).contains(&v) {
                     out.push(format!("{who}: {name} {v} is outside 0..={max}"));
                 }
-                total += v;
+                if raw.is_finite() {
+                    total = total.saturating_add(v);
+                }
             }
             if total > cap {
                 out.push(format!(
@@ -333,7 +335,7 @@ fn check_world(
             let value = world_rating(p, rating);
             let own = r.ratings[rating];
             let expect = (f32::from(own) / 99.0).clamp(0.0, 1.0);
-            if (value - expect).abs() > 1e-5 {
+            if !value.is_finite() || (value - expect).abs() > 1e-5 {
                 out.push(format!(
                     "{who}: {name} {:.1} in the world, the record's {own}",
                     value * 99.0
@@ -348,7 +350,7 @@ fn check_world(
             ));
         }
         let expect = reach_for_height(f32::from(r.height_in));
-        if (p.ratings.reach - expect).abs() > 1e-4 {
+        if !p.ratings.reach.is_finite() || (p.ratings.reach - expect).abs() > 1e-4 {
             out.push(format!(
                 "{who}: reach {} in the world, a {} in player's is {expect}",
                 p.ratings.reach, r.height_in
@@ -882,5 +884,39 @@ mod tests {
             }),
             "{why:?}"
         );
+    }
+
+    #[test]
+    fn non_finite_ratings_and_reach_are_rejected_without_overflow() {
+        // Unknown record with Inf ratings must not overflow i32.
+        let mut unknown = MatchSetup::standard(Default::default(), 1);
+        unknown.world.players[0].ratings.power = f32::INFINITY;
+        unknown.world.players[0].ratings.handles = f32::INFINITY;
+        unknown.world.players[0].ratings.dunks = f32::NEG_INFINITY;
+        let why = check_setup(&unknown, &Known::default())
+            .unwrap_err()
+            .reasons();
+        assert!(why.iter().any(|w| w.contains("power")), "{why:?}");
+        assert!(why.iter().any(|w| w.contains("handles")), "{why:?}");
+        assert!(why.iter().any(|w| w.contains("dunks")), "{why:?}");
+
+        // Known record must reject NaN rating and NaN reach.
+        let lineup: Vec<Player> = (0..6).map(|k| record(k, 60, 78)).collect();
+        let mut s = setup(&lineup);
+        s.roster_data = packed(&lineup, Vec::new());
+
+        let mut nan_rating = s.clone();
+        nan_rating.world.players[0].ratings.power = f32::NAN;
+        let why = check_setup(&nan_rating, &Known::default())
+            .unwrap_err()
+            .reasons();
+        assert!(why.iter().any(|w| w.contains("power")), "{why:?}");
+
+        let mut nan_reach = s;
+        nan_reach.world.players[0].ratings.reach = f32::NAN;
+        let why = check_setup(&nan_reach, &Known::default())
+            .unwrap_err()
+            .reasons();
+        assert!(why.iter().any(|w| w.contains("reach")), "{why:?}");
     }
 }

@@ -14,8 +14,14 @@ pub fn render(c: &Character, neck: [f32; 3], head: [f32; 3], size: u32) -> Optio
     let (_, hi) = c.bounds()?;
     let top = hi[1];
     let bottom = neck[1] - (top - neck[1]) * 0.25;
+    if !top.is_finite() || !bottom.is_finite() || !head[0].is_finite() {
+        return None;
+    }
     let span = (top - bottom).max(1e-3) * 1.08;
     let centre = [head[0], (top + bottom) / 2.0];
+    if !span.is_finite() || !centre[1].is_finite() {
+        return None;
+    }
     let s = size as usize;
     let pixels = s.checked_mul(s)?;
     let byte_len = pixels.checked_mul(4)?;
@@ -41,7 +47,7 @@ pub fn render(c: &Character, neck: [f32; 3], head: [f32; 3], size: u32) -> Optio
             let p = v.map(|i| project(m.positions[i]));
             let area = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1])
                 - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1]);
-            if area.abs() < 1e-9 {
+            if !area.is_finite() || area.abs() < 1e-9 {
                 continue;
             }
             let lo_x = p.iter().map(|q| q[0]).fold(f32::MAX, f32::min).max(0.0) as usize;
@@ -58,12 +64,12 @@ pub fn render(c: &Character, neck: [f32; 3], head: [f32; 3], size: u32) -> Optio
                     let w1 =
                         ((p[2][0] - fx) * (p[0][1] - fy) - (p[0][0] - fx) * (p[2][1] - fy)) / area;
                     let w2 = 1.0 - w0 - w1;
-                    if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                    if !(w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0) {
                         continue;
                     }
                     let z = w0 * p[0][2] + w1 * p[1][2] + w2 * p[2][2];
                     let at = y * s + x;
-                    if z <= depth[at] {
+                    if !z.is_finite() || z <= depth[at] {
                         continue;
                     }
                     let mut colour = [190.0f32, 190.0, 190.0];
@@ -164,5 +170,59 @@ mod tests {
         assert!(super::render(&c, [0.0, 0.5, 0.0], [0.0, 1.0, 0.0], 0).is_none());
         let px = super::render(&c, [0.0, 0.5, 0.0], [0.0, 1.0, 0.0], 16).unwrap();
         assert_eq!(px[(8 * 16 + 8) * 4 + 3], 255);
+    }
+
+    #[test]
+    fn non_finite_span_and_vertices_are_rejected() {
+        let valid = Character {
+            id: "t:a".into(),
+            name: "A".into(),
+            height_in: None,
+            skeleton: Skeleton::default(),
+            meshes: vec![Mesh {
+                name: "m".into(),
+                positions: vec![[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 2.0, 0.0]],
+                normals: vec![[0.0, 0.0, 1.0]; 3],
+                indices: vec![0, 1, 2],
+                ..Mesh::default()
+            }],
+            textures: Vec::new(),
+            notes: Vec::new(),
+        };
+        assert!(super::render(&valid, [0.0, f32::NAN, 0.0], [0.0, 1.0, 0.0], 16).is_none());
+        assert!(
+            super::render(&valid, [0.0, f32::NEG_INFINITY, 0.0], [0.0, 1.0, 0.0], 16).is_none()
+        );
+        assert!(super::render(&valid, [0.0, 0.5, 0.0], [f32::NAN, 1.0, 0.0], 16).is_none());
+
+        // A NaN-z triangle and a NaN-xy triangle must not draw or poison depth before a valid triangle.
+        let mixed = Character {
+            id: "t:b".into(),
+            name: "B".into(),
+            height_in: None,
+            skeleton: Skeleton::default(),
+            meshes: vec![Mesh {
+                name: "m".into(),
+                positions: vec![
+                    [-1.0, 0.0, f32::NAN],
+                    [1.0, 0.0, f32::NAN],
+                    [0.0, 2.0, f32::NAN],
+                    [f32::NAN, 0.0, 1.0],
+                    [1.0, 0.0, 1.0],
+                    [0.0, 2.0, 1.0],
+                    [-1.0, 0.0, -0.5],
+                    [1.0, 0.0, -0.5],
+                    [0.0, 2.0, -0.5],
+                ],
+                normals: vec![[0.0, 0.0, 1.0]; 9],
+                indices: vec![0, 1, 2, 3, 4, 5, 6, 7, 8],
+                ..Mesh::default()
+            }],
+            textures: Vec::new(),
+            notes: Vec::new(),
+        };
+        let px = super::render(&mixed, [0.0, 0.5, 0.0], [0.0, 1.0, 0.0], 16).unwrap();
+        assert_eq!(px[(8 * 16 + 8) * 4 + 3], 255);
+        assert_eq!(px[3], 0);
     }
 }

@@ -84,6 +84,9 @@ pub struct Playing {
 /// The native circle uses 1024 units (0x400). If heading delta exceeds 22 units (~7.7 degrees),
 /// outgoing root rotation is pre-compensated by rotating around Y by the heading delta.
 pub fn quantized_heading_correction(old_heading: f32, new_heading: f32) -> Option<Quat> {
+    if !old_heading.is_finite() || !new_heading.is_finite() {
+        return None;
+    }
     let two_pi = 2.0 * std::f32::consts::PI;
     let to_quant = |h: f32| -> i32 {
         let norm = (h % two_pi + two_pi) % two_pi;
@@ -168,10 +171,12 @@ impl Animator {
         new_heading: Option<f32>,
         restart: bool,
     ) {
+        let new_heading = new_heading.filter(|h| h.is_finite());
         if !restart && Arc::ptr_eq(&self.current.clip, clip) && self.current.mirrored == mirrored {
             if let Some(h) = new_heading {
                 self.last_heading = h;
             }
+            self.end_tail();
             return;
         }
         let comp = new_heading.and_then(|h| {
@@ -248,6 +253,9 @@ impl Animator {
     /// for a blend whose clock is somebody else's (an actor's animation
     /// channel on the simulation's updates). Nothing without a fade.
     pub fn set_fade_progress(&mut self, t: f32) {
+        if !t.is_finite() {
+            return;
+        }
         if let Some((_, progress, _)) = &mut self.previous {
             *progress = t.clamp(0.0, 1.0);
         }
@@ -263,8 +271,13 @@ impl Animator {
     /// upper body) by `weight`, while the first channel's clip (the
     /// current one) poses the root and the legs. Set every frame it runs.
     pub fn set_tail(&mut self, from: Playing, weight: f32) {
+        let weight = if weight.is_finite() {
+            weight.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         self.lower = Some(self.current.clone());
-        self.previous = Some((from, weight.clamp(0.0, 1.0), None));
+        self.previous = Some((from, weight, None));
         self.fade_seconds = f32::MAX;
         self.tail = true;
     }
@@ -928,5 +941,79 @@ mod tests {
         animator.play(&clip_b, 0.1, false);
         assert!(!animator.tail);
         assert!(animator.lower.is_none());
+    }
+
+    #[test]
+    fn non_finite_headings_and_blend_weights_are_guarded() {
+        let clip_a = Arc::new(Clip {
+            name: "a".into(),
+            states: vec![0; 10],
+            rotations: anim::Rotations {
+                bones: vec![0],
+                frames: vec![vec![Quat::IDENTITY.to_array()]; 10],
+            },
+            native_interpolation: None,
+            root: None,
+            channel_of: HashMap::from([(0, 0)]),
+        });
+        let clip_b = Arc::new(Clip {
+            name: "b".into(),
+            states: vec![0; 10],
+            rotations: anim::Rotations {
+                bones: vec![0],
+                frames: vec![vec![Quat::IDENTITY.to_array()]; 10],
+            },
+            native_interpolation: None,
+            root: None,
+            channel_of: HashMap::from([(0, 0)]),
+        });
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(quantized_heading_correction(bad, 0.0), None);
+            assert_eq!(quantized_heading_correction(0.0, bad), None);
+        }
+
+        let mut animator = Animator::new(clip_a.clone());
+        animator.last_heading = 0.5;
+        animator.set_tail(animator.current.clone(), f32::NAN);
+        assert_eq!(animator.previous.as_ref().unwrap().1, 1.0);
+        animator.set_tail(animator.current.clone(), f32::NEG_INFINITY);
+        assert_eq!(animator.previous.as_ref().unwrap().1, 1.0);
+        animator.set_tail(animator.current.clone(), 0.4);
+        assert_eq!(animator.previous.as_ref().unwrap().1, 0.4);
+
+        animator.set_fade_progress(f32::NAN);
+        assert_eq!(animator.previous.as_ref().unwrap().1, 0.4);
+        animator.set_fade_progress(f32::INFINITY);
+        assert_eq!(animator.previous.as_ref().unwrap().1, 0.4);
+        animator.set_fade_progress(1.5);
+        assert_eq!(animator.previous.as_ref().unwrap().1, 1.0);
+
+        // Same-clip early return ignores non-finite heading and ends active tail.
+        animator.play_with_mirror_and_heading_restart(
+            &clip_a,
+            0.1,
+            false,
+            true,
+            false,
+            Some(f32::NAN),
+            false,
+        );
+        assert_eq!(animator.last_heading, 0.5);
+        assert!(!animator.tail);
+        assert!(animator.lower.is_none());
+        assert!(!animator.fading());
+
+        // Switching clips also refuses to store non-finite heading.
+        animator.play_with_mirror_and_heading_restart(
+            &clip_b,
+            0.1,
+            false,
+            true,
+            false,
+            Some(f32::INFINITY),
+            false,
+        );
+        assert_eq!(animator.last_heading, 0.5);
     }
 }

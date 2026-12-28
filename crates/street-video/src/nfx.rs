@@ -18,7 +18,7 @@ pub struct Movie {
 
 impl Movie {
     pub fn parse(data: &[u8]) -> Result<Self> {
-        let mut video = Vec::with_capacity(data.len());
+        let mut video = Vec::new();
         let mut audio = Vec::new();
         let mut pos = 0;
         while pos + 8 <= data.len() {
@@ -59,5 +59,19 @@ mod tests {
         let mut data = b"MPCh".to_vec();
         data.extend_from_slice(&u32::MAX.to_le_bytes());
         assert!(Movie::parse(&data).is_err());
+    }
+
+    #[test]
+    fn parses_valid_video_and_audio_chunks() {
+        let mut data = Vec::new();
+        data.extend_from_slice(b"MPCh");
+        data.extend_from_slice(&(12u32).to_le_bytes());
+        data.extend_from_slice(&[1, 2, 3, 4]);
+        data.extend_from_slice(b"SCHl");
+        data.extend_from_slice(&(10u32).to_le_bytes());
+        data.extend_from_slice(&[9, 8]);
+        let movie = Movie::parse(&data).unwrap();
+        assert_eq!(movie.video, vec![1, 2, 3, 4]);
+        assert_eq!(movie.audio.unwrap(), b"SCHl\x0a\x00\x00\x00\x09\x08");
     }
 }

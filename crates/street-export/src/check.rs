@@ -66,11 +66,13 @@ pub fn created_player(template: &Player, b: &CreatedBaller) -> Player {
     p.first_name.clone_from(&b.first_name);
     p.last_name.clone_from(&b.last_name);
     p.female = b.female;
-    p.build = i16::from(b.build);
+    let build = b.build.min(5);
+    let weight_lb = b.weight_lb.min(i16::MAX as u16) as i16;
+    p.build = i16::from(build);
     p.height_in = i16::from(b.height_in);
     p.model_height_in = i16::from(b.height_in);
-    p.weight_lb = b.weight_lb as i16;
-    p.model_weight_lb = b.weight_lb as i16;
+    p.weight_lb = weight_lb;
+    p.model_weight_lb = weight_lb;
     p.look = i16::from(b.look);
     p.hair_style = i16::from(b.hair_style);
     p.hair_color = i16::from(b.hair_color);
@@ -80,7 +82,7 @@ pub fn created_player(template: &Player, b: &CreatedBaller) -> Player {
         i16::from(b.facial_hair_style)
     };
     p.facial_hair_color = i16::from(b.facial_hair_color);
-    p.clothing = i16::from(b.clothing) | (i16::from(b.clothing_variant) << 14);
+    p.clothing = i16::from(b.clothing) | (i16::from(b.clothing_variant.min(2)) << 14);
     p.shoes = i16::from(b.shoes);
     p.portrait = i16::from(b.icon.min(6));
     for (k, &rating) in SKILLS.iter().enumerate() {
@@ -91,7 +93,7 @@ pub fn created_player(template: &Player, b: &CreatedBaller) -> Player {
         .position(|&r| b.skills[0] <= r)
         .unwrap_or(6);
     p.ratings[1] = [0, 10, 20, 40, 60, 80, 90][bar];
-    p.ratings[8] = [85, 75, 65, 55, 80, 70][usize::from(b.build.min(5))];
+    p.ratings[8] = [85, 75, 65, 55, 80, 70][usize::from(build)];
     let f = street_assets::roster_share::fields_of(&p);
     street_assets::roster_share::with_fields(p, f)
 }
@@ -244,5 +246,22 @@ mod tests {
         assert_eq!(p.fields[14], 5);
         assert_eq!(p.fields[38], 7);
         assert_eq!(p.fields[8], 79);
+    }
+
+    #[test]
+    fn created_player_clamps_build_weight_and_clothing_variant() {
+        let b = CreatedBaller {
+            build: 255,
+            weight_lb: u16::MAX,
+            clothing: 12,
+            clothing_variant: 255,
+            ..Default::default()
+        };
+        let p = created_player(&street_assets::roster_share::blank(234), &b);
+        assert_eq!(p.build, 5);
+        assert_eq!(p.weight_lb, i16::MAX);
+        assert_eq!(p.model_weight_lb, i16::MAX);
+        assert_eq!(p.clothing as u16, 12u16 | (2u16 << 14));
+        assert_eq!(p.ratings[8], 70);
     }
 }

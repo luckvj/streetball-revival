@@ -16,12 +16,16 @@ use bevy::{
 
 pub const DEFAULT_ISO: &str = "game.iso";
 
+fn non_empty_iso(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    value.filter(|p| !p.is_empty()).map(PathBuf::from)
+}
+
 /// The disc image: `$STREET_ISO`, else [`DEFAULT_ISO`] in the current
 /// folder, the program's folder or a parent of either, else any disc image
 /// there that is the US the original game (whatever its file is called).
 pub fn find_iso() -> Result<PathBuf, String> {
-    if let Some(p) = std::env::var_os("STREET_ISO") {
-        return Ok(p.into());
+    if let Some(p) = non_empty_iso(std::env::var_os("STREET_ISO")) {
+        return Ok(p);
     }
     let mut folders: Vec<PathBuf> = Vec::new();
     let starts = [
@@ -272,5 +276,15 @@ mod tests {
         let after = *app.world().get::<Transform>(sun).unwrap();
         assert_eq!(after.translation, initial.translation);
         assert!(after.translation.is_finite());
+    }
+
+    #[test]
+    fn non_empty_iso_ignores_empty_env_value() {
+        assert_eq!(non_empty_iso(None), None);
+        assert_eq!(non_empty_iso(Some(std::ffi::OsString::new())), None);
+        assert_eq!(
+            non_empty_iso(Some(std::ffi::OsString::from("disc.iso"))),
+            Some(PathBuf::from("disc.iso"))
+        );
     }
 }

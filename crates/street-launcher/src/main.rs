@@ -367,10 +367,14 @@ fn build_game_command(
         command.arg("--portable");
         command.arg("--save").arg(dir.join(SAVE_FILE));
     }
-    if let Some(dir) = game.parent() {
+    if let Some(dir) = game.parent().filter(|d| !d.as_os_str().is_empty()) {
         command.current_dir(dir);
     }
     command
+}
+
+fn accepts_drop(stage: Stage) -> bool {
+    stage != Stage::Starting
 }
 
 impl Launcher {
@@ -484,7 +488,9 @@ impl eframe::App for Launcher {
                 .filter_map(|f| f.path.clone())
                 .collect()
         });
-        if let Some(path) = dropped.into_iter().next() {
+        if accepts_drop(self.stage)
+            && let Some(path) = dropped.into_iter().next()
+        {
             self.take_disc(path);
         }
         if self
@@ -1230,5 +1236,28 @@ mod tests {
             "expected absolute path, got {passed:?}"
         );
         assert!(passed.ends_with(Path::new("discs").join("game.iso")));
+    }
+
+    #[test]
+    fn bare_game_path_leaves_current_dir_unset_and_starting_ignores_drops() {
+        let bare = build_game_command(
+            Path::new("street-game.exe"),
+            Path::new("discs/game.iso"),
+            DisplayChoice::Auto,
+            None,
+        );
+        assert_eq!(bare.get_current_dir(), None);
+
+        let nested = build_game_command(
+            Path::new("bin/street-game.exe"),
+            Path::new("discs/game.iso"),
+            DisplayChoice::Auto,
+            None,
+        );
+        assert_eq!(nested.get_current_dir(), Some(Path::new("bin")));
+
+        assert!(accepts_drop(Stage::Locate));
+        assert!(accepts_drop(Stage::Ready));
+        assert!(!accepts_drop(Stage::Starting));
     }
 }

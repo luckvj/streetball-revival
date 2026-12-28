@@ -5,6 +5,17 @@ its version's part.
 
 ## Unreleased
 
+- **Harden animation, launcher, NFX, net roster checks, and export guards (`street-render/{animation,app}.rs`, `street-launcher/src/main.rs`, `street-video/src/nfx.rs`, `street-net/src/roster.rs`, `street-export/{headshot,check}.rs`).**
+  Guarded `animation.rs` against non-finite headings, fade progress, and tail
+  weights (falling back to `1.0`) and called `end_tail()` before same-clip early
+  return; ignored empty `STREET_ISO` in `street-render/src/app.rs`; ignored
+  dropped files during `Stage::Starting` and skipped empty `game.parent()` in
+  `street-launcher`; switched `nfx.rs` to lazy `Vec::new()`; added non-finite
+  and saturating checks for ratings and reach in `street-net/src/roster.rs`;
+  rejected non-finite span/area/weights/depth in `headshot::render`; and
+  clamped `build`, `weight_lb`, and `clothing_variant` in
+  `street-export/src/check.rs`.
+
 - **Guard `dive`, `pose`, `records`, and `restart` edge cases (`street-sim/{dive,pose,records,restart}.rs`).**
   Prevented `World::dive_catch` from colliding with or stealing from a
   teammate holder and guarded `dive_hop` against non-finite/near-zero `t`;
