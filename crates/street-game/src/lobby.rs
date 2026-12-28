@@ -148,13 +148,14 @@ pub fn everyone_at(lobby: &[SeatEntry], stage: u8) -> bool {
 /// side nobody's list carries (yet). `None` until everyone has picked.
 pub fn compose(
     lobby: &[SeatEntry],
+    creator_seats: &[u8],
     fallback: ([usize; 2], [[usize; 3]; 2]),
 ) -> Option<([usize; 2], [[usize; 3]; 2])> {
     if !everyone_at(lobby, 3) {
         return None;
     }
     let (mut teams, mut lineups) = fallback;
-    let creator = lobby.iter().min_by_key(|e| e.seat);
+    let creator = lobby.iter().find(|e| creator_seats.contains(&e.seat));
     for side in 0..2 {
         let picker = lobby
             .iter()
@@ -250,10 +251,10 @@ mod tests {
         );
         let fallback = ([0, 1], [[0; 3], [1; 3]]);
         let mut lobby = vec![entry(0, 0, home.clone()), entry(1, 1, away)];
-        assert_eq!(compose(&lobby, fallback), None);
+        assert_eq!(compose(&lobby, &[0], fallback), None);
         lobby[1].pick[0] = 3;
         assert_eq!(
-            compose(&lobby, fallback),
+            compose(&lobby, &[0], fallback),
             Some(([5, 9], [[10, 11, 12], [20, 21, 22]]))
         );
     }
@@ -287,7 +288,7 @@ mod tests {
         let lobby = vec![entry(0, 1, creator), entry(1, 1, guest)];
         // Seat 0 owns side 1 (guest seat 1 ignored); side 0 has no seated player so creator picks it.
         assert_eq!(
-            compose(&lobby, fallback),
+            compose(&lobby, &[0], fallback),
             Some(([12, 5], [[7, 8, 9], [1, 2, 3]]))
         );
 
@@ -316,8 +317,42 @@ mod tests {
         );
         let lobby = vec![entry(0, 0, home_owner), entry(1, 1, away_spoof)];
         assert_eq!(
-            compose(&lobby, fallback),
+            compose(&lobby, &[0], fallback),
             Some(([2, 3], [[10, 11, 12], [13, 14, 15]]))
+        );
+
+        // Guest on lower seat 0 may not spoof an empty side; creator on seat 1 or spectating owns it.
+        let guest_low = encode(
+            Stage::Picked,
+            &[
+                SidePick {
+                    side: 0,
+                    team: 88,
+                    lineup: [8, 8, 8],
+                },
+                SidePick {
+                    side: 1,
+                    team: 4,
+                    lineup: [4, 5, 6],
+                },
+            ],
+        );
+        let creator_high = encode(
+            Stage::Picked,
+            &[SidePick {
+                side: 0,
+                team: 15,
+                lineup: [7, 7, 7],
+            }],
+        );
+        let swapped = vec![entry(0, 1, guest_low), entry(1, 1, creator_high)];
+        assert_eq!(
+            compose(&swapped, &[1], fallback),
+            Some(([15, 4], [[7, 7, 7], [4, 5, 6]]))
+        );
+        assert_eq!(
+            compose(&swapped, &[], fallback),
+            Some(([0, 4], [[0; 3], [4, 5, 6]]))
         );
     }
 }

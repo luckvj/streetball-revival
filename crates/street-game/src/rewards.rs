@@ -85,7 +85,7 @@ pub fn repair_card_unlocks(
     repair_card_unlocks_for(&disc.cards, &mut save.story);
 }
 
-fn repair_card_unlocks_for(cards: &[Card], story: &mut street_sim::story::Story) {
+pub(crate) fn repair_card_unlocks_for(cards: &[Card], story: &mut street_sim::story::Story) {
     let mut records = Vec::new();
     for card in cards {
         if matches!(card.category, STREET_LEGENDS | LEAGUE_LEGENDS)

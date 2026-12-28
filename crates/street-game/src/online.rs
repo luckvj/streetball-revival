@@ -1764,7 +1764,7 @@ fn decide(
     // then hand it to the server.
     if creator
         && online.stage == Stage::Picked
-        && let Some((teams, lineups)) = lobby::compose(&lobby, (setup.teams, setup.lineups))
+        && let Some((teams, lineups)) = lobby::compose(&lobby, &mine, (setup.teams, setup.lineups))
     {
         for side in 0..2 {
             let team_ok = teams[side] < disc.teams.len();

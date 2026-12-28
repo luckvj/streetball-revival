@@ -157,6 +157,21 @@ impl TakeoverTracker {
             return HashSet::new();
         }
         let max_active = snapshots.len().saturating_sub(gilrs_live_sony_count);
+        if self.active.len() > max_active {
+            // Prefer keeping pads that are actively reporting input this frame.
+            let mut active_ids: Vec<usize> = self.active.iter().copied().collect();
+            active_ids.sort_by_key(|id| {
+                let busy = snapshots
+                    .iter()
+                    .find(|s| s.id == *id)
+                    .is_some_and(|s| s.state.has_activity());
+                (!busy, *id)
+            });
+            for id in active_ids.into_iter().skip(max_active) {
+                self.active.remove(&id);
+                self.pending_frames.remove(&id);
+            }
+        }
 
         for snap in snapshots {
             if self.active.contains(&snap.id) {
@@ -178,6 +193,14 @@ impl TakeoverTracker {
     }
 }
 
+fn clamp_axis(value: f32, lo: f32, hi: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(lo, hi)
+    } else {
+        0.0
+    }
+}
+
 /// Computes button/trigger and stick deltas between `last` and `next`.
 pub fn diff_state(
     last: &State,
@@ -193,14 +216,16 @@ pub fn diff_state(
         .into_iter()
         .enumerate()
     {
-        if (next.triggers[k] - last.triggers[k]).abs() > 0.002 {
-            buttons.push((b, next.triggers[k]));
+        let value = clamp_axis(next.triggers[k], 0.0, 1.0);
+        if (value - last.triggers[k]).abs() > 0.002 {
+            buttons.push((b, value));
         }
     }
     let mut axes = Vec::new();
     for (k, &axis) in STICKS.iter().enumerate() {
-        if (next.sticks[k] - last.sticks[k]).abs() > 0.002 {
-            axes.push((axis, next.sticks[k]));
+        let value = clamp_axis(next.sticks[k], -1.0, 1.0);
+        if (value - last.sticks[k]).abs() > 0.002 {
+            axes.push((axis, value));
         }
     }
     (buttons, axes)
@@ -289,6 +314,7 @@ mod runtime {
         for id in stale {
             if let Some(pad) = state.pads.remove(&id) {
                 send_connection(&mut raw, pad.entity, GamepadConnection::Disconnected);
+                commands.entity(pad.entity).despawn();
             }
         }
 
@@ -504,18 +530,38 @@ mod runtime {
 
                         let state = State {
                             sticks: [
-                                control_value(msg_obj(lstick, sel_xaxis), sel_value)
-                                    .clamp(-1.0, 1.0),
-                                control_value(msg_obj(lstick, sel_yaxis), sel_value)
-                                    .clamp(-1.0, 1.0),
-                                control_value(msg_obj(rstick, sel_xaxis), sel_value)
-                                    .clamp(-1.0, 1.0),
-                                control_value(msg_obj(rstick, sel_yaxis), sel_value)
-                                    .clamp(-1.0, 1.0),
+                                super::clamp_axis(
+                                    control_value(msg_obj(lstick, sel_xaxis), sel_value),
+                                    -1.0,
+                                    1.0,
+                                ),
+                                super::clamp_axis(
+                                    control_value(msg_obj(lstick, sel_yaxis), sel_value),
+                                    -1.0,
+                                    1.0,
+                                ),
+                                super::clamp_axis(
+                                    control_value(msg_obj(rstick, sel_xaxis), sel_value),
+                                    -1.0,
+                                    1.0,
+                                ),
+                                super::clamp_axis(
+                                    control_value(msg_obj(rstick, sel_yaxis), sel_value),
+                                    -1.0,
+                                    1.0,
+                                ),
                             ],
                             triggers: [
-                                control_value(msg_obj(ext, sel_l2), sel_value).clamp(0.0, 1.0),
-                                control_value(msg_obj(ext, sel_r2), sel_value).clamp(0.0, 1.0),
+                                super::clamp_axis(
+                                    control_value(msg_obj(ext, sel_l2), sel_value),
+                                    0.0,
+                                    1.0,
+                                ),
+                                super::clamp_axis(
+                                    control_value(msg_obj(ext, sel_r2), sel_value),
+                                    0.0,
+                                    1.0,
+                                ),
                             ],
                             buttons: [
                                 button_pressed(msg_obj(ext, sel_x), sel_pressed),
@@ -639,5 +685,22 @@ mod tests {
             ]
         );
         assert_eq!(axes, vec![(GamepadAxis::LeftStickX, -0.8)]);
+    }
+
+    #[test]
+    fn takeover_trims_active_when_gilrs_joins_and_clamp_axis_maps_non_finite_to_zero() {
+        let mut tracker = TakeoverTracker::default();
+        let both = [snap(1, true), snap(2, true)];
+        assert!(tracker.update(&both, 0).is_empty());
+        assert_eq!(tracker.update(&both, 0).len(), 2);
+        // One gilrs Sony pad starts reporting; prefer keeping the busy pad (2).
+        let one_busy = [snap(1, false), snap(2, true)];
+        let active = tracker.update(&one_busy, 1);
+        assert_eq!(active, HashSet::from([2]));
+
+        assert_eq!(clamp_axis(f32::NAN, -1.0, 1.0), 0.0);
+        assert_eq!(clamp_axis(f32::INFINITY, 0.0, 1.0), 0.0);
+        assert_eq!(clamp_axis(f32::NEG_INFINITY, -1.0, 1.0), 0.0);
+        assert_eq!(clamp_axis(1.5, -1.0, 1.0), 1.0);
     }
 }

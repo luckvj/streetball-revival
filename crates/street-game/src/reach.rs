@@ -118,7 +118,9 @@ fn ask(port: u16, local: Option<IpAddr>) -> Outcome {
             // router's: opening its port doesn't reach the internet.
             return match stun() {
                 Some(public) if external != Some(*public.ip()) => Outcome::Shared,
-                public => Outcome::Closed { public },
+                public => Outcome::Closed {
+                    public: public.map(|a| SocketAddrV4::new(*a.ip(), port)),
+                },
             };
         }
         let to = SocketAddr::V4(SocketAddrV4::new(local, port));
@@ -151,24 +153,53 @@ fn stun() -> Option<SocketAddrV4> {
     let server = std::net::ToSocketAddrs::to_socket_addrs("stun.l.google.com:19302")
         .ok()?
         .find(SocketAddr::is_ipv4)?;
+    stun_with(&socket, server, stun_id())
+}
+
+fn stun_id() -> [u8; 12] {
+    use std::hash::{BuildHasher, Hasher};
+    let mut out = [0u8; 12];
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64),
+    );
+    let first = h.finish();
+    out[..8].copy_from_slice(&first.to_le_bytes());
+    let mut h2 = std::collections::hash_map::RandomState::new().build_hasher();
+    h2.write_u64(first);
+    out[8..12].copy_from_slice(&h2.finish().to_le_bytes()[..4]);
+    out
+}
+
+fn stun_with(socket: &UdpSocket, server: SocketAddr, id: [u8; 12]) -> Option<SocketAddrV4> {
     let mut request = [0u8; 20];
     request[1] = 0x01; // binding request
     request[4..8].copy_from_slice(&0x2112_a442u32.to_be_bytes());
-    let id: [u8; 12] = std::array::from_fn(|k| (k as u8).wrapping_mul(37) ^ 0x5a);
     request[8..20].copy_from_slice(&id);
     for _ in 0..2 {
         socket.send_to(&request, server).ok()?;
         let mut buf = [0u8; 512];
-        let Ok((n, _)) = socket.recv_from(&mut buf) else {
+        let Ok((n, src)) = socket.recv_from(&mut buf) else {
             continue;
         };
-        return parse_stun(&buf[..n], &id);
+        if src != server {
+            continue;
+        }
+        if let Some(addr) = parse_stun(&buf[..n], &id) {
+            return Some(addr);
+        }
     }
     None
 }
 
 fn parse_stun(data: &[u8], id: &[u8; 12]) -> Option<SocketAddrV4> {
-    if data.len() < 20 || data[0..2] != [0x01, 0x01] || &data[8..20] != id {
+    if data.len() < 20
+        || data[0..2] != [0x01, 0x01]
+        || data[4..8] != 0x2112_a442u32.to_be_bytes()
+        || &data[8..20] != id
+    {
         return None;
     }
     let mut at = 20;
@@ -207,5 +238,35 @@ mod tests {
             Some(SocketAddrV4::new(Ipv4Addr::new(203, 0, 113, 5), 7375))
         );
         assert_eq!(parse_stun(&answer, &[0; 12]), None);
+        let mut bad_cookie = answer.clone();
+        bad_cookie[4] ^= 0xff;
+        assert_eq!(parse_stun(&bad_cookie, &id), None);
+    }
+
+    #[test]
+    fn stun_with_retries_after_stray_or_invalid_packet() {
+        let server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let stray = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        let server_addr = server.local_addr().unwrap();
+        let client_addr = client.local_addr().unwrap();
+        let id = [9u8; 12];
+
+        // First packet comes from wrong source; second attempt gets valid answer from server.
+        stray.send_to(&[0x01, 0x01], client_addr).unwrap();
+        let mut answer = vec![0x01, 0x01, 0x00, 0x0c, 0x21, 0x12, 0xa4, 0x42];
+        answer.extend(id);
+        answer.extend([0x00, 0x20, 0x00, 0x08, 0x00, 0x01]);
+        answer.extend((7375u16 ^ 0x2112).to_be_bytes());
+        answer.extend((u32::from(Ipv4Addr::new(203, 0, 113, 5)) ^ 0x2112_a442).to_be_bytes());
+        server.send_to(&answer, client_addr).unwrap();
+
+        assert_eq!(
+            stun_with(&client, server_addr, id),
+            Some(SocketAddrV4::new(Ipv4Addr::new(203, 0, 113, 5), 7375))
+        );
     }
 }

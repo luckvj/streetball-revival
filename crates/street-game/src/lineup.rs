@@ -154,7 +154,9 @@ impl Book {
 
     /// `FUN_001ebf80(team, k)` for `k` < 5.
     pub fn player(&self, team: usize, k: usize) -> Option<usize> {
-        self.rosters.get(team).and_then(|r| r[k])
+        self.rosters
+            .get(team)
+            .and_then(|r| r.get(k).copied().flatten())
     }
 
     fn on(&self, team: usize, record: usize) -> bool {
@@ -333,7 +335,7 @@ pub fn choose(
                                     *libc = Libc::seeded(seed);
                                 }
                             }
-                            skip = career.round * 3;
+                            skip = career.round.saturating_mul(3);
                         }
                         tiers(book, career, &exclude, &mut main, libc);
                     }
@@ -1052,5 +1054,15 @@ mod tests {
             ..career(0, &crew, 0)
         };
         assert!(beaten.available(&b, 0x91));
+    }
+
+    #[test]
+    fn book_player_and_tournament_round_skip_stay_safe() {
+        let b = book(10);
+        assert_eq!(b.player(0, 5), None);
+        let crew = [0];
+        let c = career(2, &crew, u32::MAX);
+        let mut libc = Libc::seeded(1);
+        let _ = choose(&b, &Mode::Legend(c), GENERIC, [None; 3], Some(1), &mut libc);
     }
 }

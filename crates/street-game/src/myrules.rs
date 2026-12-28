@@ -158,7 +158,7 @@ impl Edit {
         };
         match rules.goal {
             Goal::Points(n) => edit.points = n.clamp(POINTS.1, POINTS.2),
-            Goal::TrickPoints(n) => edit.trick_points = n,
+            Goal::TrickPoints(n) => edit.trick_points = n.clamp(TRICK.1, TRICK.2),
             Goal::Gamebreaker(l) => edit.level2 = l >= 2,
         }
         let [home, away] = rules.spot;
@@ -172,6 +172,7 @@ impl Edit {
             edit.spot_points = home.max(away);
         }
         edit.spot_trick_points = home_t.max(away_t);
+        edit.settle();
         edit
     }
 
@@ -351,7 +352,7 @@ impl Edit {
                 let amount = if self.spot_home {
                     self.spot().saturating_sub(step)
                 } else {
-                    self.spot() + step
+                    self.spot().saturating_add(step)
                 };
                 self.set_spot(amount);
                 self.settle();
@@ -372,8 +373,10 @@ impl Edit {
             PLAY_TO => {
                 match self.record() {
                     Record::Gamebreaker => self.level2 = !self.level2,
-                    Record::Points => self.points += 1,
-                    Record::TrickPoints => self.trick_points += self.value_step(true),
+                    Record::Points => self.points = self.points.saturating_add(1),
+                    Record::TrickPoints => {
+                        self.trick_points = self.trick_points.saturating_add(self.value_step(true));
+                    }
                 }
                 self.settle();
             }
@@ -383,7 +386,7 @@ impl Edit {
                 }
                 let step = self.spot_step(!self.spot_home);
                 let amount = if self.spot_home {
-                    self.spot() + step
+                    self.spot().saturating_add(step)
                 } else {
                     self.spot().saturating_sub(step)
                 };
@@ -423,7 +426,7 @@ impl Edit {
             SPOT => {
                 let (value, _, _) = self.value();
                 let step = self.spot_step(false);
-                let at_limit = self.spot() + step >= value;
+                let at_limit = self.spot().saturating_add(step) >= value;
                 if value == 1 && self.spot() == 0 {
                     return (false, false);
                 }
@@ -891,6 +894,18 @@ mod tests {
         assert_eq!(Edit::from_rules(&r).points, POINTS.2);
         r.goal = Goal::Points(0);
         assert_eq!(Edit::from_rules(&r).points, POINTS.1);
+        let mut trick = Rules::mode(Mode::TrickPointChallenge);
+        trick.goal = Goal::TrickPoints(u32::MAX);
+        trick.spot_trick_points = [u32::MAX, 0];
+        let mut e = Edit::from_rules(&trick);
+        assert_eq!(e.trick_points, TRICK.2);
+        assert!(e.spot_trick_points < e.trick_points);
+        e.points = u32::MAX;
+        e.trick_points = u32::MAX;
+        e.spot_trick_points = u32::MAX;
+        e.right(PLAY_TO);
+        e.right(SPOT);
+        let _ = e.arrows(SPOT);
     }
 
     #[test]

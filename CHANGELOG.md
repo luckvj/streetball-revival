@@ -5,6 +5,19 @@ its version's part.
 
 ## Unreleased
 
+- **Harden credits parsing, lobby authority, GC pad handling, CLI flags, STUN, custom rules, and lineup bounds (`street-game/{credits,lobby,online,teams,rewards,menu,mac_gc,main,reach,myrules,lineup}.rs`).**
+  Bounded `credits::entries` count and slices with `checked_add`; passed
+  `creator_seats` into `lobby::compose` from `online.rs`; formatted team logos
+  in `u16` (`teams::rows`); invoked `rewards::repair_card_unlocks_for` on save
+  load/import in `menu.rs`; trimmed `mac_gc` `TakeoverTracker::active` down to
+  `max_active`, despawned disconnected pad entities, and mapped non-finite
+  axes/triggers to `0.0`; validated `--shot-clock`, `--speed`, and
+  `--demo-delay` CLI values; returned the hosted port on `Outcome::Closed` and
+  verified source address, RFC 5389 magic cookie, random transaction ID, and
+  stray-packet retries in `reach.rs`; clamped `trick_points`, called
+  `edit.settle()`, and used `saturating_add` in `myrules.rs`; and used checked
+  `Book::player` lookup plus `saturating_mul` in `lineup.rs`.
+
 - **Harden baller commits, pause/notice precedence, menu flows, and `clothing_variant` clamping (`street-game/{ballers,cab_view,game,menu,original_save}.rs`).**
   Resized `disc.players` from `BALLER_RECORDS` in `apply_commit` and switched
   unchecked `disc.players[...]` indexing in `menu.rs` to `.get()`; cleared

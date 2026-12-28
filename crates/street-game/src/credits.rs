@@ -121,14 +121,18 @@ pub fn entries(data: &[u8]) -> Option<Vec<&[u8]>> {
         return None;
     }
     let count = usize::from(u16::from_be_bytes([*data.get(4)?, *data.get(5)?]));
-    let mut at = 6;
+    if count > (data.len() - 6) / 7 {
+        return None;
+    }
+    let mut at: usize = 6;
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
-        let e = data.get(at..at + 6)?;
+        let end = at.checked_add(6)?;
+        let e = data.get(at..end)?;
         let off = usize::from(e[0]) << 16 | usize::from(e[1]) << 8 | usize::from(e[2]);
         let size = usize::from(e[3]) << 16 | usize::from(e[4]) << 8 | usize::from(e[5]);
-        out.push(data.get(off..off + size)?);
-        at += 6;
+        out.push(data.get(off..off.checked_add(size)?)?);
+        at = end;
         while *data.get(at)? != 0 {
             at += 1;
         }
@@ -566,5 +570,16 @@ mod tests {
         }
         let seconds = roll.updates as f64 / UPDATES;
         assert!((seconds - 55.44).abs() < 0.05, "{seconds}");
+    }
+
+    #[test]
+    fn entries_rejects_inflated_count_and_oob_offsets() {
+        let mut bad_count = vec![0xc0, 0xfb, 0, 0, 0xff, 0xff];
+        bad_count.extend([0; 7]);
+        assert_eq!(entries(&bad_count), None);
+
+        let mut bad_slice = vec![0xc0, 0xfb, 0, 0, 0, 1];
+        bad_slice.extend([0, 0, 0x20, 0, 0, 4, 0]);
+        assert_eq!(entries(&bad_slice), None);
     }
 }

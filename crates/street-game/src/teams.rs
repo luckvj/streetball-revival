@@ -157,12 +157,16 @@ pub fn presets(disc: &Disc) -> (Vec<String>, Vec<String>) {
     (cities, names)
 }
 
+fn logo_row(logo: u8) -> String {
+    format!("Logo  < {} of {LOGOS} >", u16::from(logo) + 1)
+}
+
 /// The editor's lines.
 pub fn rows(t: &CreatedTeam, disc: &Disc, saved: bool) -> Vec<String> {
     let mut out = vec![
         format!("City  < {} >", t.city),
         format!("Name  < {} >", t.name),
-        format!("Logo  < {} of {LOGOS} >", t.logo + 1),
+        logo_row(t.logo),
     ];
     for (k, &r) in t.roster.iter().enumerate() {
         let name = disc
@@ -364,5 +368,10 @@ mod tests {
         story.leave_team(record);
         sync_league_sixth_men(&mut teams, &story);
         assert_eq!(teams[0].roster, vec![0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn logo_row_does_not_overflow_u8_max() {
+        assert_eq!(logo_row(u8::MAX), "Logo  < 256 of 50 >");
     }
 }

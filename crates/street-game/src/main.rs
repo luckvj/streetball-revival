@@ -215,6 +215,35 @@ struct Args {
     v1: Option<PathBuf>,
 }
 
+fn parse_shot_clock(value: &str) -> Result<Option<f32>, String> {
+    match value {
+        "off" | "0" => Ok(None),
+        s => {
+            let secs: f32 = s.parse().map_err(|e| format!("--shot-clock: {e}"))?;
+            if !secs.is_finite() || secs < 0.0 {
+                return Err(format!("--shot-clock: {s:?} must be finite and >= 0"));
+            }
+            Ok(Some(secs))
+        }
+    }
+}
+
+fn parse_speed(value: &str) -> Result<f32, String> {
+    let speed: f32 = value.parse().map_err(|e| format!("--speed: {e}"))?;
+    if !speed.is_finite() || speed <= 0.0 || speed > 100.0 {
+        return Err(format!("--speed: {value:?} must be finite and in (0, 100]"));
+    }
+    Ok(speed)
+}
+
+fn parse_demo_delay(value: &str) -> Result<f64, String> {
+    let secs: f64 = value.parse().map_err(|e| format!("--demo-delay: {e}"))?;
+    if !secs.is_finite() || secs < 0.0 {
+        return Err(format!("--demo-delay: {value:?} must be finite and >= 0"));
+    }
+    Ok(secs)
+}
+
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
         iso: None,
@@ -309,10 +338,7 @@ fn parse_args() -> Result<Args, String> {
             }
             "--shot-clock" => {
                 let v = value()?;
-                args.rules.shot_clock = match v.as_str() {
-                    "off" | "0" => None,
-                    s => Some(s.parse().map_err(|e| format!("--shot-clock: {e}"))?),
-                };
+                args.rules.shot_clock = parse_shot_clock(&v)?;
             }
             "--difficulty" => {
                 args.difficulty_given = true;
@@ -370,7 +396,7 @@ fn parse_args() -> Result<Args, String> {
                 args.demo = true;
                 args.quick = true;
             }
-            "--speed" => args.speed = value()?.parse().map_err(|e| format!("--speed: {e}"))?,
+            "--speed" => args.speed = parse_speed(&value()?)?,
             "--screenshot" => {
                 args.screenshot = Some(value()?.into());
                 args.quick = true;
@@ -380,9 +406,7 @@ fn parse_args() -> Result<Args, String> {
             "--count" => args.count = value()?.parse().map_err(|e| format!("--count: {e}"))?,
             "--at-real" => args.at_real = true,
             "--keys-real" => args.keys_real = true,
-            "--demo-delay" => {
-                args.demo_delay = Some(value()?.parse().map_err(|e| format!("--demo-delay: {e}"))?)
-            }
+            "--demo-delay" => args.demo_delay = Some(parse_demo_delay(&value()?)?),
             "--at-transition" => {
                 args.at_transition = Some(
                     value()?
@@ -1242,5 +1266,28 @@ mod render_tests {
         assert_eq!(limits.max_storage_buffers_per_shader_stage, 0);
         assert_eq!(limits.max_dynamic_storage_buffers_per_pipeline_layout, 0);
         assert_eq!(limits.max_storage_textures_per_shader_stage, 0);
+    }
+
+    #[test]
+    fn cli_numeric_flags_reject_non_finite_and_out_of_range_values() {
+        assert_eq!(super::parse_shot_clock("off"), Ok(None));
+        assert_eq!(super::parse_shot_clock("0"), Ok(None));
+        assert_eq!(super::parse_shot_clock("24"), Ok(Some(24.0)));
+        assert!(super::parse_shot_clock("-1").is_err());
+        assert!(super::parse_shot_clock("NaN").is_err());
+        assert!(super::parse_shot_clock("inf").is_err());
+
+        assert_eq!(super::parse_speed("2.5"), Ok(2.5));
+        assert!(super::parse_speed("0").is_err());
+        assert!(super::parse_speed("-1").is_err());
+        assert!(super::parse_speed("NaN").is_err());
+        assert!(super::parse_speed("inf").is_err());
+        assert!(super::parse_speed("101").is_err());
+
+        assert_eq!(super::parse_demo_delay("0"), Ok(0.0));
+        assert_eq!(super::parse_demo_delay("12.5"), Ok(12.5));
+        assert!(super::parse_demo_delay("-0.5").is_err());
+        assert!(super::parse_demo_delay("NaN").is_err());
+        assert!(super::parse_demo_delay("inf").is_err());
     }
 }

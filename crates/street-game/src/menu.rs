@@ -3881,6 +3881,7 @@ fn reload_data(world: &mut World) {
         Ok(players) => {
             data.sanitize(players.len(), disc.base_teams, disc.moves.len());
             data.trophy_rewards();
+            crate::rewards::repair_card_unlocks_for(&disc.cards, &mut data);
             disc.players = players;
             ballers::apply_all(&mut disc, &data);
             teams::apply_all(&mut disc, &data);
