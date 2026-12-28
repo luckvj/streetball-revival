@@ -65,6 +65,10 @@ pub fn dive_hop(
     let h = at[1] + root - (radius + radius + 1.0);
     // The EE's `sqrt.s` of a negative takes its magnitude.
     let t = (-w - (w * w - 2.0 * g * h).abs().sqrt()) / g;
+    if !(t.is_finite() && t.abs() > 1e-6) {
+        let word = timing::angle_units(crate::math::atan2(at[0] - ball[0], at[2] - ball[2]));
+        return ([0.0, if w.is_finite() { w } else { 0.0 }, 0.0], word);
+    }
     let to = [ball[0] + t * velocity[0], ball[2] + t * velocity[2]];
     let word = timing::angle_units(crate::math::atan2(at[0] - to[0], at[2] - to[1]));
     let d = distance([at[0], at[2]], to);
@@ -200,6 +204,7 @@ impl World {
             Some(h) => {
                 if self.players[i].height <= 0.0
                     || matches!(self.players[h].action, Action::Dive { .. })
+                    || self.players[h].team == self.players[i].team
                 {
                     return true;
                 }
@@ -285,5 +290,79 @@ mod tests {
         w.tick += 2;
         assert!(!w.dive_tap(0, button::L1, 0));
         let _ = Input::default();
+    }
+
+    #[test]
+    fn dive_hop_handles_zero_and_non_finite_time() {
+        let radius = 0.4;
+        let root = 2.0 * radius + 1.0;
+        let ball = [5.0, radius, -3.0];
+        let expected_word = timing::angle_units(crate::math::atan2(-ball[0], -ball[2]));
+        for rise in [0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let (v, word) = dive_hop(
+                0.5,
+                rise,
+                [0.0, 0.0, 0.0],
+                root,
+                ball,
+                [0.1, 0.0, 0.1],
+                radius,
+                1.0,
+                false,
+            );
+            assert_eq!(v, [0.0, 0.0, 0.0], "rise={rise}");
+            assert_eq!(word, expected_word, "rise={rise}");
+        }
+    }
+
+    #[test]
+    fn dive_catch_does_not_steal_from_teammate() {
+        let mut skeleton = [crate::pose::SkeletonBone {
+            parent: None,
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        }; crate::pose::BONES];
+        for (i, bone) in skeleton.iter_mut().enumerate().skip(1) {
+            bone.parent = Some(if i == 21 { 20 } else { 0 });
+            if i == 20 || i == 21 {
+                bone.translation = [0.0, 1.0, 0.0];
+            }
+        }
+        let clip = crate::pose::ClipData {
+            raw_pose: false,
+            bones: Vec::new(),
+            rotations: vec![Vec::new(); 2],
+            root: vec![[0.0, 3.0, 0.0]; 2],
+            states: vec![0; 2],
+            hinges: Vec::new(),
+        };
+        let poses =
+            crate::pose::Poses::new(&skeleton, vec![clip], vec![Some((0, false)); 1144]).unwrap();
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                Player::new(0, [0.0, 0.0], 0.0),
+                Player::new(0, [0.0, 0.0], 0.0),
+            ],
+            Rules::default(),
+            1,
+        );
+        w.poses = crate::pose::Bank::Disc(std::sync::Arc::new(poses));
+        w.phase = Phase::Live;
+        w.players[0].height = 1.0;
+        w.players[0].start_dive(0);
+        w.ball.state = BallState::Held(1);
+        w.ball.position = w.actor_pose(0).unwrap().joints[crate::pose::PELVIS].position;
+        w.ball.moved = [0.0; 3];
+        for _ in 0..30 {
+            assert!(w.dive_catch(0));
+            assert_eq!(w.ball.state, BallState::Held(1));
+            assert_eq!(w.players[0].barred, 0);
+            assert!(w.events.is_empty());
+        }
+        // Against an opponent holder, the same dive collision contests the ball.
+        w.players[1].team = 1;
+        assert!(w.dive_catch(0));
+        assert!(w.ball.state == BallState::Held(0) || w.players[0].barred > 0);
     }
 }

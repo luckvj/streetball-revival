@@ -5,6 +5,16 @@ its version's part.
 
 ## Unreleased
 
+- **Guard `dive`, `pose`, `records`, and `restart` edge cases (`street-sim/{dive,pose,records,restart}.rs`).**
+  Prevented `World::dive_catch` from colliding with or stealing from a
+  teammate holder and guarded `dive_hop` against non-finite/near-zero `t`;
+  rejected mapped channel indices `k > u8::MAX` or short frames in
+  `Poses::new`, non-finite `frame.time` in `Poses::local`, and
+  non-finite/`<= 0` `sum` in `Hinge::rotation`; computed `User::percent` in
+  `u64` and used `saturating_add(1)` in `Records::played`; and clamped
+  `inbounder`/`team`/`slot` indices with an `OTHERS[inbounder][0]` fallback in
+  `restart::{plan,spot_at,spot}`.
+
 - **Harden LAN/browser/UDP limits, disc pose/curve bounds, MPEG-2 parsing, and export I/O (`street-net/{lan,browser,transport,disc,disc/staged}.rs`, `street-video/src/mpeg2.rs`, `street-export/{out,picture,model,glb,export,gamecube}.rs`).**
   Validated `Beacon::decode` fields, lengths, and trailing bytes and capped
   `Finder` packets, resets, and `heard` entries (`64` total, `4` per IP);

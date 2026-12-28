@@ -152,10 +152,10 @@ pub struct User {
 impl User {
     /// Wins as a whole percentage of games (0 with none played).
     pub fn percent(&self) -> u32 {
-        let games = self.wins + self.losses;
-        (self.wins * 100 + games / 2)
+        let games = u64::from(self.wins) + u64::from(self.losses);
+        (u64::from(self.wins) * 100 + games / 2)
             .checked_div(games)
-            .unwrap_or(0)
+            .unwrap_or(0) as u32
     }
 }
 
@@ -393,9 +393,9 @@ impl Records {
     pub fn played(&mut self, index: usize, won: bool, career: [u32; CAREER.len()]) {
         if let Some(u) = self.users.get_mut(index) {
             if won {
-                u.wins += 1;
+                u.wins = u.wins.saturating_add(1);
             } else {
-                u.losses += 1;
+                u.losses = u.losses.saturating_add(1);
             }
             for (total, add) in u.career.iter_mut().zip(career) {
                 *total = total.saturating_add(add);
@@ -1262,5 +1262,30 @@ mod tests {
         assert_eq!(r.offer_win("JAY", 6, 4), Some(1));
         assert_eq!(r.offer_win("JAY", 10, 0), Some(0));
         assert_eq!(r.win_rows[0].name, "JAY");
+    }
+
+    #[test]
+    fn user_percent_and_played_do_not_overflow_u32() {
+        let zero = User::default();
+        assert_eq!(zero.percent(), 0);
+        let all_wins = User {
+            wins: u32::MAX,
+            losses: 0,
+            ..Default::default()
+        };
+        assert_eq!(all_wins.percent(), 100);
+        let even = User {
+            wins: u32::MAX,
+            losses: u32::MAX,
+            ..Default::default()
+        };
+        assert_eq!(even.percent(), 50);
+        let mut r = Records::default();
+        r.add_user("MAX").unwrap();
+        r.users[0].wins = u32::MAX;
+        r.users[0].losses = u32::MAX;
+        r.played(0, true, [0; CAREER.len()]);
+        r.played(0, false, [0; CAREER.len()]);
+        assert_eq!((r.users[0].wins, r.users[0].losses), (u32::MAX, u32::MAX));
     }
 }

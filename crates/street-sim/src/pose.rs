@@ -85,8 +85,12 @@ impl Hinge {
             let v: [f32; 4] = std::array::from_fn(|k| vu_add(a[k], vu_mul(vu_add(b[k], -a[k]), u)));
             let sq: [f32; 4] = std::array::from_fn(|k| vu_mul(v[k], v[k]));
             let sum = vu_add(vu_add(vu_add(sq[0], sq[1]), sq[2]), sq[3]);
-            let q = crate::math::vu_rsqrt(sum);
-            std::array::from_fn(|k| vu_mul(v[k], q))
+            if !sum.is_finite() || sum <= 0.0 {
+                a
+            } else {
+                let q = crate::math::vu_rsqrt(sum);
+                std::array::from_fn(|k| vu_mul(v[k], q))
+            }
         };
         let w = n[3];
         let (p, o) = (self.pre, self.post);
@@ -578,19 +582,23 @@ impl Poses {
                 let mut channel = [None; BONES];
                 for (k, &b) in c.bones.iter().enumerate() {
                     if let Some(slot) = channel.get_mut(usize::from(b)) {
-                        *slot = Some(k as u8);
+                        let index = u8::try_from(k).ok()?;
+                        if c.rotations.iter().any(|frame| frame.len() <= k) {
+                            return None;
+                        }
+                        *slot = Some(index);
                     }
                 }
-                Clip {
+                Some(Clip {
                     raw_pose: c.raw_pose,
                     channel,
                     rotations: c.rotations,
                     hinges: c.hinges,
                     root: c.root,
                     states: c.states,
-                }
+                })
             })
-            .collect::<Vec<_>>();
+            .collect::<Option<Vec<_>>>()?;
         let records = records
             .into_iter()
             .map(|r| {
@@ -697,6 +705,9 @@ impl Poses {
     fn local(&self, frame: Frame) -> Option<Local> {
         let (clip, mirrored) = self.clip(frame.record)?;
         let n = clip.rotations.len();
+        if !frame.time.is_finite() {
+            return None;
+        }
         let t = if frame.looping {
             frame.time.rem_euclid(n as f32)
         } else {
@@ -1448,5 +1459,78 @@ mod tests {
         assert!(sweep(&pose, [13.5, 5.0, 4.0], [13.5, 4.5, 4.0], 0.47, 30.0).is_none());
         // Out of reach of the pelvis: no test at all.
         assert!(sweep(&pose, [13.5, 5.0, 0.0], [13.5, 2.0, 0.0], 0.47, 1.0).is_none());
+    }
+
+    #[test]
+    fn poses_new_rejects_channel_index_past_u8_or_frame_len() {
+        let skeleton = [SkeletonBone {
+            parent: None,
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        }; BONES];
+        let q = [0.0, 0.0, 0.0, 1.0];
+        let mut bones = vec![u8::MAX; 256];
+        bones.push(0);
+        let past_u8 = ClipData {
+            raw_pose: false,
+            bones,
+            rotations: vec![vec![q; 257]],
+            hinges: Vec::new(),
+            root: vec![[0.0; 3]],
+            states: vec![0],
+        };
+        assert!(Poses::new(&skeleton, vec![past_u8], vec![Some((0, false))]).is_none());
+        let empty_frame = ClipData {
+            raw_pose: false,
+            bones: vec![0],
+            rotations: vec![Vec::new()],
+            hinges: Vec::new(),
+            root: vec![[0.0; 3]],
+            states: vec![0],
+        };
+        assert!(Poses::new(&skeleton, vec![empty_frame], vec![Some((0, false))]).is_none());
+        let short_second_frame = ClipData {
+            raw_pose: false,
+            bones: vec![0, 1],
+            rotations: vec![vec![q; 2], vec![q; 1]],
+            hinges: Vec::new(),
+            root: vec![[0.0; 3]; 2],
+            states: vec![0; 2],
+        };
+        assert!(Poses::new(&skeleton, vec![short_second_frame], vec![Some((0, false))]).is_none());
+    }
+
+    #[test]
+    fn local_rejects_non_finite_frame_time() {
+        let p = bank();
+        let place = Place {
+            position: [0.0; 3],
+            word: 0,
+        };
+        for time in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for looping in [false, true] {
+                let frame = Frame {
+                    record: 0,
+                    time,
+                    looping,
+                };
+                assert!(p.root(frame).is_none());
+                assert!(p.pose(frame, Body::uniform(1.0), place).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn hinge_rotation_falls_back_to_a_for_zero_or_non_finite_sum() {
+        let hinge = Hinge {
+            axis: 0,
+            pre: [0.0, 0.0, 0.0, 1.0],
+            post: [0.0, 0.0, 0.0, 1.0],
+        };
+        let a = [0.0, 0.0, 0.0, 1.0];
+        let expected = hinge.rotation(a, a, 0.0);
+        assert_eq!(hinge.rotation(a, [0.0, 0.0, 0.0, -1.0], 0.5), expected);
+        assert_eq!(hinge.rotation(a, [f32::NAN, 0.0, 0.0, 1.0], 0.5), expected);
+        assert_eq!(hinge.rotation(a, [f32::MAX, 0.0, 0.0, 1.0], 0.5), expected);
     }
 }

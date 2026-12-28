@@ -124,17 +124,20 @@ pub struct Facts {
 /// none); the third to the last. In a lesson (game+0x9c 4) the row is 2
 /// before the second spot is chosen (raw `0x12be00..0x12be18`).
 pub fn plan(f: &Facts) -> Plan {
-    let inbounder = f.holder.unwrap_or_else(|| {
-        let (mut best, mut near) = (2, 100.0_f32);
-        for (slot, &p) in f.positions.iter().enumerate() {
-            let d = distance(p, f.ball);
-            if d < near {
-                near = d;
-                best = slot;
+    let inbounder = f
+        .holder
+        .unwrap_or_else(|| {
+            let (mut best, mut near) = (2, 100.0_f32);
+            for (slot, &p) in f.positions.iter().enumerate() {
+                let d = distance(p, f.ball);
+                if d < near {
+                    near = d;
+                    best = slot;
+                }
             }
-        }
-        best
-    });
+            best
+        })
+        .min(2);
     let x = -side(f.team) * f.ball[0];
     let z = f.ball[1];
     let (mut row, mut near) = (f.previous.row, 10_000.0_f32);
@@ -173,7 +176,9 @@ pub fn plan(f: &Facts) -> Plan {
         }
         second
     } else {
-        (0..3).find(|&k| k != inbounder && f.human[k]).unwrap_or(1)
+        (0..3)
+            .find(|&k| k != inbounder && f.human[k])
+            .unwrap_or(OTHERS[inbounder][0])
     };
     let [a, b] = OTHERS[inbounder];
     let third = if a == second { b } else { a };
@@ -227,7 +232,7 @@ pub fn spot_at(
     k: usize,
     heights: &[[f32; 3]; 2],
 ) -> ordinary::FormationSpot {
-    let own = |k: usize| heights[team][pushers[k].min(2)];
+    let own = |k: usize| heights[team.min(1)][pushers[k.min(2)].min(2)];
     let position = table_spot(row, possessing, team, k, own(k));
     let target = if team == possessing {
         let j = usize::from(k == 0);
@@ -259,6 +264,7 @@ pub fn spot(
     slot: usize,
     heights: &[[f32; 3]; 2],
 ) -> ordinary::FormationSpot {
+    let slot = slot.min(2);
     let k = plan.order.iter().position(|&s| s == slot).unwrap_or(slot);
     spot_at(plan.row, plan.order, possessing, team, k, heights)
 }
@@ -272,4 +278,53 @@ pub fn radius(row: usize, possessing: usize, team: usize, k: usize) -> f32 {
         &DEFENSE
     };
     table[row.min(5)][k.min(2)][2]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_does_not_duplicate_inbounder_and_clamps_holder() {
+        let p = plan(&Facts {
+            team: 0,
+            positions: [[0.0, 0.0]; 3],
+            ball: [0.0, 0.0],
+            holder: Some(1),
+            previous: Plan::default(),
+            fresh_clock: true,
+            people: 2,
+            human: [false, true, false],
+            heights: [6.5; 3],
+            lesson: false,
+        });
+        assert_eq!(p.order, [1, 0, 2]);
+        let clamped = plan(&Facts {
+            team: 0,
+            positions: [[0.0, 0.0]; 3],
+            ball: [0.0, 0.0],
+            holder: Some(5),
+            previous: Plan::default(),
+            fresh_clock: true,
+            people: 2,
+            human: [false, false, true],
+            heights: [6.5; 3],
+            lesson: false,
+        });
+        assert_eq!(clamped.order, [2, 0, 1]);
+    }
+
+    #[test]
+    fn spot_and_spot_at_clamp_out_of_range_indices() {
+        let heights = [[6.5; 3]; 2];
+        let p = Plan {
+            row: 99,
+            order: [7, 8, 9],
+        };
+        let s1 = spot(&p, 0, 5, 9, &heights);
+        let s2 = spot_at(99, p.order, 0, 5, 9, &heights);
+        assert!(s1.position.iter().all(|c| c.is_finite()));
+        assert!(s1.target.iter().all(|c| c.is_finite()));
+        assert_eq!(s1, s2);
+    }
 }
