@@ -2677,7 +2677,7 @@ fn results(
             rules.0 = Some(crate::rematch_rules::RulesDialog::new(&setup.rules));
         }
         "QUIT TO CHOOSE TEAM" => {
-            menus.set_return(Some(menu::Page::ChooseTeam(0)));
+            menus.set_return(Some(menu::Page::ChooseTeam));
             next.set(Screen::Returning);
         }
         "QUIT TO REWARDS" => {

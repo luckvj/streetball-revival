@@ -315,7 +315,9 @@ pub enum Page {
     /// Who plays: each controller moves itself to Away, CPU or Home (User
     /// Setup's side chooser, each column its own controller's).
     Sides,
-    ChooseTeam(usize),
+    /// Choose Team (classes 0x1b and 0x1c): both sides on one screen
+    /// ([`crate::chooseteam::Screen`]).
+    ChooseTeam,
     /// Choose Players (class 0x1d): both sides on one screen, each picked
     /// by its own people ([`crate::choose`]).
     ChoosePlayers,
@@ -554,8 +556,9 @@ pub struct Menus {
     /// User Setup: each seat's column state (`users::Column`), as the
     /// original's column widget runs them.
     pub(crate) user_stages: Vec<UserStage>,
-    /// Choose Team: the first grid row each side's list shows.
-    pub(crate) team_scroll: [usize; 2],
+    /// Choose Team: both sides' cursors, scrolls, readiness and active side
+    /// (plus `Page::LeagueTeam`'s scroll).
+    pub(crate) team_screen: crate::chooseteam::Screen,
     /// Choose Players: both sides' pickers.
     pub(crate) players: crate::choose::Screen,
     /// The crew's Create Team (class 0x62): its grid and picks, and the
@@ -714,16 +717,6 @@ fn career_choice(used: bool, row: usize) -> CareerChoice {
     }
 }
 
-/// The page after a side's team is picked on Choose Team (one screen for
-/// both sides, class 0x1b): the other side's, then Choose Players.
-fn after_team(side: usize) -> (Page, usize) {
-    if side == 0 {
-        (Page::ChooseTeam(1), 0)
-    } else {
-        (Page::ChoosePlayers, 0)
-    }
-}
-
 /// The row Difficulty opens on (`FUN_00284280` selects the current one).
 fn difficulty_row(d: Difficulty) -> usize {
     DIFFICULTY_ROWS.iter().position(|&x| x == d).unwrap_or(2)
@@ -772,7 +765,7 @@ impl Default for Menus {
             layouts_before: None,
             unlock_asked: false,
             user_stages: Vec::new(),
-            team_scroll: [0, 0],
+            team_screen: Default::default(),
             players: Default::default(),
             crew_pick: Default::default(),
             crew_stage: Default::default(),
@@ -1105,8 +1098,18 @@ fn restore_return_page(menus: &mut Menus) {
     }
 }
 
-fn spawn_menu(mut commands: Commands, mut menus: ResMut<Menus>) {
+fn spawn_menu(
+    mut commands: Commands,
+    mut menus: ResMut<Menus>,
+    setup: Res<MatchSetup>,
+    disc: Res<Disc>,
+    save: Res<story::Save>,
+) {
+    let returned = menus.return_page;
     restore_return_page(&mut menus);
+    if returned == Some(Page::ChooseTeam) && menus.top().0 == Page::ChooseTeam {
+        begin_choose_team(&mut menus, &setup, &disc, &save.story);
+    }
     commands.spawn((
         Camera2d,
         Camera {
@@ -1274,17 +1277,8 @@ fn items(
         // Street School's game starts at once (its lessons are an in-game
         // menu, `crate::school_menu`).
         Page::School => Vec::new(),
-        // Choose Team's grid (`chooseteam.rs`): a row a cell, blanks
-        // included, so the cursor is the cell.
-        Page::ChooseTeam(_) => crate::chooseteam::grid(disc, &save.story)
-            .iter()
-            .map(|c| {
-                c.team
-                    .and_then(|t| disc.teams.get(t))
-                    .map(|t| t.full_name())
-                    .unwrap_or_default()
-            })
-            .collect(),
+        // Choose Team's panels keep their own cursors (`Menus::team_screen`).
+        Page::ChooseTeam => Vec::new(),
         // Choose Players' pickers keep their own cursors (`crate::choose`).
         Page::ChoosePlayers => Vec::new(),
         // Choose Court's twelve widgets in registration order: the courts,
@@ -1495,8 +1489,7 @@ fn title(page: Page, disc: &Disc, _setup: &MatchSetup) -> String {
         Page::PlayIt => "Play It".into(),
         Page::Difficulty => "Difficulty".into(),
         Page::Sides => "Choose Sides".into(),
-        Page::ChooseTeam(0) => "Choose Team".into(),
-        Page::ChooseTeam(_) => "Choose Opponent".into(),
+        Page::ChooseTeam => "Choose Team".into(),
         Page::ChoosePlayers => "Choose Players".into(),
         Page::ChooseCourt | Page::PlayGameAsk => "Choose Court".into(),
         Page::MyRules | Page::RulesCancelAsk => "My Rules".into(),
@@ -1552,7 +1545,7 @@ fn game_title(page: Page) -> Option<(&'static str, usize)> {
     Some(match page {
         Page::Main => ("mainmenu.txt", 0),
         Page::PlayIt => ("playit.txt", 0),
-        Page::ChooseTeam(_) | Page::LeagueTeam => ("common_fe.txt", 0),
+        Page::ChooseTeam | Page::LeagueTeam => ("common_fe.txt", 0),
         Page::Difficulty => ("difficulty.txt", 0),
         Page::Sides => ("entername.txt", 0),
         // The layout's title, `common.txt` 21.
@@ -1664,7 +1657,7 @@ fn game_help(page: Page, k: usize) -> Option<(&'static str, usize)> {
         }
         (Page::GameData, k) => ("gamedata.txt", [6, 7, 8, 9, 10, 11][k.min(5)]),
         (Page::Difficulty, 0..=2) => ("difficulty.txt", [6, 5, 4][k]),
-        (Page::ChooseTeam(_) | Page::LeagueTeam, _) => ("common_fe.txt", 9),
+        (Page::ChooseTeam | Page::LeagueTeam, _) => ("common_fe.txt", 9),
         (Page::ChoosePlayers, _) => ("chooseplyr.txt", 2),
         // `FUN_00268ce0`: 0xd09 on the Random tile, 0xd04 elsewhere.
         (Page::ChooseCourt | Page::PlayGameAsk, crate::choosecourt::RANDOM) => ("choosecrt.txt", 9),
@@ -1957,6 +1950,28 @@ fn navigate(
     if matches!(page, Page::League | Page::LeagueRegion(_)) && (input.up() || input.down()) {
         return;
     }
+    if page == Page::ChooseTeam {
+        match choose_team_navigate(
+            &input,
+            &mut menus,
+            &mut setup,
+            &disc,
+            &save.story,
+            session.as_deref_mut(),
+            &devices,
+        ) {
+            ChooseTeamOutcome::Finished => {
+                menus.picks.clear();
+                begin_players(&mut menus, &disc, &mut setup, &save.story);
+                menus.push(Page::ChoosePlayers, 0);
+            }
+            ChooseTeamOutcome::Left => {
+                menus.stack.pop();
+            }
+            ChooseTeamOutcome::Picking => {}
+        }
+        return;
+    }
     if page == Page::ChoosePlayers {
         match players_navigate(&input, &mut menus, &mut setup, &devices) {
             PlayersOutcome::Finished if menus.players.mode != crate::choose::Mode::PickUp => {
@@ -1980,6 +1995,9 @@ fn navigate(
                     running.0 = None;
                 }
                 menus.stack.pop();
+                if menus.top().0 == Page::ChooseTeam {
+                    begin_choose_team(&mut menus, &setup, &disc, &save.story);
+                }
             }
             PlayersOutcome::Picking => {}
         }
@@ -2242,12 +2260,10 @@ fn navigate(
                 })
             })
     };
-    // Choose Team's grid: across and down its cells (`crate::chooseteam::step`),
-    // scrolling the two rows shown.
+    // Grid-based pages: across and down their cells.
     let grid_page = matches!(
         page,
-        Page::ChooseTeam(_)
-            | Page::LeagueTeam
+        Page::LeagueTeam
             | Page::Careers
             | Page::City(_)
             | Page::Bracket(_)
@@ -2297,16 +2313,6 @@ fn navigate(
             *menus.cursor() = (cursor + 1).min(last);
         }
     }
-    if let Page::ChooseTeam(side) = page {
-        let dx = i32::from(input.right()) - i32::from(input.left());
-        let dy = i32::from(input.down()) - i32::from(input.up());
-        if dx != 0 || dy != 0 {
-            let grid = crate::chooseteam::grid(&disc, &save.story);
-            let to = crate::chooseteam::step(&grid, cursor, dx, dy);
-            *menus.cursor() = to;
-            menus.team_scroll[side] = crate::chooseteam::scroll(menus.team_scroll[side], to);
-        }
-    }
     if page == Page::LeagueTeam {
         let dx = i32::from(input.right()) - i32::from(input.left());
         let dy = i32::from(input.down()) - i32::from(input.up());
@@ -2314,7 +2320,8 @@ fn navigate(
             let grid = crate::chooseteam::league_grid(&disc, &save.story);
             let to = crate::chooseteam::step(&grid, cursor, dx, dy);
             *menus.cursor() = to;
-            menus.team_scroll[0] = crate::chooseteam::scroll(menus.team_scroll[0], to);
+            menus.team_screen.league_scroll =
+                crate::chooseteam::scroll(menus.team_screen.league_scroll, to);
         }
     }
     if input.up() && count > 0 && !grid_page {
@@ -3184,7 +3191,8 @@ fn navigate(
             setup.rules = pickup_rules(&setup.rules);
             setup.seats.clear();
             setup.demo = true;
-            push_choose_team(&mut menus, &disc, &save.story, setup.teams[0], 0);
+            begin_choose_team(&mut menus, &setup, &disc, &save.story);
+            menus.push(Page::ChooseTeam, 0);
         }
         (Page::PcSettings, options::pc::TEAMS) => menus.push(Page::Teams, 0),
         (Page::PcSettings, options::pc::UNLOCK) => {
@@ -3209,55 +3217,6 @@ fn navigate(
             menus.league_user_setup = false;
             menus.school_user_setup = true;
             begin_names(&mut menus, &mut setup);
-        }
-        (Page::ChooseTeam(side), i) => {
-            // Random League Team draws one of the 29 (`rand() % 29` in the
-            // original; the rewrite's own draw).
-            let roll = save.story.games.wrapping_mul(2_654_435_761) ^ i as u32;
-            let Some(team) =
-                crate::chooseteam::pick(&crate::chooseteam::grid(&disc, &save.story), i, roll)
-            else {
-                menus.cue = Some(crate::audio::cue::MENU_REFUSE);
-                return;
-            };
-            setup.teams[side] = team;
-            computer_three(session.as_deref_mut(), &mut setup, side, &disc, &save.story);
-            // Online, this machine's sides only, then their players.
-            if let Some(duties) = &menus.online_pick {
-                let then = duties
-                    .sides
-                    .iter()
-                    .skip_while(|&&s| s != side)
-                    .nth(1)
-                    .copied();
-                menus.picks.clear();
-                match then {
-                    Some(other) => {
-                        push_choose_team(&mut menus, &disc, &save.story, setup.teams[other], other)
-                    }
-                    None => {
-                        begin_players(&mut menus, &disc, &mut setup, &save.story);
-                        menus.push(Page::ChoosePlayers, 0);
-                    }
-                }
-                return;
-            }
-            // One Choose Team screen for both sides (class 0x1b,
-            // `FUN_00270c78`): the person's side ready, the computer's side
-            // goes live for the same person (`FUN_00270b28`); with both
-            // ready `FUN_0026fd00` goes on to Choose Players (class 0x1d).
-            // The rewrite keeps a page per side, the earlier one shown
-            // under "Ready".
-            menus.picks.clear();
-            match after_team(side) {
-                (Page::ChooseTeam(other), _) => {
-                    push_choose_team(&mut menus, &disc, &save.story, setup.teams[other], other)
-                }
-                (page, at) => {
-                    begin_players(&mut menus, &disc, &mut setup, &save.story);
-                    menus.push(page, at);
-                }
-            }
         }
         (Page::ChooseCourt, i) => {
             // `FUN_002686e0` (0x23): a locked court only sounds (6); an
@@ -4407,7 +4366,7 @@ fn screen_class(
         Page::Difficulty => 105,
         Page::Sides => 11,
         Page::Users => 12,
-        Page::ChooseTeam(_) => 26,
+        Page::ChooseTeam => 26,
         Page::LeagueTeam => 25,
         Page::NewCareer(_) => 63,
         Page::Wizard(_, step) => crate::cab_view::Step::at(step).layout(),
@@ -4474,7 +4433,13 @@ pub(crate) fn screen_of(
         // User Setup: Pick Up's (0xd), the League Challenge's (0xe) and the
         // School's (0xc) share their slots.
         Page::Sides | Page::Users => 0x0d,
-        Page::ChooseTeam(_) => 0x1b,
+        Page::ChooseTeam => {
+            if menus.online_pick.is_none() && menus.team_screen.both_human {
+                0x1c
+            } else {
+                0x1b
+            }
+        }
         Page::LeagueTeam => 0x19,
         // The League Challenge's Choose Players is its own class on the same
         // code (`FUN_0026afc8` over `FUN_00269bb8`).
@@ -6125,7 +6090,7 @@ fn draw(
             Page::MatchBrowser | Page::GameData | Page::Delete(_) | Page::DataAsk => b::OPTIONS,
             Page::HighScores => crate::score_view::BACKDROP,
             Page::Sides | Page::Users => crate::users::BACKDROP,
-            Page::ChooseTeam(_) => crate::chooseteam::BACKDROP,
+            Page::ChooseTeam => crate::chooseteam::BACKDROP,
         };
         let handle = art.backdrop(n);
         if image.image != handle {
@@ -6145,7 +6110,7 @@ fn draw(
         // Their layouts' own legends (kind 34) stand for the prompts.
         Page::Sides
         | Page::Users
-        | Page::ChooseTeam(_)
+        | Page::ChooseTeam
         | Page::LeagueTeam
         | Page::Bracket(_)
         | Page::Completed(_)
@@ -6385,7 +6350,7 @@ fn draw(
             Page::PlayIt => Style::Screen(5),
             Page::Difficulty => Style::Screen(105),
             Page::Sides | Page::Users => Style::Screen(11),
-            Page::ChooseTeam(_) | Page::LeagueTeam => Style::Screen(26),
+            Page::ChooseTeam | Page::LeagueTeam => Style::Screen(26),
             Page::NewCareer(_) | Page::PremadeAsk(_) | Page::Wizard(..) => Style::Screen(61),
             Page::EditBaller(_) | Page::MoveSlots(_) | Page::MovePick(..) | Page::TheMoves(_) => {
                 Style::Screen(crate::cab_view::EDIT.class)
@@ -6444,7 +6409,7 @@ fn draw(
                     | Page::LayoutsAsk
                     | Page::Users
                     | Page::Sides
-                    | Page::ChooseTeam(_)
+                    | Page::ChooseTeam
                     | Page::LeagueTeam
                     | Page::Completed(_)
                     | Page::JoinTeam
@@ -6641,52 +6606,9 @@ fn draw(
                 ticks,
             ));
         }
-        if let (Page::ChooseTeam(side), Some(art)) = (page, art.as_ref()) {
+        if let (Page::ChooseTeam, Some(art)) = (page, art.as_ref()) {
             let grid = crate::chooseteam::grid(&disc, &save.story);
-            // The first seat on a side colours its panel.
-            let player = |s: usize| setup.seats.iter().position(|&(_, x)| x == s);
-            let panel = |s: usize| {
-                if s == side {
-                    crate::chooseteam::Panel::Picking {
-                        cursor,
-                        first: menus.team_scroll[side],
-                        player: player(s),
-                    }
-                } else if let Some((seat, picked)) = menus.online_others[s] {
-                    // Online, the other machine's side as it stands: live on
-                    // its team until its picks are in, then "Ready" (its
-                    // frame in its person's colour, 4P's past four).
-                    if picked {
-                        crate::chooseteam::Panel::Ready { player: Some(seat) }
-                    } else {
-                        let at = crate::chooseteam::position(&grid, setup.teams[s]);
-                        crate::chooseteam::Panel::Picking {
-                            cursor: at,
-                            first: crate::chooseteam::scroll(0, at),
-                            player: Some(seat),
-                        }
-                    }
-                } else if s < side {
-                    crate::chooseteam::Panel::Ready { player: player(s) }
-                } else if player(s).is_some() {
-                    // People on both sides (class 0x1c): the other side's
-                    // panel is live too, its cursor on its team; the
-                    // rewrite keeps a page per side, so it only looks it.
-                    let grid = crate::chooseteam::grid(&disc, &save.story);
-                    let at = crate::chooseteam::position(&grid, setup.teams[s]);
-                    crate::chooseteam::Panel::Picking {
-                        cursor: at,
-                        first: crate::chooseteam::scroll(0, at),
-                        player: player(s),
-                    }
-                } else {
-                    crate::chooseteam::Panel::Cpu
-                }
-            };
-            let sides = [0, 1].map(|s| crate::chooseteam::Side {
-                team: setup.teams[s],
-                panel: panel(s),
-            });
+            let sides = choose_team_sides(&menus, &setup, &grid);
             pieces.extend(crate::chooseteam::pieces(
                 look,
                 &mut fe.labels,
@@ -7328,7 +7250,7 @@ fn draw(
                 team: save.story.league_team.map_or(0, usize::from),
                 panel: crate::chooseteam::Panel::Picking {
                     cursor,
-                    first: menus.team_scroll[0],
+                    first: menus.team_screen.league_scroll,
                     player: Some(0),
                 },
             };
@@ -8132,28 +8054,316 @@ impl Menus {
     ) {
         self.stack = vec![(Page::Title, 0), (Page::Main, 0), (Page::Online, 0)];
         self.online_others = [None; 2];
-        let first = duties.sides.first().copied();
+        let has_sides = !duties.sides.is_empty();
         self.online_pick = Some(duties);
-        match first {
-            Some(side) => push_choose_team(self, disc, story, setup.teams[side], side),
-            None => {
-                self.court_random = None;
-                self.push(Page::ChooseCourt, crate::choosecourt::FIRST);
-            }
+        if has_sides {
+            begin_choose_team(self, setup, disc, story);
+            self.push(Page::ChooseTeam, 0);
+        } else {
+            self.court_random = None;
+            self.push(Page::ChooseCourt, crate::choosecourt::FIRST);
         }
     }
 }
 
-fn push_choose_team(
+/// Initialize Choose Team (`Menus::team_screen`) from `setup` and
+/// `menus.online_pick` over `grid`.
+fn begin_choose_team_on_grid(
     menus: &mut Menus,
+    setup: &MatchSetup,
+    grid: &[crate::chooseteam::Cell],
+) {
+    let cursors = [0, 1].map(|s| crate::chooseteam::position(grid, setup.teams[s]));
+    let scroll = cursors.map(|at| crate::chooseteam::scroll(0, at));
+    let (both_human, active) = if let Some(duties) = &menus.online_pick {
+        // Online always runs sequentially over `duties.sides` (class 0x1b);
+        // `online.rs` only puts `duties.sides[0]` in `setup.seats`.
+        (false, duties.sides.first().copied().unwrap_or(0))
+    } else {
+        let has_side = |s: usize| setup.seats.iter().any(|&(_, x)| x == s);
+        let both = !setup.demo && has_side(0) && has_side(1);
+        let first = if both {
+            0
+        } else {
+            setup.seats.first().map_or(0, |&(_, s)| s)
+        };
+        (both, first)
+    };
+    menus.team_screen = crate::chooseteam::Screen {
+        both_human,
+        cursors,
+        scroll,
+        ready: [false, false],
+        active,
+        league_scroll: menus.team_screen.league_scroll,
+    };
+}
+
+fn begin_choose_team(
+    menus: &mut Menus,
+    setup: &MatchSetup,
     disc: &Disc,
     story: &street_sim::story::Story,
-    team: usize,
-    side: usize,
 ) {
-    let at = crate::chooseteam::position(&crate::chooseteam::grid(disc, story), team);
-    menus.team_scroll[side] = crate::chooseteam::scroll(0, at);
-    menus.push(Page::ChooseTeam(side), at);
+    let grid = crate::chooseteam::grid(disc, story);
+    begin_choose_team_on_grid(menus, setup, &grid);
+}
+
+/// One controller's Choose Team input for a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TeamPress {
+    device: Device,
+    dx: i32,
+    dy: i32,
+    confirm: bool,
+    back: bool,
+}
+
+impl Default for TeamPress {
+    fn default() -> Self {
+        Self {
+            device: Device::Keyboard,
+            dx: 0,
+            dy: 0,
+            confirm: false,
+            back: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChooseTeamOutcome {
+    Picking,
+    Finished,
+    Left,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ChooseTeamStep {
+    outcome: ChooseTeamOutcome,
+    committed: [bool; 2],
+}
+
+/// Choose Team's per-controller input (`FUN_002710a0` for class 0x1c,
+/// `FUN_00270c78` for class 0x1b and online picking).
+fn choose_team_step(
+    presses: &[TeamPress],
+    menus: &mut Menus,
+    setup: &mut MatchSetup,
+    grid: &[crate::chooseteam::Cell],
+    games: u32,
+) -> ChooseTeamStep {
+    let mut committed = [false; 2];
+    let pick_team = |cursor: usize, side: usize| -> Option<usize> {
+        let roll = games.wrapping_mul(2_654_435_761) ^ (cursor as u32) ^ (side as u32);
+        crate::chooseteam::pick(grid, cursor, roll)
+    };
+
+    // If a pad disconnected on class 0x1c leaving a side without seats, fall
+    // back to class 0x1b so selection cannot softlock.
+    let has_side = |s: usize| setup.seats.iter().any(|&(_, x)| x == s);
+    if menus.team_screen.both_human && menus.online_pick.is_none() && (!has_side(0) || !has_side(1))
+    {
+        menus.team_screen.both_human = false;
+        menus.team_screen.active = if !menus.team_screen.ready[0] { 0 } else { 1 };
+    }
+
+    if menus.team_screen.both_human && menus.online_pick.is_none() {
+        let ready_before = menus.team_screen.ready;
+        let mut want_leave = false;
+        for &p in presses {
+            let Some(&(_, s)) = setup.seats.iter().find(|&&(d, _)| d == p.device) else {
+                continue;
+            };
+            if !menus.team_screen.ready[s] {
+                if p.dx != 0 || p.dy != 0 {
+                    let to =
+                        crate::chooseteam::step(grid, menus.team_screen.cursors[s], p.dx, p.dy);
+                    menus.team_screen.cursors[s] = to;
+                    menus.team_screen.scroll[s] =
+                        crate::chooseteam::scroll(menus.team_screen.scroll[s], to);
+                }
+                if p.confirm {
+                    if let Some(team) = pick_team(menus.team_screen.cursors[s], s) {
+                        setup.teams[s] = team;
+                        menus.team_screen.ready[s] = true;
+                        committed[s] = true;
+                    } else {
+                        menus.cue = Some(crate::audio::cue::MENU_REFUSE);
+                    }
+                } else if p.back {
+                    want_leave = true;
+                }
+            } else if p.back && !committed[s] {
+                menus.team_screen.ready[s] = false;
+            }
+        }
+        let outcome = if menus.team_screen.ready == [true, true] {
+            ChooseTeamOutcome::Finished
+        } else if want_leave
+            && !ready_before[0]
+            && !ready_before[1]
+            && !menus.team_screen.ready[0]
+            && !menus.team_screen.ready[1]
+        {
+            ChooseTeamOutcome::Left
+        } else {
+            ChooseTeamOutcome::Picking
+        };
+        return ChooseTeamStep { outcome, committed };
+    }
+
+    // Class 0x1b (offline single-side human or demo) and online picking:
+    // sequentially step through owned sides.
+    let owned: Vec<usize> = if let Some(duties) = &menus.online_pick {
+        duties.sides.clone()
+    } else {
+        let first = setup.seats.first().map_or(0, |&(_, s)| s);
+        vec![first, 1 - first]
+    };
+    if owned.is_empty() {
+        return ChooseTeamStep {
+            outcome: ChooseTeamOutcome::Finished,
+            committed,
+        };
+    }
+    let mut active = menus.team_screen.active;
+    if !owned.contains(&active) || menus.team_screen.ready[active] {
+        if let Some(&first_open) = owned.iter().find(|&&s| !menus.team_screen.ready[s]) {
+            active = first_open;
+            menus.team_screen.active = active;
+        } else {
+            return ChooseTeamStep {
+                outcome: ChooseTeamOutcome::Finished,
+                committed,
+            };
+        }
+    }
+    let dx = presses.iter().map(|p| p.dx).sum::<i32>().signum();
+    let dy = presses.iter().map(|p| p.dy).sum::<i32>().signum();
+    let confirm = presses.iter().any(|p| p.confirm);
+    let back = presses.iter().any(|p| p.back);
+    if dx != 0 || dy != 0 {
+        let to = crate::chooseteam::step(grid, menus.team_screen.cursors[active], dx, dy);
+        menus.team_screen.cursors[active] = to;
+        menus.team_screen.scroll[active] =
+            crate::chooseteam::scroll(menus.team_screen.scroll[active], to);
+    }
+    if confirm {
+        if let Some(team) = pick_team(menus.team_screen.cursors[active], active) {
+            setup.teams[active] = team;
+            menus.team_screen.ready[active] = true;
+            committed[active] = true;
+            if let Some(&next_side) = owned.iter().find(|&&s| !menus.team_screen.ready[s]) {
+                menus.team_screen.active = next_side;
+            } else {
+                return ChooseTeamStep {
+                    outcome: ChooseTeamOutcome::Finished,
+                    committed,
+                };
+            }
+        } else {
+            menus.cue = Some(crate::audio::cue::MENU_REFUSE);
+        }
+    } else if back {
+        if let Some(&prev_side) = owned.iter().rev().find(|&&s| menus.team_screen.ready[s]) {
+            menus.team_screen.ready[prev_side] = false;
+            menus.team_screen.active = prev_side;
+        } else {
+            return ChooseTeamStep {
+                outcome: ChooseTeamOutcome::Left,
+                committed,
+            };
+        }
+    }
+    ChooseTeamStep {
+        outcome: ChooseTeamOutcome::Picking,
+        committed,
+    }
+}
+
+fn choose_team_navigate(
+    input: &MenuInput,
+    menus: &mut Menus,
+    setup: &mut MatchSetup,
+    disc: &Disc,
+    story: &street_sim::story::Story,
+    mut session: Option<&mut crate::session::Session>,
+    devices: &[Device],
+) -> ChooseTeamOutcome {
+    let presses: Vec<TeamPress> = devices
+        .iter()
+        .map(|&device| TeamPress {
+            device,
+            dx: input.step_of(device),
+            dy: input.vertical_of(device),
+            confirm: input.confirm_of(device),
+            back: input.back_of(device),
+        })
+        .collect();
+    let grid = crate::chooseteam::grid(disc, story);
+    let step = choose_team_step(&presses, menus, setup, &grid, story.games);
+    for side in 0..2 {
+        if step.committed[side] {
+            computer_three(session.as_deref_mut(), setup, side, disc, story);
+        }
+    }
+    step.outcome
+}
+
+/// Both sides' rendered panel state for Choose Team (`0x1b`, `0x1c`, and
+/// online picking).
+fn choose_team_sides(
+    menus: &Menus,
+    setup: &MatchSetup,
+    grid: &[crate::chooseteam::Cell],
+) -> [crate::chooseteam::Side; 2] {
+    let ts = menus.team_screen;
+    // Class 0x1c colours each side's frame by its last controller
+    // (`FUN_00271478`); class 0x1b uses the owner's colour (`FUN_00270848`)
+    // or grey (`None`) for the computer.
+    let player = |s: usize| {
+        if ts.both_human {
+            setup.seats.iter().rposition(|&(_, x)| x == s)
+        } else {
+            setup.seats.iter().position(|&(_, x)| x == s)
+        }
+    };
+    let panel = |s: usize| {
+        if let Some(duties) = &menus.online_pick
+            && !duties.sides.contains(&s)
+        {
+            return if let Some((seat, picked)) = menus.online_others[s] {
+                if picked {
+                    crate::chooseteam::Panel::Ready { player: Some(seat) }
+                } else {
+                    let at = crate::chooseteam::position(grid, setup.teams[s]);
+                    crate::chooseteam::Panel::Picking {
+                        cursor: at,
+                        first: crate::chooseteam::scroll(0, at),
+                        player: Some(seat),
+                    }
+                }
+            } else {
+                crate::chooseteam::Panel::Cpu
+            };
+        }
+        if ts.ready[s] {
+            crate::chooseteam::Panel::Ready { player: player(s) }
+        } else if ts.both_human || s == ts.active {
+            crate::chooseteam::Panel::Picking {
+                cursor: ts.cursors[s],
+                first: ts.scroll[s],
+                player: player(s),
+            }
+        } else {
+            crate::chooseteam::Panel::Cpu
+        }
+    };
+    [0, 1].map(|s| crate::chooseteam::Side {
+        team: setup.teams[s],
+        panel: panel(s),
+    })
 }
 
 /// The people who pick a match side's players: its seats, 1P first, two at
@@ -9060,12 +9270,13 @@ fn after_user_setup(
         menus.school_user_setup = false;
         story::begin_league_for_setup(&mut save.story, setup);
         // Class 0x19 opens on its list's first node (`FUN_0021f230`).
-        menus.team_scroll[0] = 0;
+        menus.team_screen.league_scroll = 0;
         *menus.stack.last_mut().unwrap() = (Page::LeagueTeam, 0);
         return;
     }
     setup.demo = setup.seats.is_empty();
-    push_choose_team(menus, disc, &save.story, setup.teams[0], 0);
+    begin_choose_team(menus, setup, disc, &save.story);
+    menus.push(Page::ChooseTeam, 0);
 }
 
 /// The four columns as the page shows them: on Choose Sides every
@@ -9629,12 +9840,530 @@ mod tests {
         assert!(cats[2].players.is_empty(), "no legends unlocked yet");
     }
 
+    fn test_choose_team_grid() -> Vec<crate::chooseteam::Cell> {
+        let mut cells = vec![
+            crate::chooseteam::Cell {
+                team: None,
+                wide: None,
+            },
+            crate::chooseteam::Cell {
+                team: Some(crate::chooseteam::LEAGUE_STARS),
+                wide: Some(0),
+            },
+            crate::chooseteam::Cell {
+                team: Some(crate::chooseteam::OLD_SCHOOL),
+                wide: Some(0),
+            },
+            crate::chooseteam::Cell {
+                team: None,
+                wide: None,
+            },
+        ];
+        for t in 0..crate::chooseteam::LEAGUE_TEAMS {
+            cells.push(crate::chooseteam::Cell {
+                team: Some(t),
+                wide: None,
+            });
+        }
+        cells.push(crate::chooseteam::Cell {
+            team: Some(crate::chooseteam::RANDOM),
+            wide: None,
+        });
+        while !cells.len().is_multiple_of(crate::chooseteam::COLUMNS) {
+            cells.push(crate::chooseteam::Cell {
+                team: None,
+                wide: None,
+            });
+        }
+        cells
+    }
+
+    fn test_setup(seats: Vec<(Device, usize)>) -> MatchSetup {
+        MatchSetup {
+            teams: [0, 1],
+            lineups: [[0, 1, 2], [3, 4, 5]],
+            court: String::new(),
+            rules: street_sim::Rules::default(),
+            seed: 0,
+            demo: seats.is_empty(),
+            watch: false,
+            seats,
+            users: Vec::new(),
+            online: false,
+            actor_order: false,
+        }
+    }
+
     #[test]
-    fn teams_then_players_each_for_both_sides() {
-        // Class 0x1b readies one side and goes live on the other; with both
-        // ready, Choose Players (0x1d) does the same; then Choose Court.
-        assert_eq!(after_team(0), (Page::ChooseTeam(1), 0));
-        assert_eq!(after_team(1), (Page::ChoosePlayers, 0));
+    fn class_0x1c_lets_both_sides_scroll_ready_and_unready_independently() {
+        let grid = test_choose_team_grid();
+        let pad1 = Device::Pad(Entity::from_raw_u32(1).unwrap());
+        let pad2 = Device::Pad(Entity::from_raw_u32(2).unwrap());
+        let mut setup = test_setup(vec![(pad1, 0), (pad2, 1)]);
+        let mut menus = Menus::default();
+        let story = street_sim::story::Story::default();
+        begin_choose_team_on_grid(&mut menus, &setup, &grid);
+
+        assert!(menus.team_screen.both_human);
+        assert_eq!(screen_of(Page::ChooseTeam, &menus, &story), Some(0x1c));
+        assert_eq!(menus.team_screen.ready, [false, false]);
+        assert_eq!(menus.team_screen.cursors, [4, 5]);
+
+        // Both sides scroll on the same frame independently (down to row 2 -> scroll advances).
+        let step = choose_team_step(
+            &[
+                TeamPress {
+                    device: pad1,
+                    dy: 1,
+                    ..Default::default()
+                },
+                TeamPress {
+                    device: pad2,
+                    dx: 1,
+                    dy: 1,
+                    ..Default::default()
+                },
+            ],
+            &mut menus,
+            &mut setup,
+            &grid,
+            0,
+        );
+        assert_eq!(step.outcome, ChooseTeamOutcome::Picking);
+        assert_eq!(menus.team_screen.cursors, [8, 10]);
+        assert_eq!(menus.team_screen.scroll, [1, 1]);
+
+        // Side 0 confirms while side 1 keeps scrolling.
+        let step = choose_team_step(
+            &[
+                TeamPress {
+                    device: pad1,
+                    confirm: true,
+                    ..Default::default()
+                },
+                TeamPress {
+                    device: pad2,
+                    dx: 1,
+                    ..Default::default()
+                },
+            ],
+            &mut menus,
+            &mut setup,
+            &grid,
+            0,
+        );
+        assert_eq!(step.outcome, ChooseTeamOutcome::Picking);
+        assert_eq!(step.committed, [true, false]);
+        assert_eq!(menus.team_screen.ready, [true, false]);
+        assert_eq!(setup.teams[0], 4);
+        assert_eq!(menus.team_screen.cursors[1], 11);
+
+        // Ready side 0 ignores directional steps, then un-readies on back.
+        let step = choose_team_step(
+            &[TeamPress {
+                device: pad1,
+                dx: 1,
+                ..Default::default()
+            }],
+            &mut menus,
+            &mut setup,
+            &grid,
+            0,
+        );
+        assert_eq!(step.outcome, ChooseTeamOutcome::Picking);
+        assert_eq!(menus.team_screen.cursors[0], 8);
+
+        let step = choose_team_step(
+            &[TeamPress {
+                device: pad1,
+                back: true,
+                ..Default::default()
+            }],
+            &mut menus,
+            &mut setup,
+            &grid,
+            0,
+        );
+        assert_eq!(step.outcome, ChooseTeamOutcome::Picking);
+        assert_eq!(menus.team_screen.ready, [false, false]);
+
+        // Side 0 moves right and both sides confirm -> Finished.
+        let step = choose_team_step(
+            &[
+                TeamPress {
+                    device: pad1,
+                    dx: 1,
+                    confirm: true,
+                    ..Default::default()
+                },
+                TeamPress {
+                    device: pad2,
+                    confirm: true,
+                    ..Default::default()
+                },
+            ],
+            &mut menus,
+            &mut setup,
+            &grid,
+            0,
+        );
+        assert_eq!(step.outcome, ChooseTeamOutcome::Finished);
+        assert_eq!(step.committed, [true, true]);
+        assert_eq!(setup.teams, [5, 7]);
+    }
+
+    #[test]
+    fn class_0x1c_cancel_leaves_only_when_neither_side_is_ready() {
+        let grid = test_choose_team_grid();
+        let pad1 = Device::Pad(Entity::from_raw_u32(1).unwrap());
+        let pad2 = Device::Pad(Entity::from_raw_u32(2).unwrap());
+        let mut setup = test_setup(vec![(pad1, 0), (pad2, 1)]);
+        let mut menus = Menus::default();
+        begin_choose_team_on_grid(&mut menus, &setup, &grid);
+
+        // Ready side 0 first.
+        let step = choose_team_step(
+            &[TeamPress {
+                device: pad1,
+                confirm: true,
+                ..Default::default()
+            }],
+            &mut menus,
+            &mut setup,
+            &grid,
+            0,
+        );
+        assert_eq!(step.outcome, ChooseTeamOutcome::Picking);
+        assert_eq!(menus.team_screen.ready, [true, false]);
+
+        // Unready side 1 pressing back must NOT leave while side 0 is ready.
+        let step = choose_team_step(
+            &[TeamPress {
+                device: pad2,
+                back: true,
+                ..Default::default()
+            }],
+            &mut menus,
+            &mut setup,
+            &grid,
+            0,
+        );
+        assert_eq!(step.outcome, ChooseTeamOutcome::Picking);
+        assert_eq!(menus.team_screen.ready, [true, false]);
+
+        // Side 0 pressing back un-readies side 0 instead of leaving.
+        let step = choose_team_step(
+            &[TeamPress {
+                device: pad1,
+                back: true,
+                ..Default::default()
+            }],
+            &mut menus,
+            &mut setup,
+            &grid,
+            0,
+        );
+        assert_eq!(step.outcome, ChooseTeamOutcome::Picking);
+        assert_eq!(menus.team_screen.ready, [false, false]);
+
+        // Now neither side is ready -> cancel leaves Choose Team.
+        let step = choose_team_step(
+            &[TeamPress {
+                device: pad2,
+                back: true,
+                ..Default::default()
+            }],
+            &mut menus,
+            &mut setup,
+            &grid,
+            0,
+        );
+        assert_eq!(step.outcome, ChooseTeamOutcome::Left);
+    }
+
+    #[test]
+    fn class_0x1b_readies_human_side_unlocks_cpu_side_and_back_redarkens_cpu() {
+        let grid = test_choose_team_grid();
+        let kb = Device::Keyboard;
+        let mut setup = test_setup(vec![(kb, 0)]);
+        let mut menus = Menus::default();
+        let story = street_sim::story::Story::default();
+        begin_choose_team_on_grid(&mut menus, &setup, &grid);
+
+        assert!(!menus.team_screen.both_human);
+        assert_eq!(menus.team_screen.active, 0);
+        assert_eq!(screen_of(Page::ChooseTeam, &menus, &story), Some(0x1b));
+
+        // Initially: human side 0 picking, CPU side 1 darkened.
+        let sides = choose_team_sides(&menus, &setup, &grid);
+        assert!(matches!(
+            sides[0].panel,
+            crate::chooseteam::Panel::Picking {
+                player: Some(0),
+                ..
+            }
+        ));
+        assert_eq!(sides[1].panel, crate::chooseteam::Panel::Cpu);
+
+        // Confirm human side 0 -> side 0 Ready, CPU side 1 unlocked (grey frame).
+        let step = choose_team_step(
+            &[TeamPress {
+                device: kb,
+                dx: 1,
+                confirm: true,
+                ..Default::default()
+            }],
+            &mut menus,
+            &mut setup,
+            &grid,
+            0,
+        );
+        assert_eq!(step.outcome, ChooseTeamOutcome::Picking);
+        assert_eq!(step.committed, [true, false]);
+        assert_eq!(setup.teams[0], 1);
+        assert_eq!(menus.team_screen.ready, [true, false]);
+        assert_eq!(menus.team_screen.active, 1);
+
+        let sides = choose_team_sides(&menus, &setup, &grid);
+        assert_eq!(
+            sides[0].panel,
+            crate::chooseteam::Panel::Ready { player: Some(0) }
+        );
+        assert!(matches!(
+            sides[1].panel,
+            crate::chooseteam::Panel::Picking { player: None, .. }
+        ));
+
+        // Back un-readies side 0 and re-darkens CPU side 1.
+        let step = choose_team_step(
+            &[TeamPress {
+                device: kb,
+                back: true,
+                ..Default::default()
+            }],
+            &mut menus,
+            &mut setup,
+            &grid,
+            0,
+        );
+        assert_eq!(step.outcome, ChooseTeamOutcome::Picking);
+        assert_eq!(menus.team_screen.ready, [false, false]);
+        assert_eq!(menus.team_screen.active, 0);
+        let sides = choose_team_sides(&menus, &setup, &grid);
+        assert!(matches!(
+            sides[0].panel,
+            crate::chooseteam::Panel::Picking {
+                player: Some(0),
+                ..
+            }
+        ));
+        assert_eq!(sides[1].panel, crate::chooseteam::Panel::Cpu);
+
+        // Confirm side 0 then side 1 -> Finished.
+        let step = choose_team_step(
+            &[TeamPress {
+                device: kb,
+                confirm: true,
+                ..Default::default()
+            }],
+            &mut menus,
+            &mut setup,
+            &grid,
+            0,
+        );
+        assert_eq!(step.outcome, ChooseTeamOutcome::Picking);
+        let step = choose_team_step(
+            &[TeamPress {
+                device: kb,
+                dx: 1,
+                confirm: true,
+                ..Default::default()
+            }],
+            &mut menus,
+            &mut setup,
+            &grid,
+            0,
+        );
+        assert_eq!(step.outcome, ChooseTeamOutcome::Finished);
+        assert_eq!(step.committed, [false, true]);
+        assert_eq!(setup.teams[1], 2);
+    }
+
+    #[test]
+    fn class_0x1c_colours_each_panel_by_its_last_controller() {
+        let grid = test_choose_team_grid();
+        let pad = |n: u32| Device::Pad(Entity::from_raw_u32(n).unwrap());
+        // Seat 0 -> side 0, seat 1 -> side 1, seat 2 -> side 0, seat 3 -> side 1.
+        let setup = test_setup(vec![(pad(1), 0), (pad(2), 1), (pad(3), 0), (pad(4), 1)]);
+        let mut menus = Menus::default();
+        begin_choose_team_on_grid(&mut menus, &setup, &grid);
+
+        assert!(menus.team_screen.both_human);
+        let sides = choose_team_sides(&menus, &setup, &grid);
+        assert!(matches!(
+            sides[0].panel,
+            crate::chooseteam::Panel::Picking {
+                player: Some(2),
+                ..
+            }
+        ));
+        assert!(matches!(
+            sides[1].panel,
+            crate::chooseteam::Panel::Picking {
+                player: Some(3),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn online_pick_both_sides_uses_duties_not_only_setup_seats() {
+        let grid = test_choose_team_grid();
+        let kb = Device::Keyboard;
+        // Mirrors `online.rs:1736-1743`: only `duties.sides[0]` is placed in `setup.seats`
+        // even when the creator owns both `[0, 1]`.
+        let mut setup = test_setup(vec![(kb, 0)]);
+        setup.online = true;
+        let mut menus = Menus {
+            stack: vec![
+                (Page::Title, 0),
+                (Page::Main, 0),
+                (Page::Online, 0),
+                (Page::ChooseTeam, 0),
+            ],
+            online_pick: Some(crate::lobby::Duties {
+                sides: vec![0, 1],
+                court: true,
+            }),
+            ..Default::default()
+        };
+        let story = street_sim::story::Story::default();
+        begin_choose_team_on_grid(&mut menus, &setup, &grid);
+
+        assert!(!menus.team_screen.both_human);
+        assert_eq!(menus.team_screen.active, 0);
+        assert_eq!(screen_of(Page::ChooseTeam, &menus, &story), Some(0x1b));
+
+        // Confirm side 0 -> advances sequentially to owned side 1 instead of finishing.
+        let step = choose_team_step(
+            &[TeamPress {
+                device: kb,
+                confirm: true,
+                ..Default::default()
+            }],
+            &mut menus,
+            &mut setup,
+            &grid,
+            0,
+        );
+        assert_eq!(step.outcome, ChooseTeamOutcome::Picking);
+        assert_eq!(menus.team_screen.ready, [true, false]);
+        assert_eq!(menus.team_screen.active, 1);
+
+        // Back on side 1 undoes side 0 rather than leaving for Page::Online.
+        let step = choose_team_step(
+            &[TeamPress {
+                device: kb,
+                back: true,
+                ..Default::default()
+            }],
+            &mut menus,
+            &mut setup,
+            &grid,
+            0,
+        );
+        assert_eq!(step.outcome, ChooseTeamOutcome::Picking);
+        assert_eq!(menus.team_screen.ready, [false, false]);
+        assert_eq!(menus.team_screen.active, 0);
+
+        // Back again with no ready side leaves for Page::Online.
+        let step = choose_team_step(
+            &[TeamPress {
+                device: kb,
+                back: true,
+                ..Default::default()
+            }],
+            &mut menus,
+            &mut setup,
+            &grid,
+            0,
+        );
+        assert_eq!(step.outcome, ChooseTeamOutcome::Left);
+
+        // Confirm side 0 then side 1 -> Finished.
+        assert_eq!(
+            choose_team_step(
+                &[TeamPress {
+                    device: kb,
+                    confirm: true,
+                    ..Default::default()
+                }],
+                &mut menus,
+                &mut setup,
+                &grid,
+                0,
+            )
+            .outcome,
+            ChooseTeamOutcome::Picking
+        );
+        assert_eq!(
+            choose_team_step(
+                &[TeamPress {
+                    device: kb,
+                    dx: 1,
+                    confirm: true,
+                    ..Default::default()
+                }],
+                &mut menus,
+                &mut setup,
+                &grid,
+                0,
+            )
+            .outcome,
+            ChooseTeamOutcome::Finished
+        );
+        assert_eq!(setup.teams[1], 2);
+
+        // Single-side online guest (`duties.sides = [1]`) renders remote side 0 from `online_others`.
+        let mut guest_setup = test_setup(vec![(kb, 1)]);
+        guest_setup.online = true;
+        let mut guest_menus = Menus {
+            online_pick: Some(crate::lobby::Duties {
+                sides: vec![1],
+                court: false,
+            }),
+            online_others: [Some((0, true)), None],
+            ..Default::default()
+        };
+        begin_choose_team_on_grid(&mut guest_menus, &guest_setup, &grid);
+        assert_eq!(guest_menus.team_screen.active, 1);
+        let sides = choose_team_sides(&guest_menus, &guest_setup, &grid);
+        assert_eq!(
+            sides[0].panel,
+            crate::chooseteam::Panel::Ready { player: Some(0) }
+        );
+        assert!(matches!(
+            sides[1].panel,
+            crate::chooseteam::Panel::Picking {
+                player: Some(0),
+                ..
+            }
+        ));
+        assert_eq!(
+            choose_team_step(
+                &[TeamPress {
+                    device: kb,
+                    confirm: true,
+                    ..Default::default()
+                }],
+                &mut guest_menus,
+                &mut guest_setup,
+                &grid,
+                0,
+            )
+            .outcome,
+            ChooseTeamOutcome::Finished
+        );
     }
 
     #[test]
@@ -9719,7 +10448,7 @@ mod tests {
         assert_eq!(asks(&on(Page::HighScores), &[], kb), Some(0x3e9));
         assert_eq!(asks(&on(Page::Rewards), &[], kb), Some(0x44e));
         assert_eq!(asks(&on(Page::Trax), &[], kb), Some(10));
-        assert_eq!(asks(&on(Page::ChooseTeam(1)), &[], kb), Some(200));
+        assert_eq!(asks(&on(Page::ChooseTeam), &[], kb), Some(200));
         assert_eq!(asks(&on(Page::LeagueTeam), &[], kb), Some(200));
         assert_eq!(asks(&on(Page::League), &[], kb), Some(0x457));
         assert_eq!(asks(&on(Page::Careers), &[], kb), Some(535));
@@ -9759,7 +10488,7 @@ mod tests {
         assert_eq!(asks(&on(Page::ChooseCourt), &[(pad, 0)], kb), None);
         assert_eq!(asks(&on(Page::ChooseCourt), &[(pad, 0)], pad), Some(0xd06));
         // Choose Team takes it from anyone.
-        assert_eq!(asks(&on(Page::ChooseTeam(0)), &[(pad, 0)], kb), Some(200));
+        assert_eq!(asks(&on(Page::ChooseTeam), &[(pad, 0)], kb), Some(200));
         // Be A Legend's map, a bracket and Choose Region only from the
         // user's own pad (`+0xd4`), the one seated for the run.
         let other = Device::Pad(Entity::from_raw_u32(4).unwrap());
@@ -9792,12 +10521,7 @@ mod tests {
             assert_eq!(listens_to(page, &[]), None);
             assert!(allows(None, other));
         }
-        for page in [
-            Page::Story,
-            Page::Bracket(0),
-            Page::ChooseTeam(0),
-            Page::Main,
-        ] {
+        for page in [Page::Story, Page::Bracket(0), Page::ChooseTeam, Page::Main] {
             assert_eq!(listens_to(page, &[(pad, 0)]), None, "{page:?}");
         }
     }
@@ -9922,7 +10646,7 @@ mod tests {
                 (464.0, 277.0, 176.0, 96.0),
             ),
             (
-                Page::ChooseTeam(0),
+                Page::ChooseTeam,
                 "/MOVIES/XLP0003.NFX",
                 (0.0, 0.0, 336.0, 192.0),
             ),
@@ -10399,7 +11123,7 @@ mod tests {
         let mut menus = Menus::default();
         let story = street_sim::story::Story::default();
         menus.online_pick = Some(crate::lobby::Duties::default());
-        assert!(select_asks(Page::ChooseTeam(0), &menus, &story, &[], None).is_none());
+        assert!(select_asks(Page::ChooseTeam, &menus, &story, &[], None).is_none());
 
         menus.online_picked = true;
         menus.online_others = [Some((1, true)), None];

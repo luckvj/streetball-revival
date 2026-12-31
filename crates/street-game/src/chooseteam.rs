@@ -18,9 +18,9 @@
 //! picks for it (`FUN_00270428`), and its frame takes the sheet's own
 //! grey (`FUN_002103e8`).
 //!
-//! The rewrite picks the home team then the away team on its own pages
-//! (then each side's players), so each page draws the panel it is picking
-//! on with the cursor and the other as it stands.
+//! One screen handles both sides (`Screen`): class `0x1b` readies one side
+//! and unlocks the other sequentially, while class `0x1c` lets both sides'
+//! controllers scroll, ready, and un-ready independently at once.
 
 use bevy::prelude::*;
 use street_assets::db::Skill;
@@ -250,6 +250,25 @@ pub fn meters(disc: &Disc, team: usize) -> [u8; 3] {
         average(&|r| ((bar(r, Skill::Blocks) + bar(r, Skill::Steals) + 0.5) / 2.0).round());
     let overall = (((f32::from(offense) + f32::from(defense) + 0.5) / 2.0).round() as u8).min(5);
     [offense, defense, overall]
+}
+
+/// Both sides' state on Choose Team (classes `0x1b` and `0x1c`), plus the
+/// scroll offset for the League Challenge's Choose Team (class `0x19`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Screen {
+    /// Class `0x1c` (`FUN_00270ee0`): offline with people on both sides, so
+    /// each side's controllers drive its own panel simultaneously.
+    pub both_human: bool,
+    /// Focused grid cell for each side (`0` home, `1` away).
+    pub cursors: [usize; 2],
+    /// First visible grid row for each side.
+    pub scroll: [usize; 2],
+    /// Whether each side has locked its team ("Ready").
+    pub ready: [bool; 2],
+    /// Active side in class `0x1b` (`!both_human`).
+    pub active: usize,
+    /// First visible grid row for `Page::LeagueTeam` (class `0x19`).
+    pub league_scroll: usize,
 }
 
 /// How a panel stands.

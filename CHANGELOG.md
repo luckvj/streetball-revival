@@ -5,6 +5,14 @@ its version's part.
 
 ## Unreleased
 
+- **Implement Choose Team class `0x1c` simultaneous two-side selection (`street-game/src/{chooseteam,exit_ask,game,menu}.rs`).**
+  Added `chooseteam::Screen` and unified `Page::ChooseTeam`; returned `0x1c`/
+  `0x1b` from `screen_of` while preserving `screen_class` `26` for
+  `help_view::TABLE`; added per-controller `choose_team_step` with disconnect
+  fallback to `0x1b`, sequential `duties.sides` online picking, `rposition`
+  last-controller coloring in `0x1c`, `spawn_menu`/`PlayersOutcome::Left`
+  re-initialization, and 5 disc-free unit tests.
+
 - **Compute gloss sphere-map UVs per vertex in `gloss.wesl` (`street-render/src/{gloss.rs,gloss.wesl}`).**
   Moved gloss sphere-map UV projection into the `gloss.wesl` vertex stage via
   `@location(8) gloss_st` (matching `Texture_ToonShade_Skin` and
