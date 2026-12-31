@@ -1,11 +1,15 @@
 //! Drawing the simulation: players, the ball, the camera and the score.
 
-use std::f32::consts::PI;
+use std::{
+    collections::{HashMap, HashSet},
+    f32::consts::PI,
+};
 
 use bevy::prelude::*;
 use street_render::{
     animation::{Animator, Rig},
     court::DrawGroup,
+    shadow::{FloorOverlayBand, FloorOverlayMaterial, floor_overlay_material},
 };
 use street_sim::{
     Action, BallState, Gait, PassStyle, Phase, ball, player::DunkStyle, records::Picture, street,
@@ -3637,6 +3641,14 @@ pub struct TeamIndicator {
     pub star: bool,
 }
 
+/// Floor-level `Transparent3d` sort band for an indicator entity, upgraded from
+/// `StandardMaterial` to [`FloorOverlayMaterial`] by [`sync_indicator`].
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IndicatorOverlay(pub FloorOverlayBand);
+
+pub type UpgradedIndicators =
+    HashMap<(AssetId<StandardMaterial>, FloorOverlayBand), Handle<FloorOverlayMaterial>>;
+
 pub fn spawn_camera(commands: &mut Commands) {
     // FUN_003038b0 builds a new manager for every match.
     commands.insert_resource(ActiveCamera::default());
@@ -4795,6 +4807,7 @@ pub fn spawn_indicator(
             commands.spawn((
                 Mesh3d(art.ind1.clone()),
                 MeshMaterial3d(disc_mat.clone()),
+                IndicatorOverlay(FloorOverlayBand::Disc),
                 Transform::from_scale(Vec3::splat(IND_TEAM_SCALE)),
                 Visibility::Hidden,
                 TeamIndicator { slot, star: false },
@@ -4803,6 +4816,7 @@ pub fn spawn_indicator(
             commands.spawn((
                 Mesh3d(art.ind1.clone()),
                 MeshMaterial3d(star_mat.clone()),
+                IndicatorOverlay(FloorOverlayBand::Star),
                 Transform::from_scale(Vec3::splat(IND_TEAM_SCALE)),
                 Visibility::Hidden,
                 TeamIndicator { slot, star: true },
@@ -4818,6 +4832,7 @@ pub fn spawn_indicator(
                 MeshMaterial3d(
                     materials.add(ind_mat(pad_indicator_colour(k), Some(art.quarter.clone()))),
                 ),
+                IndicatorOverlay(FloorOverlayBand::Ring),
                 Transform {
                     rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_4),
                     scale: Vec3::splat(IND_RING_SCALE),
@@ -4830,6 +4845,7 @@ pub fn spawn_indicator(
             commands.spawn((
                 Mesh3d(art.ind1.clone()),
                 MeshMaterial3d(materials.add(ind_mat(shot_dot_colour(0), Some(art.disc.clone())))),
+                IndicatorOverlay(FloorOverlayBand::Dot),
                 Transform::from_scale(Vec3::splat(IND_DOT_SCALE)),
                 Visibility::Hidden,
                 ShotDot(k),
@@ -4845,6 +4861,7 @@ pub fn spawn_indicator(
         commands.spawn((
             Mesh3d(ring.clone()),
             MeshMaterial3d(materials.add(ind_mat(pad_indicator_colour(k), None))),
+            IndicatorOverlay(FloorOverlayBand::Ring),
             Transform::from_rotation(Quat::from_rotation_x(-PI / 2.0)),
             Visibility::Hidden,
             Indicator(k),
@@ -4856,19 +4873,23 @@ pub fn spawn_indicator(
 /// Keep each person's 4-quadrant ring and shot-range center dot under their
 /// player, and the human team's backing discs and stars under its 3 players
 /// (when Onscreen Help is on); all hidden in demo mode, replays, intros, and
-/// staged sequences (`0x3149a8`).
+/// staged sequences (`0x3149a8`). Upgrades indicator materials to
+/// [`FloorOverlayMaterial`] in their respective `Transparent3d` sort bands
+/// (`Disc = -2800`, `Star = -2600`, `Ring = -2400`, `Dot = -2200`).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_indicator(
+    mut commands: Commands,
     sim: Res<Sim>,
     intro: Option<Res<crate::intro::MatchIntro>>,
     tape: Option<Res<crate::tape::Tape>>,
     control: Res<Control>,
-    (mut rings, mut dots, mut team_inds): (
+    (mut rings, mut dots, mut team_inds, pending, active_overlays): (
         Query<(&Indicator, &mut Transform, &mut Visibility)>,
         Query<
             (
                 &ShotDot,
-                &MeshMaterial3d<StandardMaterial>,
+                Option<&MeshMaterial3d<StandardMaterial>>,
+                Option<&MeshMaterial3d<FloorOverlayMaterial>>,
                 &mut Transform,
                 &mut Visibility,
             ),
@@ -4878,10 +4899,25 @@ pub fn sync_indicator(
             (&TeamIndicator, &mut Transform, &mut Visibility),
             (Without<Indicator>, Without<ShotDot>),
         >,
+        Query<(Entity, &IndicatorOverlay, &MeshMaterial3d<StandardMaterial>)>,
+        Query<&MeshMaterial3d<FloorOverlayMaterial>>,
     ),
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    (mut materials, mut floor_materials): (
+        ResMut<Assets<StandardMaterial>>,
+        Option<ResMut<Assets<FloorOverlayMaterial>>>,
+    ),
     options: Option<Res<crate::options::Options>>,
+    mut upgraded: Local<UpgradedIndicators>,
 ) {
+    if !upgraded.is_empty() {
+        let in_use: HashSet<AssetId<FloorOverlayMaterial>> =
+            active_overlays.iter().map(|m| m.0.id()).collect();
+        let pending_bases: HashSet<AssetId<StandardMaterial>> =
+            pending.iter().map(|(_, _, m)| m.0.id()).collect();
+        upgraded.retain(|&(base_id, _), handle| {
+            in_use.contains(&handle.id()) || pending_bases.contains(&base_id)
+        });
+    }
     // Whom person `k` (1P = 0) drives, here or online elsewhere.
     let people = control.people();
     let seat = |k: usize| people.iter().find(|p| p.0 == k).map(|p| p.2);
@@ -4941,16 +4977,27 @@ pub fn sync_indicator(
         };
         visibility.set_if_neq(want);
     }
-    for (ShotDot(k), mat_handle, mut transform, mut visibility) in &mut dots {
+    for (ShotDot(k), std_mat, floor_mat, mut transform, mut visibility) in &mut dots {
         let want = match seat(*k).filter(|&s| !staged && sim.world.handler() == Some(s)) {
             Some(s) => {
                 let xz = xz_of(s);
                 transform.translation = Vec3::new(xz[0], IND_DOT_Y, xz[1]);
                 let next = shot_dot_colour(sim.world.shot_indicator_tier(s));
-                if materials
-                    .get(&mat_handle.0)
-                    .is_some_and(|m| m.base_color != next)
-                    && let Some(mut mat) = materials.get_mut(&mat_handle.0)
+                if let (Some(floor_h), Some(floor_mats)) =
+                    (floor_mat, floor_materials.as_deref_mut())
+                {
+                    if floor_mats
+                        .get(&floor_h.0)
+                        .is_some_and(|m| m.base.base_color != next)
+                        && let Some(mut mat) = floor_mats.get_mut(&floor_h.0)
+                    {
+                        mat.base.base_color = next;
+                    }
+                } else if let Some(std_h) = std_mat
+                    && materials
+                        .get(&std_h.0)
+                        .is_some_and(|m| m.base_color != next)
+                    && let Some(mut mat) = materials.get_mut(&std_h.0)
                 {
                     mat.base_color = next;
                 }
@@ -4959,6 +5006,21 @@ pub fn sync_indicator(
             None => Visibility::Hidden,
         };
         visibility.set_if_neq(want);
+    }
+    if let Some(floor_mats) = floor_materials.as_deref_mut() {
+        for (entity, &IndicatorOverlay(band), std_mat) in &pending {
+            let Some(base) = materials.get(&std_mat.0) else {
+                continue;
+            };
+            let handle = upgraded
+                .entry((std_mat.0.id(), band))
+                .or_insert_with(|| floor_mats.add(floor_overlay_material(base.clone(), band)))
+                .clone();
+            commands
+                .entity(entity)
+                .remove::<MeshMaterial3d<StandardMaterial>>()
+                .insert(MeshMaterial3d(handle));
+        }
     }
 }
 
@@ -8777,5 +8839,523 @@ mod camera_pose_tests {
         let (eye, at, _) = mgr.update(&tick(&w));
         assert_eq!(mgr.active_helper, CameraHelperKind::Row);
         assert!(eye.is_finite() && at.is_finite());
+    }
+
+    #[test]
+    fn floor_indicators_upgrade_to_exact_floor_overlay_sort_bands() {
+        use street_render::shadow::{
+            FLOOR_OVERLAY_DISC_BIAS, FLOOR_OVERLAY_DOT_BIAS, FLOOR_OVERLAY_RING_BIAS,
+            FLOOR_OVERLAY_STAR_BIAS,
+        };
+        let mut app = App::new();
+        app.add_plugins(AssetPlugin::default())
+            .init_asset::<Mesh>()
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<FloorOverlayMaterial>()
+            .add_systems(Update, sync_indicator);
+
+        let mut w = camera_world();
+        w.phase = street_sim::Phase::Live;
+        w.players[0].position = [30.0, 0.0];
+        w.ball.hold(0);
+        let control =
+            crate::controls::Control::new(&[(crate::controls::Device::Keyboard, 0)], false, &w);
+        app.insert_resource(control);
+        app.insert_resource(crate::game::Sim {
+            world: w,
+            inputs: Vec::new(),
+            call: String::new(),
+            pass_style: Vec::new(),
+        });
+
+        let art = {
+            let world = app.world_mut();
+            let mut meshes = world.resource_mut::<Assets<Mesh>>();
+            let ind1 = meshes.add(Rectangle::new(1.0, 1.0));
+            let ind4 = meshes.add(Rectangle::new(1.0, 1.0));
+            let mut images = world.resource_mut::<Assets<Image>>();
+            let disc = images.add(Image::default());
+            let quarter = images.add(Image::default());
+            let star = images.add(Image::default());
+            crate::art::Indicator3dArt {
+                ind1,
+                ind4,
+                disc,
+                quarter,
+                star,
+            }
+        };
+        {
+            let world = app.world_mut();
+            let mut meshes = world.remove_resource::<Assets<Mesh>>().unwrap();
+            let mut materials = world.remove_resource::<Assets<StandardMaterial>>().unwrap();
+            spawn_indicator(
+                &mut world.commands(),
+                &mut meshes,
+                &mut materials,
+                Some(&art),
+                &street_assets::courtfx::CourtFx::default(),
+            );
+            world.insert_resource(meshes);
+            world.insert_resource(materials);
+        }
+
+        // First update upgrades every indicator from StandardMaterial to FloorOverlayMaterial.
+        app.update();
+
+        let (disc_biases, star_biases, ring_biases, dot_biases, dot0_handle) = {
+            let world = app.world_mut();
+            let mut disc_ids = HashSet::new();
+            let mut star_ids = HashSet::new();
+            let mut disc_biases = Vec::new();
+            let mut star_biases = Vec::new();
+            let mut ring_biases = Vec::new();
+            let mut dot_biases = Vec::new();
+            let mut dot0_handle = None;
+
+            let team_rows: Vec<(bool, Handle<FloorOverlayMaterial>, bool)> = world
+                .query::<(
+                    &TeamIndicator,
+                    &MeshMaterial3d<FloorOverlayMaterial>,
+                    Has<MeshMaterial3d<StandardMaterial>>,
+                )>()
+                .iter(world)
+                .map(|(ti, mat, has_std)| (ti.star, mat.0.clone(), has_std))
+                .collect();
+            let ring_rows: Vec<(Handle<FloorOverlayMaterial>, bool)> = world
+                .query::<(
+                    &Indicator,
+                    &MeshMaterial3d<FloorOverlayMaterial>,
+                    Has<MeshMaterial3d<StandardMaterial>>,
+                )>()
+                .iter(world)
+                .map(|(_, mat, has_std)| (mat.0.clone(), has_std))
+                .collect();
+            let dot_rows: Vec<(usize, Handle<FloorOverlayMaterial>, bool)> = world
+                .query::<(
+                    &ShotDot,
+                    &MeshMaterial3d<FloorOverlayMaterial>,
+                    Has<MeshMaterial3d<StandardMaterial>>,
+                )>()
+                .iter(world)
+                .map(|(d, mat, has_std)| (d.0, mat.0.clone(), has_std))
+                .collect();
+
+            let overlays = world.resource::<Assets<FloorOverlayMaterial>>();
+            for (star, h, has_std) in team_rows {
+                assert!(!has_std);
+                let bias = overlays.get(&h).unwrap().base.depth_bias;
+                if star {
+                    star_ids.insert(h.id());
+                    star_biases.push(bias);
+                } else {
+                    disc_ids.insert(h.id());
+                    disc_biases.push(bias);
+                }
+            }
+            assert_eq!(disc_ids.len(), 1, "team discs share one material");
+            assert_eq!(star_ids.len(), 1, "team stars share one material");
+            for (h, has_std) in ring_rows {
+                assert!(!has_std);
+                ring_biases.push(overlays.get(&h).unwrap().base.depth_bias);
+            }
+            for (k, h, has_std) in dot_rows {
+                assert!(!has_std);
+                dot_biases.push(overlays.get(&h).unwrap().base.depth_bias);
+                if k == 0 {
+                    dot0_handle = Some(h);
+                }
+            }
+            (
+                disc_biases,
+                star_biases,
+                ring_biases,
+                dot_biases,
+                dot0_handle.unwrap(),
+            )
+        };
+
+        assert_eq!(disc_biases, vec![FLOOR_OVERLAY_DISC_BIAS; 3]);
+        assert_eq!(star_biases, vec![FLOOR_OVERLAY_STAR_BIAS; 3]);
+        assert_eq!(ring_biases, vec![FLOOR_OVERLAY_RING_BIAS; MAX_PEOPLE]);
+        assert_eq!(dot_biases, vec![FLOOR_OVERLAY_DOT_BIAS; MAX_PEOPLE]);
+
+        // Unchanged tier does not emit AssetEvent<FloorOverlayMaterial>::Modified;
+        // moving the handler to a different shot tier updates FloorOverlayMaterial.base.base_color.
+        app.update();
+        let initial_color = app
+            .world()
+            .resource::<Assets<FloorOverlayMaterial>>()
+            .get(&dot0_handle)
+            .unwrap()
+            .base
+            .base_color;
+        app.world_mut()
+            .resource_mut::<Messages<AssetEvent<FloorOverlayMaterial>>>()
+            .clear();
+        app.update();
+        let unchanged_modified = app
+            .world()
+            .resource::<Messages<AssetEvent<FloorOverlayMaterial>>>()
+            .get_cursor()
+            .read(
+                app.world()
+                    .resource::<Messages<AssetEvent<FloorOverlayMaterial>>>(),
+            )
+            .any(|e| matches!(e, AssetEvent::Modified { id } if *id == dot0_handle.id()));
+        assert!(!unchanged_modified);
+
+        // Move player 0 across the court to force a different shot indicator tier.
+        app.world_mut()
+            .resource_mut::<crate::game::Sim>()
+            .world
+            .players[0]
+            .position = [-30.0, 0.0];
+        let expected_color = shot_dot_colour(
+            app.world()
+                .resource::<crate::game::Sim>()
+                .world
+                .shot_indicator_tier(0),
+        );
+        app.update();
+        let updated_color = app
+            .world()
+            .resource::<Assets<FloorOverlayMaterial>>()
+            .get(&dot0_handle)
+            .unwrap()
+            .base
+            .base_color;
+        assert_eq!(updated_color, expected_color);
+        assert_ne!(updated_color, initial_color);
+    }
+
+    #[test]
+    fn camera_gb2_staged_dual_replays_inbound_to_row_chain_stays_finite_and_unlatched() {
+        let mut w = camera_world();
+        w.phase = street_sim::Phase::Live;
+        w.possession = 0;
+        w.ball.hold(0);
+        w.ball.ceiling = 0.0;
+        w.players[0].position = [18.0, 0.0];
+        let seated = [true; 6];
+
+        let mut active = ActiveCamera {
+            manager: on_the_row(&w),
+            ..Default::default()
+        };
+        let step = |active: &mut ActiveCamera, t: &CameraTick| {
+            update_camera_step(t, active);
+            assert!(active.eye.is_finite(), "eye not finite: {:?}", active.eye);
+            assert!(
+                active.target_focus.is_finite(),
+                "focus not finite: {:?}",
+                active.target_focus
+            );
+            assert!(active.roll.is_finite(), "roll not finite: {}", active.roll);
+            let (pose, fov) = camera_pose(active, street_sim::records::Picture::Standard);
+            assert!(pose.translation.is_finite() && pose.rotation.is_finite());
+            assert!(fov.is_finite() && fov > 0.0, "invalid fov: {fov}");
+        };
+
+        // 1. Live Row baseline.
+        for _ in 0..5 {
+            w.tick += 1;
+            step(
+                &mut active,
+                &CameraTick {
+                    seated: &seated,
+                    ..tick(&w)
+                },
+            );
+            assert_eq!(active.manager.active_helper, CameraHelperKind::Row);
+            assert_eq!(active.roll, 0.0);
+        }
+
+        // 2. GB2 activation: Blend -> Positioned.
+        let gb_on = [street_sim::Event::Gamebreaker {
+            player: 0,
+            level: 2,
+        }];
+        w.tick += 1;
+        step(
+            &mut active,
+            &CameraTick {
+                events: &gb_on,
+                seated: &seated,
+                ..tick(&w)
+            },
+        );
+        assert!(active.manager.gamebreaker);
+        assert_eq!(active.manager.active_helper, CameraHelperKind::Blend);
+        for _ in 0..=GAMEBREAKER_BLEND_TICKS {
+            w.tick += 1;
+            step(
+                &mut active,
+                &CameraTick {
+                    seated: &seated,
+                    ..tick(&w)
+                },
+            );
+        }
+        assert_eq!(active.manager.active_helper, CameraHelperKind::Positioned);
+
+        // 3. Staged camera + GB2 basket at team 0's hoop (+x = 36.95).
+        w.players[0].position = [34.0, 0.0];
+        w.ball.position = [36.95, 11.75, 0.0];
+        let staged_view = StagedView {
+            eye: Vec3::new(12.0, 14.0, -22.0),
+            at: Vec3::new(34.0, 11.0, 0.0),
+            scalar: 0.35,
+            roll: 0.15,
+        };
+        let gb_score = [street_sim::Event::Score {
+            team: 0,
+            player: 0,
+            points: 2,
+            basket: street_sim::Basket::Gamebreaker {
+                level: 2,
+                long: false,
+                dunk: true,
+            },
+        }];
+        for k in 0..6 {
+            w.tick += 1;
+            step(
+                &mut active,
+                &CameraTick {
+                    staged: Some(staged_view),
+                    events: if k == 4 { &gb_score } else { &[] },
+                    seated: &seated,
+                    ..tick(&w)
+                },
+            );
+            assert_eq!(active.manager.active_helper, CameraHelperKind::Staged);
+            assert!((active.roll - 0.15).abs() < 1e-6);
+            assert!(active.manager.script_on_screen());
+        }
+        // End of staged camera before replays begin.
+        w.tick += 1;
+        step(
+            &mut active,
+            &CameraTick {
+                seated: &seated,
+                ..tick(&w)
+            },
+        );
+        assert!(!active.manager.script_on_screen());
+        assert_eq!(active.roll, 0.0);
+
+        // 4. Dual slowed replays (first replay picks endline or overhead under open sky;
+        // second replay uses courtside; gamebreaker_over blends back to Row).
+        let mut saw_first_special = false;
+        for _ in 0..5 {
+            w.tick += 1;
+            step(
+                &mut active,
+                &CameraTick {
+                    replay_playing: true,
+                    seated: &seated,
+                    ..tick(&w)
+                },
+            );
+            assert_eq!(active.manager.active_helper, CameraHelperKind::Positioned);
+            if active.manager.gamebreaker_replay_flags & 3 != 0 {
+                saw_first_special = true;
+            }
+        }
+        assert!(
+            saw_first_special,
+            "first GB replay must select overhead (bit 1) or endline courtside (bit 2)"
+        );
+        // Brief gap between replay 1 and replay 2 while gamebreaker is still active.
+        w.tick += 1;
+        step(
+            &mut active,
+            &CameraTick {
+                replay_playing: false,
+                seated: &seated,
+                ..tick(&w)
+            },
+        );
+        assert!(active.manager.gamebreaker);
+        // Replay 2 (courtside).
+        for _ in 0..5 {
+            w.tick += 1;
+            step(
+                &mut active,
+                &CameraTick {
+                    replay_playing: true,
+                    seated: &seated,
+                    ..tick(&w)
+                },
+            );
+            assert_eq!(active.manager.active_helper, CameraHelperKind::Positioned);
+        }
+        // Replay 2 ends together with `gamebreaker_over` -> Blend back to Row.
+        w.tick += 1;
+        step(
+            &mut active,
+            &CameraTick {
+                replay_playing: false,
+                gamebreaker_over: true,
+                seated: &seated,
+                ..tick(&w)
+            },
+        );
+        assert!(!active.manager.gamebreaker);
+        assert_eq!(active.manager.active_helper, CameraHelperKind::Blend);
+        for _ in 0..=GAMEBREAKER_BLEND_TICKS {
+            w.tick += 1;
+            step(
+                &mut active,
+                &CameraTick {
+                    seated: &seated,
+                    ..tick(&w)
+                },
+            );
+        }
+        assert_eq!(active.manager.active_helper, CameraHelperKind::Row);
+
+        // 5. `snap_formation` -> restart walk (`watch_inbound` courtside Positioned).
+        w.snap_formation(1);
+        assert!(w.restarting());
+        let plan = w.restart_plan();
+        let squad: Vec<usize> = (0..w.players.len())
+            .filter(|&i| w.players[i].team == 1)
+            .collect();
+        let inbounder = squad[plan.order[0].min(2)];
+        let receiver = squad[plan.order[1].min(2)];
+        w.ball.hold(inbounder);
+        // Two stepped ticks: tick 1 records inbounder holding; tick 2 posts the courtside inbound eye.
+        for _ in 0..2 {
+            w.tick += 1;
+            step(
+                &mut active,
+                &CameraTick {
+                    seated: &seated,
+                    ..tick(&w)
+                },
+            );
+        }
+        assert_eq!(active.manager.active_helper, CameraHelperKind::Positioned);
+        assert_eq!(
+            active.manager.positioned_helper.focus_kind,
+            CameraFocus::Actor(receiver)
+        );
+        assert!((active.manager.positioned_helper.distance_scale - 6.75).abs() < 1e-6);
+
+        // 6. `Phase::Inbound` / `Event::Inbound` -> live `Row` return with no latched flags.
+        w.phase = street_sim::Phase::Live;
+        w.ball.hold(receiver);
+        let inbound_ev = [street_sim::Event::Inbound { player: inbounder }];
+        w.tick += 1;
+        step(
+            &mut active,
+            &CameraTick {
+                events: &inbound_ev,
+                seated: &seated,
+                ..tick(&w)
+            },
+        );
+        for _ in 0..5 {
+            w.tick += 1;
+            step(
+                &mut active,
+                &CameraTick {
+                    seated: &seated,
+                    ..tick(&w)
+                },
+            );
+        }
+        assert_eq!(active.manager.active_helper, CameraHelperKind::Row);
+        assert_eq!(active.manager.row_focus, CameraFocus::Default);
+        assert_eq!(active.roll, 0.0);
+        assert!(!active.manager.gamebreaker);
+        assert!(!active.manager.staged_gamebreaker);
+        assert!(!active.manager.script_on_screen());
+        assert!(!active.manager.celebrate);
+        assert_eq!(active.manager.celebration, 0);
+        assert!(active.manager.blend_helper.is_none());
+        assert!(!active.manager.inbound.restarting);
+        assert!(
+            active
+                .manager
+                .previous
+                .is_some_and(|p| !p.replay && !p.staged && !p.intro)
+        );
+
+        // Also verify staged-GB2 branch (`staged_gamebreaker = true`) clears
+        // `staged_gamebreaker` and drains `celebration` cleanly upon returning to live Row.
+        let seq = street_sim::gamebreaker::Sequence {
+            script: 0,
+            shooter: 0,
+            team: 0,
+            level: 2,
+            frame: 0,
+            held: 0,
+            actors: [None; 7],
+            native_clocks: [None; 7],
+            resume_pending: false,
+            finishing: 0,
+        };
+        w.staged_start = Some((seq, 1));
+        w.tick += 1;
+        step(
+            &mut active,
+            &CameraTick {
+                events: &gb_on,
+                seated: &seated,
+                ..tick(&w)
+            },
+        );
+        assert!(active.manager.staged_gamebreaker);
+        w.staged_start = None;
+        w.tick += 1;
+        step(
+            &mut active,
+            &CameraTick {
+                staged: Some(staged_view),
+                events: &gb_score,
+                seated: &seated,
+                ..tick(&w)
+            },
+        );
+        assert_eq!(active.manager.active_helper, CameraHelperKind::Staged);
+        w.tick += 1;
+        step(
+            &mut active,
+            &CameraTick {
+                seated: &seated,
+                ..tick(&w)
+            },
+        );
+        assert!(!active.manager.staged_gamebreaker);
+        assert!(!active.manager.gamebreaker);
+        assert_eq!(active.manager.active_helper, CameraHelperKind::Blend);
+        for _ in 0..=CELEBRATION_TICKS[0] {
+            w.tick += 1;
+            step(
+                &mut active,
+                &CameraTick {
+                    seated: &seated,
+                    ..tick(&w)
+                },
+            );
+        }
+        w.tick += 1;
+        step(
+            &mut active,
+            &CameraTick {
+                events: &inbound_ev,
+                seated: &seated,
+                ..tick(&w)
+            },
+        );
+        assert_eq!(active.manager.active_helper, CameraHelperKind::Row);
+        assert!(!active.manager.staged_gamebreaker);
+        assert!(!active.manager.celebrate);
+        assert_eq!(active.manager.celebration, 0);
+        assert!(!active.manager.script_on_screen());
     }
 }

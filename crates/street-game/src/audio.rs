@@ -664,7 +664,12 @@ impl Plugin for AudioPlugin {
             .add_systems(OnExit(Screen::Menu), clear_preview)
             .add_systems(OnExit(Screen::Playing), clear_preview)
             .add_systems(Update, preview_menu_song.run_if(in_state(Screen::Menu)))
-            .add_systems(Update, preview_match_song.run_if(in_state(Screen::Playing)))
+            .add_systems(
+                Update,
+                preview_match_song
+                    .after(crate::game::InGameOverlayInput)
+                    .run_if(in_state(Screen::Playing)),
+            )
             .add_systems(OnEnter(Screen::Playing), match_audio)
             .add_systems(
                 FixedUpdate,
@@ -4619,5 +4624,30 @@ mod rotation_tests {
             .iter(app.world())
             .count();
         assert_eq!(tagged, 1);
+    }
+
+    #[test]
+    fn preview_match_song_runs_after_in_game_overlay_input_same_frame() {
+        let mut app = App::new();
+        app.init_resource::<Preview>()
+            .init_resource::<Sounds>()
+            .init_resource::<Assets<Streamed>>()
+            .init_resource::<Assets<crate::song::PathSong>>()
+            .init_resource::<AudioSettings>()
+            .add_systems(
+                Update,
+                (
+                    (|mut preview: ResMut<Preview>| {
+                        preview.0 = Some(PreviewTrack::Interactive(2));
+                    })
+                    .in_set(crate::game::InGameOverlayInput),
+                    preview_match_song.after(crate::game::InGameOverlayInput),
+                ),
+            );
+        app.update();
+        assert!(
+            app.world().resource::<Preview>().0.is_none(),
+            "preview_match_song must consume Preview set by InGameOverlayInput on the same frame"
+        );
     }
 }

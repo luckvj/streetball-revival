@@ -5,6 +5,12 @@ its version's part.
 
 ## Unreleased
 
+- **Wire floor indicator overlay sort bands, add GB2 camera chain test, and order match song preview (`street-game/src/{audio,view}.rs`).**
+  Upgraded floor indicators to exact floor-overlay sort bands and added a
+  staged GB2 dual-replay inbound-to-row camera chain test in `view.rs`; and
+  ordered `preview_match_song` after in-game overlay input on the same frame
+  in `audio.rs`.
+
 - **Gate shot/slam/basket stats, emit self-toss launch, and honor non-winning staged rim hangs (`street-sim/src/{ai/mod,jump,lib,passing,rim}.rs`).**
   Gated slam-release, shot, and score-basket stats on `stats_open` and emitted
   `Launched` for direct and bounce self-toss cues in `lib.rs`/`passing.rs`;
