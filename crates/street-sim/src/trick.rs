@@ -2240,6 +2240,9 @@ impl World {
     /// (ball+0x178). Then [`KNOCK_BODY`] against the other's capsules,
     /// within [`REACH`].
     fn knock_meets(&self, a: usize, b: usize) -> bool {
+        if b >= 8 {
+            return false;
+        }
         let (p, q) = (&self.players[a], &self.players[b]);
         let dunking = |x: &crate::Player| x.dunk_bit();
         if p.team == q.team
@@ -2295,7 +2298,9 @@ impl World {
     fn knock_contact(&mut self, a: usize, b: usize, table: &[[f32; 2]]) {
         let mark = |w: &mut World, beat: bool| {
             let f = &mut w.players[a].flight;
-            f.met |= 1 << b;
+            if b < 8 {
+                f.met |= 1 << b;
+            }
             f.beat += u8::from(beat);
         };
         let holds = self.ball.state == BallState::Held(a);
@@ -3120,5 +3125,32 @@ mod tests {
         assert!(!w.players[1].boxed);
         assert!(w.players[1].boxer.is_none());
         assert!(w.players[0].partner.is_none());
+    }
+
+    #[test]
+    fn knock_meets_and_knock_contact_guard_player_index_at_or_above_eight() {
+        let mut players: Vec<crate::Player> = (0..9)
+            .map(|k| crate::Player::new(k % 2, [0.0, 0.0], 0.0))
+            .collect();
+        players[0].height = 2.0;
+        players[0].ratings.dunks = 1.0;
+        players[0].flight.knock = 1;
+        players[0].flight.velocity = [0.0, -0.1, 0.0];
+        players[0].start_dunk(
+            0,
+            [35.0, 0.0],
+            crate::player::DunkStyle::Normal,
+            (0, 20, 40),
+        );
+        // Player 8 is on team 0; put player 8 on team 1 so it is an opponent.
+        players[8].team = 1;
+        players[8].ratings.dunks = 0.0;
+        let mut w = World::new(crate::tests::hoops(), players, crate::Rules::default(), 1);
+        w.ball.hold(0);
+        assert!(!w.knock_meets(0, 8));
+        // Direct knock_contact with b == 8 must not shift-overflow f.met.
+        let table = vec![[0.0, 0.0]; 9];
+        w.knock_contact(0, 8, &table);
+        assert_eq!(w.players[0].flight.met, 0);
     }
 }

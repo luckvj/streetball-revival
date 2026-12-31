@@ -113,6 +113,9 @@ impl Stats {
 
     /// `FUN_00186ef8` for the actor and his side.
     pub fn add(&mut self, player: usize, team: usize, stat: usize, amount: i32) {
+        if stat >= ACTOR_STATS {
+            return;
+        }
         if let Some(p) = self.players.get_mut(player) {
             p[stat] += amount;
         }
@@ -124,14 +127,21 @@ impl Stats {
         let team = team.min(1);
         if stat < ACTOR_STATS {
             self.teams[team][stat] += amount;
-        } else {
-            self.sides[team][stat - 0x10] += amount;
+        } else if let Some(slot) = stat
+            .checked_sub(0x10)
+            .and_then(|k| self.sides[team].get_mut(k))
+        {
+            *slot += amount;
         }
     }
 
     /// `FUN_001871e0` / `FUN_00186df8`: an actor's stat (scope 0).
     pub fn player(&self, player: usize, stat: usize) -> i32 {
-        self.players.get(player).map_or(0, |p| p[stat])
+        self.players
+            .get(player)
+            .and_then(|p| p.get(stat))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// A side's stat (scope 1; 0x10.. read the side-only block).
@@ -140,7 +150,10 @@ impl Stats {
         if stat < ACTOR_STATS {
             self.teams[team][stat]
         } else {
-            self.sides[team][stat - 0x10]
+            stat.checked_sub(0x10)
+                .and_then(|k| self.sides[team].get(k))
+                .copied()
+                .unwrap_or(0)
         }
     }
 
@@ -286,5 +299,22 @@ mod tests {
         let weights = stats.star_weights(0, &[0, 1, 2], &[0, 0, 0]);
         assert_eq!(weights, vec![0.0, 0.0, 0.0]);
         assert!(weights.iter().all(|w| w.is_finite()));
+    }
+
+    #[test]
+    fn stat_gap_15_and_oob_indices_do_not_panic() {
+        let mut stats = Stats::new(2);
+        for bad in [ACTOR_STATS, 0x10 + SIDE_STATS, usize::MAX] {
+            stats.add(0, 0, bad, 5);
+            stats.add_team(0, bad, 5);
+            assert_eq!(stats.player(0, bad), 0);
+            assert_eq!(stats.team(0, bad), 0);
+        }
+        // Valid actor and side stats still record normally.
+        stats.add(0, 0, POINTS, 3);
+        stats.add_team(1, METER_FILLS, 2);
+        assert_eq!(stats.player(0, POINTS), 3);
+        assert_eq!(stats.team(0, POINTS), 3);
+        assert_eq!(stats.team(1, METER_FILLS), 2);
     }
 }

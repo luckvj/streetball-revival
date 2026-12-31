@@ -484,10 +484,11 @@ pub fn select_gait_row(held: bool, moving: bool) -> u16 {
 pub fn calculate_gait_frame_step(root_distance: f32, speed: f32, body_scale_x: f32) -> f32 {
     let denom = root_distance * body_scale_x;
     let per_update = speed * crate::TICK_SECONDS;
-    if denom <= 1e-4 || per_update <= 1e-6 {
+    if !denom.is_finite() || !per_update.is_finite() || denom <= 1e-4 || per_update <= 1e-6 {
         1.0 / 6.0
     } else {
-        per_update / denom
+        let step = per_update / denom;
+        if step.is_finite() { step } else { 1.0 / 6.0 }
     }
 }
 
@@ -699,8 +700,8 @@ impl PlayerGaitChannel {
             _ if held => 0.590390,
             _ => 0.582450,
         };
-        let speed = self.rate_speed.unwrap_or(speed);
-        self.frame_step = calculate_gait_frame_step(root_distance, speed, body_scale_x);
+        let rate_speed = self.rate_speed.unwrap_or(speed);
+        self.frame_step = calculate_gait_frame_step(root_distance, rate_speed, body_scale_x);
         if let Some(share) = self.share.take() {
             self.phase = crate::gait_select::share_start(
                 share.frame,
@@ -775,6 +776,70 @@ mod callback_effects_tests {
 
         assert_eq!(sink.row, 65);
         assert_eq!(sink.state_flags, [17, 17]);
+    }
+
+    #[test]
+    fn gait_channel_step_keeps_velocity_speed_separate_from_rate_speed() {
+        let mut ch = PlayerGaitChannel {
+            row: UNHELD_GAIT_ROW,
+            rate_speed: Some(6.0),
+            ..PlayerGaitChannel::default()
+        };
+        let mut pos = [0.0_f32, 0.0_f32];
+        ch.update(false, true, 18.0, &mut pos, [0.0, 0.0], 1.0, true);
+        // Position advances by velocity speed (18.0 / 60 = 0.3), not rate_speed (6.0 / 60 = 0.1).
+        assert!((pos[1] - 0.3).abs() < 1e-6, "{pos:?}");
+        // Frame step uses rate_speed (6.0).
+        let expected_step = calculate_gait_frame_step(0.582450, 6.0, 1.0);
+        assert!((ch.frame_step - expected_step).abs() < 1e-6);
+    }
+
+    #[test]
+    fn calculate_gait_frame_step_handles_non_finite_inputs() {
+        let fallback = 1.0 / 6.0;
+        assert_eq!(calculate_gait_frame_step(f32::NAN, 10.0, 1.0), fallback);
+        assert_eq!(calculate_gait_frame_step(0.5, f32::INFINITY, 1.0), fallback);
+        assert_eq!(calculate_gait_frame_step(0.5, 10.0, f32::NAN), fallback);
+        assert_eq!(calculate_gait_frame_step(1e-3, f32::MAX, 1e-1), fallback);
+    }
+
+    #[test]
+    fn place_restart_rejects_out_of_bounds_possessing_team() {
+        struct EmptySource;
+        impl Source for EmptySource {
+            fn command(&self, _pc: u32) -> Option<Command<'_>> {
+                None
+            }
+            fn states(&self, _row: i32) -> Option<&[u32]> {
+                None
+            }
+        }
+        let mut projections = std::array::from_fn(|_| Projection {
+            actor: Actor {
+                position: [0; 4],
+                physical: [0; 4],
+                elapsed: 0,
+                flight: 0,
+                flags: 0,
+                heading: 0,
+                heading_b0: 0,
+                state_198: 0,
+                state_1a0: 0,
+                state_1a4: 0,
+                state_1a8: 0,
+                state_1b8: 0,
+                state_1d4: 0,
+                state_2b4: 0,
+                placement: [0; 4],
+                placement_heading: 0,
+            },
+            primary: Channel::constructed(),
+        });
+        let mut rng = Rng::new(1);
+        assert_eq!(
+            place_restart(&mut projections, &mut rng, &EmptySource, 2),
+            Err(Unsupported::Boundary)
+        );
     }
 }
 
@@ -881,6 +946,9 @@ pub fn place_restart(
     source: &impl Source,
     possessing_team: usize,
 ) -> Result<usize, Unsupported> {
+    if possessing_team >= 2 {
+        return Err(Unsupported::Boundary);
+    }
     let order = restart_order(possessing_team);
     for (actor_idx, _team, _slot, spot) in order {
         let pos_u32 = spot.position.map(f32::to_bits);

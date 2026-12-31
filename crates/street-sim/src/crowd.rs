@@ -86,7 +86,10 @@ impl World {
             self.players[i].floor_joint = None;
             return;
         }
-        let now = self.actor_pose(i).map(|p| p.joints[10].position[1]);
+        let now = self
+            .actor_pose(i)
+            .map(|p| p.joints[10].position[1])
+            .filter(|y| y.is_finite());
         let before = std::mem::replace(&mut self.players[i].floor_joint, now);
         if let (Some(before), Some(now)) = (before, now)
             && before > 1.5
@@ -220,5 +223,51 @@ mod tests {
         assert_eq!(w.crowd.calls.len(), 1);
         assert!(w.crowd.calls[0].cheer);
         assert_eq!(w.crowd.calls[0].picks.len(), 3);
+    }
+
+    #[test]
+    fn resets_clear_floor_joint_and_contacts() {
+        let make = || {
+            let mut w = World::new(
+                crate::tests::hoops(),
+                (0..6)
+                    .map(|k| crate::Player::new(k / 3, [k as f32 * 2.0, 0.0], 0.0))
+                    .collect(),
+                crate::Rules::default(),
+                7,
+            );
+            for p in &mut w.players {
+                p.floor_joint = Some(3.5);
+            }
+            w.contacts.with = [1, 0, 3, 2, 5, 4];
+            w.contacts.count = [12, 15, 20, -600, 4, 8];
+            w
+        };
+
+        let mut w = make();
+        w.start_restart(1);
+        assert!(w.players.iter().all(|p| p.floor_joint.is_none()));
+        assert_eq!(w.contacts, crate::contact::Contacts::default());
+
+        let mut w = make();
+        w.start_opening_toss();
+        assert!(w.players.iter().all(|p| p.floor_joint.is_none()));
+        assert_eq!(w.contacts, crate::contact::Contacts::default());
+
+        let mut w = make();
+        w.restart_formation(0);
+        assert!(w.players.iter().all(|p| p.floor_joint.is_none()));
+        assert_eq!(w.contacts, crate::contact::Contacts::default());
+
+        let mut w = make();
+        w.snap_formation(1);
+        assert!(w.players.iter().all(|p| p.floor_joint.is_none()));
+        assert_eq!(w.contacts, crate::contact::Contacts::default());
+
+        let mut w = make();
+        w.players.truncate(2);
+        w.restart_formation(0);
+        assert!(w.players.iter().all(|p| p.floor_joint.is_none()));
+        assert_eq!(w.contacts, crate::contact::Contacts::default());
     }
 }

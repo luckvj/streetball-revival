@@ -154,7 +154,10 @@ impl World {
             return;
         }
         let flight = 45.0;
-        let point = self.hand_ahead(i, 20.0, flight, velocity);
+        let Some(point) = self.hand_ahead(i, 20.0, flight, velocity) else {
+            self.advanced = None;
+            return;
+        };
         a.back = Some((point, self.tick + flight as u64));
         self.advanced = Some(a);
     }
@@ -344,18 +347,16 @@ impl World {
         frame: f32,
         flight: f32,
         velocity: [f32; 3],
-    ) -> [f32; 3] {
+    ) -> Option<[f32; 3]> {
         let p = &self.players[i];
         let mut hand = [p.position[0], p.height + p.ratings.reach, p.position[1]];
         if let (Some(poses), Some(run)) = (self.poses.get(), self.move_run(i))
             && let Some(record) = run.record
         {
-            let mut frame = frame;
-            if let Some(n) = poses.frames(record) {
-                while frame >= n as f32 {
-                    frame -= n as f32;
-                }
-            }
+            let frame = match poses.frames(record) {
+                Some(n) => wrap_frame(frame, n)?,
+                None => frame,
+            };
             let mut place = self.place(i);
             place.word = timing::facing_word(p.wanted);
             let at = crate::pose::Frame {
@@ -376,12 +377,29 @@ impl World {
         }
         let v = velocity;
         let g = crate::jump::gravity();
-        [
+        Some([
             hand[0] + flight * v[0],
             hand[1] + flight * v[1] + g * 0.5 * flight * flight,
             hand[2] + flight * v[2],
-        ]
+        ])
     }
+}
+
+/// Wrap a clip frame into `[0, n)`, returning `None` for empty clips (`n == 0`)
+/// or non-finite frame values so `hand_ahead` cannot spin infinitely.
+fn wrap_frame(mut frame: f32, n: usize) -> Option<f32> {
+    if n == 0 || !frame.is_finite() {
+        return None;
+    }
+    let len = n as f32;
+    if frame >= len * 1024.0 {
+        frame %= len;
+    } else {
+        while frame >= len {
+            frame -= len;
+        }
+    }
+    Some(frame)
 }
 
 #[cfg(test)]
@@ -459,5 +477,68 @@ mod tests {
         }));
         w.start_restart(1);
         assert!(w.advanced.is_none());
+    }
+
+    #[test]
+    fn hand_ahead_returns_none_for_zero_frame_clip() {
+        use crate::pose::{BONES, Bank, ClipData, Poses, SkeletonBone};
+        use std::sync::Arc;
+        let mut skeleton = vec![
+            SkeletonBone {
+                parent: Some(0),
+                translation: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            };
+            BONES
+        ];
+        skeleton[0].parent = None;
+        let empty = ClipData {
+            raw_pose: false,
+            hinges: Vec::new(),
+            bones: Vec::new(),
+            rotations: Vec::new(),
+            root: Vec::new(),
+            states: Vec::new(),
+        };
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![crate::Player::new(0, [20.0, 0.0], 0.0)],
+            crate::Rules::default(),
+            7,
+        );
+        let records = vec![Some((0u16, false)); 1144];
+        w.poses = Bank::Disc(Arc::new(
+            Poses::new(&skeleton, vec![empty], records).unwrap(),
+        ));
+        let row = timing::advanced_finish(timing::DUNK_SLOTS[0]);
+        let r = timing::move_row(row).expect("advanced finish row");
+        w.begin_move(0, row);
+        w.players[0].start_dunk(
+            0,
+            [35.0, 0.0],
+            crate::player::DunkStyle::Advanced,
+            (row, r.release, r.end),
+        );
+        let active_tick = (1..=30u16)
+            .find(|&t| {
+                if let crate::Action::Dunking { tick, .. } = &mut w.players[0].action {
+                    *tick = t;
+                }
+                w.move_run(0).and_then(|run| run.record).is_some()
+            })
+            .expect("advanced finish row enters a clip record");
+        if let crate::Action::Dunking { tick, .. } = &mut w.players[0].action {
+            *tick = active_tick;
+        }
+        // `wrap_frame` returns `None` for `n == 0` and non-finite frames instead of looping.
+        assert_eq!(wrap_frame(20.0, 0), None);
+        assert_eq!(wrap_frame(f32::INFINITY, 10), None);
+        assert_eq!(wrap_frame(f32::NAN, 10), None);
+        assert_eq!(wrap_frame(20.0, 12), Some(8.0));
+        // With an empty clip filtered by `Poses::new`, `hand_ahead` returns the finite reach fallback.
+        let point = w
+            .hand_ahead(0, 20.0, 45.0, [0.0; 3])
+            .expect("reach fallback");
+        assert!(point.iter().all(|c| c.is_finite()), "{point:?}");
     }
 }

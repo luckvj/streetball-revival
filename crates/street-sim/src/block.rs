@@ -1345,6 +1345,13 @@ impl World {
         if p.barred > 0 {
             return false;
         }
+        let holder = self.block_holder();
+        let owner = holder
+            .or(self.ball.shot.map(|s| s.shooter))
+            .or(self.ball.pass.map(|p| p.from));
+        if owner.is_some_and(|o| o == i || self.players.get(o).is_some_and(|q| q.team == p.team)) {
+            return false;
+        }
         let b = self.ball.position;
         // `FUN_0016e830`: nothing from behind the backboard.
         if b[1] > 10.5 && b[0].abs() < 38.0 && b[2].abs() < 3.0 && p.position[0].abs() > 38.0 {
@@ -1426,10 +1433,6 @@ impl World {
             let right = (18..20).contains(&a) && (18..20).contains(&c);
             touch = (state & 8 != 0 && right) || (state & 4 != 0 && left);
         }
-        let holder = self.block_holder();
-        let owner = holder
-            .or(self.ball.shot.map(|s| s.shooter))
-            .or(self.ball.pass.map(|p| p.from));
         if !touch {
             return self.block_deflect(i, hit, holder, owner);
         }
@@ -1551,6 +1554,7 @@ impl World {
             && (native == game_phase::ball::SHOT || shooting);
         let rim = native == game_phase::ball::RIM || native == game_phase::ball::REBOUND;
         self.ball.drop_loose();
+        self.advanced = None;
         self.ball.rebound = rim;
         self.ball.velocity = v.map(|c| c / crate::TICK_SECONDS);
         self.ball.spin_axis = axis;
@@ -1590,6 +1594,10 @@ impl World {
         let Some(hit) = hit else {
             return false;
         };
+        if !self.ball.deflect(&hit, 0.15) {
+            return false;
+        }
+        self.advanced = None;
         if let Some(o) = owner {
             let mut n = (self.rng.next_u32() % 15 + 12) as u16;
             if self.players[o].height > 0.0
@@ -1599,9 +1607,7 @@ impl World {
             }
             self.players[o].barred = n;
         }
-        if self.ball.deflect(&hit, 0.15) {
-            self.events.push(Event::Deflection { player: i });
-        }
+        self.events.push(Event::Deflection { player: i });
         // `0x16e7d8..0x16e7f4`: his cooldown (+0x1cc), unless it runs.
         if self.players[i].cooldown == 0 {
             self.players[i].cooldown = crate::touch::COOLDOWN;
@@ -1917,5 +1923,164 @@ mod tests {
             );
             assert_eq!(w.teams[0].meter, 10_000);
         }
+    }
+
+    fn test_pose_bank() -> crate::pose::Bank {
+        use crate::pose::{BONES, Bank, ClipData, Poses, SkeletonBone};
+        use std::sync::Arc;
+        let mut skeleton = vec![
+            SkeletonBone {
+                parent: Some(0),
+                translation: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            };
+            BONES
+        ];
+        skeleton[0].parent = None;
+        skeleton[15].translation = [0.3, 1.0, -1.5];
+        skeleton[19].translation = [-0.3, 1.0, -1.5];
+        let block = ClipData {
+            raw_pose: false,
+            hinges: Vec::new(),
+            bones: Vec::new(),
+            rotations: vec![Vec::new(); 50],
+            root: vec![[0.0, 2.5, 0.0]; 50],
+            states: (0..50).map(|f| if f < 4 { 8 } else { 0x248 }).collect(),
+        };
+        let records = (0..1144).map(|_| Some((0u16, false))).collect();
+        Bank::Disc(Arc::new(
+            Poses::new(&skeleton, vec![block], records).unwrap(),
+        ))
+    }
+
+    #[test]
+    fn block_test_ignores_self_and_teammate_ball() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [10.0, 0.0], 0.0),
+                crate::Player::new(0, [11.0, 0.0], 0.0),
+            ],
+            crate::Rules::default(),
+            7,
+        );
+        w.poses = test_pose_bank();
+        w.phase = crate::Phase::Live;
+        let mut j = jump(TURBO);
+        j.tick = 12;
+        j.up = true;
+        j.turbo = true;
+        w.players[0].action = Action::Jumping {
+            elapsed: 0.2,
+            high: true,
+            block: Some(j),
+        };
+        // Self-held ball (e.g. after turbo-block catch).
+        w.ball.hold(0);
+        w.ball.position = [10.0, 4.0, -1.5];
+        assert!(!w.block_test(0));
+        assert_eq!(w.ball.state, BallState::Held(0));
+        assert!(w.events.is_empty());
+
+        // Teammate-held ball.
+        w.ball.hold(1);
+        assert!(!w.block_test(0));
+        assert_eq!(w.ball.state, BallState::Held(1));
+        assert!(w.events.is_empty());
+
+        // Teammate's shot.
+        w.ball.state = BallState::Shot;
+        w.ball.shot = Some(crate::Shot {
+            shooter: 1,
+            hoop: 0,
+            made: false,
+            points: 1,
+            gamebreaker: 0,
+            layup: false,
+            tried: 0,
+            slam: None,
+        });
+        assert!(!w.block_test(0));
+        assert_eq!(w.ball.state, BallState::Shot);
+
+        // Teammate's pass.
+        w.ball.state = BallState::Pass;
+        w.ball.shot = None;
+        w.ball.pass = Some(crate::Pass {
+            from: 1,
+            to: 0,
+            tried: 0,
+            via: crate::ball::Via::Direct,
+            catch: crate::ball::NO_CATCH,
+            since: 0,
+        });
+        assert!(!w.block_test(0));
+        assert_eq!(w.ball.state, BallState::Pass);
+    }
+
+    #[test]
+    fn block_knock_and_block_deflect_clear_advanced_and_guard_deflect_return() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [20.0, 0.0], 0.0),
+                crate::Player::new(1, [22.0, 0.0], 0.0),
+            ],
+            crate::Rules::default(),
+            7,
+        );
+        w.phase = crate::Phase::Live;
+        w.advanced = Some(crate::advanced::Advanced {
+            player: 0,
+            tick: 0,
+            zone: true,
+            finishing: true,
+            anchor: None,
+            back: None,
+        });
+        w.ball.state = BallState::Shot;
+        w.block_knock(1, 0, None, Some(0));
+        assert!(w.advanced.is_none());
+
+        // Ball moving away from limb normal: deflect returns false, no RNG draw or bar.
+        w.advanced = Some(crate::advanced::Advanced {
+            player: 0,
+            tick: 0,
+            zone: true,
+            finishing: true,
+            anchor: None,
+            back: None,
+        });
+        w.players[0].barred = 0;
+        w.players[1].cooldown = 0;
+        w.events.clear();
+        w.ball.velocity = [0.0, 10.0, 0.0];
+        let hit = pose::Hit {
+            nearest: [22.0, 5.0, 0.0],
+            point: [22.0, 5.4, 0.0],
+            normal: [0.0, 1.0, 0.0],
+            radius: 0.4,
+            bones: (18, 19),
+        };
+        let rng_before = w.rng.state();
+        assert!(!w.block_deflect(1, Some(hit), None, Some(0)));
+        assert_eq!(w.rng.state(), rng_before);
+        assert_eq!(w.players[0].barred, 0);
+        assert_eq!(w.players[1].cooldown, 0);
+        assert!(w.advanced.is_some());
+        assert!(w.events.is_empty());
+
+        // Ball moving into limb normal: deflect succeeds, bars owner, clears advanced.
+        w.ball.velocity = [0.0, -10.0, 0.0];
+        assert!(w.block_deflect(1, Some(hit), None, Some(0)));
+        assert_ne!(w.rng.state(), rng_before);
+        assert!(w.players[0].barred > 0);
+        assert!(w.players[1].cooldown > 0);
+        assert!(w.advanced.is_none());
+        assert!(
+            w.events
+                .iter()
+                .any(|e| matches!(e, Event::Deflection { player: 1 }))
+        );
     }
 }

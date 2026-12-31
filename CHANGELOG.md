@@ -5,6 +5,17 @@ its version's part.
 
 ## Unreleased
 
+- **Harden `street-sim` core bounds, resets, replay state, and block/pass invariants (`street-sim/src/{advanced,ball,block,contact,crowd,dribble,lib,ordinary,passing,replay,stats,street,trick}.rs`).**
+  Hardened `advanced::wrap_frame`, `ball` `steepen_entry`/`forecast` caps,
+  `block_test` teammate guard and `block_deflect` ordering,
+  `contact::pin_box_outs` containment, finite `floor_joint` in `crowd`,
+  `dribble` clearance guard, `FUN_0016c908` `23.75`/`22.5` arc thresholds and
+  reset clears in `lib`, `rate_speed`/finite/`place_restart` in `ordinary`,
+  `Launched` `pass_kind` and `NO_CATCH` clearing in `passing`,
+  `slow_motion`/Manual `offer`/`slam_release` sentinel in `replay`, gap/OOB
+  bounds in `stats`, `street::set_meter`/staged end/slot `< 8`, and the
+  `b < 8` mask guard in `trick`.
+
 - **Fix audio, SFX, song replay cues, setup, online lobby, and viewer display space (`street-game/src/{audio,sfx,song,setup,online}.rs`, `street-viewer/src/main.rs`).**
   Fixed Rucker Classic song 12, opposite-mode preview preservation, failed-load
   guards, screen-exit preview clearing, `SpeechManager::init`/`Narration::launch`

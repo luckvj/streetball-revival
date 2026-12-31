@@ -310,15 +310,17 @@ fn ball_place_on(
     } else {
         // The bounce (`0x14efd4..0x14f128`).
         let (da, db) = (a[1] - radius, b[1] - radius);
-        let whole = da + db / crate::ball::FLOOR_RESTITUTION;
-        if whole > 0.0 {
+        if da > 0.0 && db > 0.0 {
+            let whole = da + db / crate::ball::FLOOR_RESTITUTION;
             let fall = da / whole;
-            at[1] = if t <= fall {
-                a[1] - (t / fall) * da
-            } else {
-                radius + ((t - fall) / (1.0 - fall)) * db
-            };
-            dribbled = Some(Dribbled::Flight { t, fall });
+            if fall > 0.0 && fall < 1.0 {
+                at[1] = if t <= fall {
+                    a[1] - (t / fall) * da
+                } else {
+                    radius + ((t - fall) / (1.0 - fall)) * db
+                };
+                dribbled = Some(Dribbled::Flight { t, fall });
+            }
         }
     }
     Some((at, dribbled))
@@ -360,5 +362,47 @@ mod tests {
             super::roll([1.0, r, 2.0], [1.0, r, 2.0], r),
             ([0.0, 1.0, 0.0], 0.0)
         );
+    }
+
+    #[test]
+    fn bounce_handles_non_positive_hand_clearance_without_nan() {
+        use crate::pose::{BONES, Body, ClipData, Place, Poses, SkeletonBone};
+        let mut skeleton = vec![
+            SkeletonBone {
+                parent: Some(0),
+                translation: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            };
+            BONES
+        ];
+        skeleton[0].parent = None;
+        let radius = 0.46875_f32;
+        // Release at frame 0 (da == 0.0), catch at frame 4 (db > 0.0).
+        let states = vec![0x18, 0, 0, 0, 0x28];
+        let clip = ClipData {
+            raw_pose: false,
+            hinges: Vec::new(),
+            bones: Vec::new(),
+            rotations: vec![Vec::new(); states.len()],
+            root: vec![
+                [0.0, radius, 0.0],
+                [0.0, 1.5, 0.0],
+                [0.0, 2.0, 0.0],
+                [0.0, 2.5, 0.0],
+                [0.0, 3.0, 0.0],
+            ],
+            states,
+        };
+        let poses = Poses::new(&skeleton, vec![clip], vec![Some((0, false))]).unwrap();
+        let place = Place {
+            position: [0.0; 3],
+            word: 0,
+        };
+        let body = Body::uniform(1.0);
+        for time in [0.0, 1.0, 2.0, 3.0] {
+            let (pos, _) = super::ball_place_on(&poses, 0, time, body, place, 0, radius, None)
+                .expect("dribble position");
+            assert!(pos.iter().all(|c| c.is_finite()), "time {time}: {pos:?}");
+        }
     }
 }

@@ -148,10 +148,11 @@ pub mod tuning {
     /// X clamped at Â±42.0, Z clamped at Â±26.5 with outward velocity zeroed.
     pub const BALL_HALF_LENGTH: f32 = 42.0;
     pub const BALL_HALF_WIDTH: f32 = 26.5;
-    /// The long-range arc: this far from the rim's spot on the floor, and
-    /// straight lines at this distance from the long axis in the corners.
-    pub const ARC_RADIUS: f32 = 24.5;
-    pub const ARC_CORNER: f32 = 22.4;
+    /// `FUN_0016c908`'s long-range arc (`DAT_003d904c` / `DAT_003d9050`):
+    /// at least 23.75 from the rim's spot on the floor, or at least 22.5
+    /// from the long axis in the corners.
+    pub const ARC_RADIUS: f32 = 23.75;
+    pub const ARC_CORNER: f32 = 22.5;
 
     /// A jump shot's old stopwatch (before the script clock): the
     /// shooting hand peaked about 27 frames (0.9 s) in, 7.6 up; off the
@@ -1613,10 +1614,11 @@ impl World {
         [r[0], r[2]]
     }
 
-    /// True when a shot from `at` at `hoop` is from beyond the long-range arc.
+    /// True when a shot from `at` at `hoop` is from beyond the long-range arc
+    /// (`FUN_0016c908`: `|z| >= 22.5` or distance `>= 23.75`).
     pub fn is_long_range(&self, at: [f32; 2], hoop: usize) -> bool {
         let rim = self.rim_spot(hoop);
-        distance(at, rim) > tuning::ARC_RADIUS || at[1].abs() > tuning::ARC_CORNER
+        distance(at, rim) >= tuning::ARC_RADIUS || at[1].abs() >= tuning::ARC_CORNER
     }
 
     /// Advance one tick. `inputs[i]` drives `players[i]`; missing inputs
@@ -4499,6 +4501,7 @@ impl World {
         if state == game_phase::ball::PASS || self.advanced.is_some_and(|a| a.player != i) {
             self.advanced = None;
         }
+        self.catch = None;
         let clock_wait = self.clock.loose || self.clock.pass || self.clock.shot;
         self.ball.hold(i);
         let team = self.players[i].team;
@@ -4837,6 +4840,11 @@ impl World {
         self.clock.pass = false;
         self.clock.shot = false;
         self.advanced = None;
+        self.staged_start = None;
+        self.contacts = contact::Contacts::default();
+        for p in &mut self.players {
+            p.floor_joint = None;
+        }
         self.game_phase.start_restart(team);
         self.possession = team;
         self.phase = Phase::DeadBall {
@@ -4915,6 +4923,10 @@ impl World {
         self.sequence = None;
         self.staged_start = None;
         self.gamebreaker_task = None;
+        for t in &mut self.teams {
+            t.meter_gamebreaker = false;
+            t.meter_hold = 0;
+        }
         self.snap_formation(team);
         self.refill_shot_clock();
         // `FUN_001448e0(50000)` for the filled meter, its hold starting.
@@ -4987,6 +4999,10 @@ impl World {
         p.action = Action::None;
         p.stand = None;
         p.barred = 0;
+        for p in &mut self.players {
+            p.floor_joint = None;
+        }
+        self.contacts = contact::Contacts::default();
         self.snap_hold.clear();
         self.control.hold = [false; 2];
         self.give_and_go = None;
@@ -5023,6 +5039,7 @@ impl World {
             self.inbound(possessing_team);
             return;
         }
+        let possessing_team = possessing_team.min(1);
         let order = ordinary::restart_order(possessing_team);
         for (actor_idx, _team, _slot, spot) in order {
             if actor_idx < self.players.len() {
@@ -5038,8 +5055,13 @@ impl World {
                 player.action = Action::None;
                 player.stand = None;
                 player.barred = 0;
+                player.floor_joint = None;
             }
         }
+        for p in &mut self.players {
+            p.floor_joint = None;
+        }
+        self.contacts = contact::Contacts::default();
         let inbounder = possessing_team * 3;
         self.snap_hold.clear();
         self.control.hold = [false; 2];
@@ -5135,10 +5157,12 @@ impl World {
                 p.dribble = 0;
                 p.cooldown = 0;
                 p.box_cooldown = 0;
+                p.floor_joint = None;
                 self.snap_hold[actor] = Some((p.position, heading));
                 self.start_stand(actor, stand::PLACEMENT);
             }
         }
+        self.contacts = contact::Contacts::default();
         let inbounder = actors[possessing_team][plan.order[0]];
         self.opening_toss = OpeningToss::None;
         self.control.hold = [false; 2];
@@ -5195,7 +5219,9 @@ impl World {
             p.dribble = 0;
             p.cooldown = 0;
             p.box_cooldown = 0;
+            p.floor_joint = None;
         }
+        self.contacts = contact::Contacts::default();
         let radius = self.ball.radius;
         let ceiling = self.ball.ceiling;
         self.ball = Ball::loose_at(toss::RELEASE);
@@ -5225,6 +5251,11 @@ impl World {
         self.spot_run = receiver::SpotRun::default();
         self.sequence = None;
         self.staged_start = None;
+        self.gamebreaker_task = None;
+        for t in &mut self.teams {
+            t.meter_gamebreaker = false;
+            t.meter_hold = 0;
+        }
         self.opening_toss = OpeningToss::Waiting(toss::OPENING_UPDATES);
         // The actors' reset for the match (`FUN_00156870`): game+0x94 too
         // (`0x1569c0`).

@@ -1323,6 +1323,7 @@ impl World {
             style
         };
         let rec = style.release();
+        self.players[i].pass_kind = rec.kind;
         let p = &self.players[i];
         let f = p.forward();
         // From where the ball already is (the tip, thrown from the
@@ -1336,7 +1337,7 @@ impl World {
             self.events.push(crate::Event::Launched {
                 from: i,
                 to,
-                kick: self.players[i].pass_kind == 5,
+                kick: rec.kind == 5,
                 leaper,
             });
         }
@@ -1376,7 +1377,6 @@ impl World {
                 Some((at, n)),
             )
         };
-        self.players[i].pass_kind = rec.kind;
         if in_hand {
             self.players[i].action = Action::Passing {
                 elapsed: 0.0,
@@ -1770,6 +1770,8 @@ impl World {
                 since: begun,
                 running,
             });
+        } else {
+            self.catch = None;
         }
         self.events.push(Event::Catch { player: pass.to });
     }
@@ -2225,5 +2227,87 @@ mod tests {
         let input = crate::Input::computer().with(crate::button::PASS);
         let choice = w.pass_press(0, &input, false, &[[0.0, 0.0], [10.0, 0.0], [5.0, 0.0]]);
         assert!(!matches!(choice, PassChoice::Pass { to: 2, .. }));
+    }
+
+    #[test]
+    fn launched_event_uses_current_pass_kind_and_take_ball_clears_stale_catch() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [0.0, 0.0], 0.0),
+                crate::Player::new(0, [10.0, 0.0], 0.0),
+            ],
+            crate::Rules::default(),
+            1,
+        );
+        w.phase = crate::Phase::Live;
+        w.ball.hold(0);
+        // Stale pass_kind == 2, launching Kick (kind == 5) must emit kick: true.
+        w.players[0].pass_kind = 2;
+        let aim = PassAim {
+            spot: [10.0, 0.0],
+            lead: false,
+            reach: 0.0,
+        };
+        w.launch(0, 1, PassStyle::Kick, aim, &[[0.0, 0.0], [10.0, 0.0]], None);
+        assert!(w.events.contains(&crate::Event::Launched {
+            from: 0,
+            to: 1,
+            kick: true,
+            leaper: false,
+        }));
+        assert_eq!(w.players[0].pass_kind, 5);
+
+        // Stale pass_kind == 5, launching Normal (kind == 2) must emit kick: false.
+        w.events.clear();
+        w.ball.hold(0);
+        w.launch(
+            0,
+            1,
+            PassStyle::Normal,
+            aim,
+            &[[0.0, 0.0], [10.0, 0.0]],
+            None,
+        );
+        assert!(w.events.contains(&crate::Event::Launched {
+            from: 0,
+            to: 1,
+            kick: false,
+            leaper: false,
+        }));
+        assert_eq!(w.players[0].pass_kind, 2);
+
+        // Stale self.catch is cleared by take_ball and by receive with NO_CATCH.
+        w.catch = Some(crate::Catch {
+            player: 0,
+            until: w.tick + 20,
+            row: 0,
+            flight: 10,
+            since: 0,
+            running: false,
+        });
+        w.take_ball(1);
+        assert!(w.catch.is_none());
+
+        w.catch = Some(crate::Catch {
+            player: 0,
+            until: w.tick + 20,
+            row: 0,
+            flight: 10,
+            since: 0,
+            running: false,
+        });
+        let pass = Pass {
+            from: 0,
+            to: 1,
+            tried: 0,
+            via: crate::ball::Via::Direct,
+            catch: crate::ball::NO_CATCH,
+            since: w.tick,
+        };
+        w.ball.state = BallState::Pass;
+        w.ball.pass = Some(pass);
+        w.receive(pass);
+        assert!(w.catch.is_none());
     }
 }

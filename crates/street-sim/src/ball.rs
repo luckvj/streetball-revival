@@ -406,9 +406,11 @@ pub(crate) fn steepen_entry(
     let mut minimum: f32 = 0.5;
     if from[1] < 14.0 {
         let climb = 14.0 - from[1];
-        minimum = minimum.max(
-            libm::sqrtf(2.0 * climb / GRAVITY) + libm::sqrtf(2.0 * (climb - aim[1]) / GRAVITY),
-        );
+        let descent = climb - aim[1];
+        if descent >= 0.0 {
+            minimum = minimum
+                .max(libm::sqrtf(2.0 * climb / GRAVITY) + libm::sqrtf(2.0 * descent / GRAVITY));
+        }
     }
     time = time.max(minimum);
     let to = [from[0] + aim[0], from[1] + aim[1], from[2] + aim[2]];
@@ -1508,7 +1510,7 @@ impl Ball {
             let root = libm::sqrtf(disc);
             let t = ((-b + root) * 0.5 / a).min((-b - root) * 0.5 / a);
             if t > 0.0 {
-                ahead = libm::ceilf(t - 1.0) as u32;
+                ahead = (libm::ceilf(t - 1.0) as u32).min(600);
             }
         }
         for _ in 0..ahead {
@@ -1771,5 +1773,22 @@ mod radius_tests {
         assert_eq!(ball.state, BallState::Loose);
         assert!(!ball.bank);
         assert!(ball.dunked);
+    }
+
+    #[test]
+    fn steepen_entry_guards_negative_descent_without_nan() {
+        let from = [0.0, 8.0, 0.0];
+        let aim = [10.0, 8.0, 0.0]; // to[1] = 16.0 > 14.0 -> climb - aim[1] < 0
+        let angle = steepen_entry(std::f32::consts::FRAC_PI_4, from, aim, RADIUS, false);
+        assert!(angle.is_finite(), "{angle}");
+    }
+
+    #[test]
+    fn forecast_caps_ahead_steps_for_slow_far_ball() {
+        let mut ball = Ball::loose_at([-1000.0, 12.0, 0.0]);
+        ball.velocity = [0.8, 0.0, 0.0]; // vx_tick ~= 0.0133 -> a > 0.0001, t ~= 75_000
+        let res = ball.forecast(native_rims(), [36.95, 11.75, 0.0]);
+        assert!(!res.scored);
+        assert!(res.ticks <= 1201, "{}", res.ticks);
     }
 }

@@ -383,9 +383,7 @@ impl Manager {
         if gates.scripted {
             return;
         }
-        if !gates.task_busy && speed < SLOW_MOTION_BELOW {
-            self.slow_motion = true;
-        }
+        self.slow_motion = !gates.task_busy && speed < SLOW_MOTION_BELOW;
         self.target = speed;
         if ramp == 0 {
             self.speed = speed;
@@ -624,6 +622,7 @@ impl Manager {
         }
         match self.state {
             State::Recording => {
+                self.slow_motion = false;
                 if record {
                     self.record(slot, objects());
                 }
@@ -654,6 +653,7 @@ impl Manager {
                 self.started = start;
             }
             State::Frozen => {
+                self.slow_motion = false;
                 if self.offer_record > 0 {
                     self.offer_record -= 1;
                     self.record(slot, objects());
@@ -673,8 +673,9 @@ pub struct Context {
 
 /// The replay director (`FUN_00324668`, vtable `0x49b518`): the game
 /// listener that notes the play and picks the instant replay. Built with
-/// `+0x10`, `+0x14` and `+0x34` at -1 (`None`), the rest 0.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// `+0x10`, `+0x14` and `+0x34` at -1 (`None`), `slam_release` at `u64::MAX`
+/// so an unset slam never collides with `release == 0`, and the rest 0.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Director {
     /// `+0x10`: the replay's kind, which moment slows it (0 the release,
     /// 1 the takeoff, 2 the alley-oop's pass).
@@ -683,7 +684,7 @@ pub struct Director {
     pub subject: Option<usize>,
     /// `+0x18`: the last release.
     pub release: u64,
-    /// `+0x1c`: the last dunk or alley-oop release.
+    /// `+0x1c`: the last dunk or alley-oop release (`u64::MAX` before any slam).
     pub slam_release: u64,
     /// `+0x20`: the last takeoff.
     pub takeoff: u64,
@@ -699,6 +700,24 @@ pub struct Director {
     /// (releases).
     pub heights: Vec<f32>,
     pub shot: bool,
+}
+
+impl Default for Director {
+    fn default() -> Self {
+        Self {
+            kind: None,
+            subject: None,
+            release: 0,
+            slam_release: u64::MAX,
+            takeoff: 0,
+            pass: 0,
+            oop_pass: 0,
+            gamebreaker: None,
+            team: 0,
+            heights: Vec::new(),
+            shot: false,
+        }
+    }
 }
 
 impl Director {
@@ -753,7 +772,7 @@ impl Director {
                 // Slot +0x94 in phase 6 (FUN_00324850): the restart's pass
                 // withdraws a Manual offer.
                 Event::Inbound { .. } => {
-                    if tape.option == 2 {
+                    if tape.option == 2 && tape.offer {
                         tape.withdraw();
                     }
                 }
@@ -809,7 +828,7 @@ impl Director {
             Basket::AlleyOop { advanced: false } => 3,
             Basket::Jumper { .. } | Basket::Gamebreaker { .. } => 2,
         };
-        let slam = self.release == self.slam_release;
+        let slam = self.slam_release != u64::MAX && self.release == self.slam_release;
         // A gamebreaker shot is live (ball+0x178).
         let gamebreaker_ball = matches!(basket, Basket::Gamebreaker { .. });
         self.kind = Some(match (slam, kind) {
@@ -2162,5 +2181,81 @@ mod tests {
         m.set_option(0);
         assert!(m.pending.is_none());
         assert_eq!(m.state, State::Playing);
+    }
+
+    #[test]
+    fn slow_motion_clears_when_replay_ends_or_is_inactive() {
+        let mut tape = Manager::default();
+        let d = Director::default();
+        for t in 0..40 {
+            shows(&mut tape, &d, frame(t));
+        }
+        tape.request(MOMENT_SPEED, 10, 0, mode::SHOT, Gates::default());
+        tape.update(frame(40), &objects, &d, Gates::default());
+        assert!(tape.busy() && tape.slow_motion);
+        let mut steps = 0;
+        while !tape.ended {
+            tape.update(frame(41 + steps), &objects, &d, Gates::default());
+            steps += 1;
+            assert!(steps < 100);
+        }
+        assert!(!tape.busy());
+        assert!(!tape.slow_motion);
+
+        // Manually setting slow_motion while inactive clears on the next recording tick.
+        tape.set_speed(MOMENT_SPEED, 0, Gates::default());
+        assert!(tape.slow_motion);
+        tape.update(frame(200), &objects, &d, Gates::default());
+        assert!(!tape.slow_motion);
+    }
+
+    #[test]
+    fn inbound_in_manual_mode_without_offer_does_not_withdraw_active_replay() {
+        let mut tape = Manager {
+            state: State::Playing,
+            option: 2,
+            offer: false,
+            remaining: 10.0,
+            mode: mode::STAGED,
+            ..Default::default()
+        };
+        let mut d = Director::default();
+        let w = world();
+        d.observe(
+            &w,
+            &[Event::Inbound { player: 0 }],
+            &mut tape,
+            Context::default(),
+        );
+        assert!(tape.pending.is_none());
+        assert_eq!(tape.state, State::Playing);
+    }
+
+    #[test]
+    fn default_director_does_not_collide_release_with_slam_and_round_trips() {
+        let mut d = Director::default();
+        assert_ne!(d.release, d.slam_release);
+        let mut tape = Manager::default();
+        let w = world();
+        d.observe(
+            &w,
+            &[Event::Score {
+                team: 0,
+                player: 0,
+                points: 1,
+                basket: Basket::Jumper { long: false },
+            }],
+            &mut tape,
+            Context::default(),
+        );
+        // Non-slam jumper on tick 0 must classify as kind 0, not slam (kind 1).
+        assert_eq!(d.kind, Some(0));
+
+        let r = Replays {
+            director: d,
+            ..Replays::default()
+        };
+        let back = Replays::decode(&r.encode()).unwrap();
+        assert_eq!(back, r);
     }
 }

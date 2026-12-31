@@ -493,16 +493,19 @@ impl World {
     /// flag. Filling posts "meter full" (slot 66) and emptying a full one
     /// "meter drops" (slot 67), as the original's do.
     pub fn set_meter(&mut self, team: usize, value: f32) {
+        let team = team.min(1);
         let t = &mut self.teams[team];
         let previous = t.meter as f32 + t.meter_fraction;
         let full = METER_FULL as f32;
         let mut filled = false;
-        let value = if value < 0.0 {
+        let value = if value.is_nan() || value < 0.0 {
             0.0
         } else if full <= value {
             if previous != full {
                 t.meter_hold = METER_HOLD;
                 filled = true;
+            } else if t.meter_hold == 0 {
+                t.meter_hold = METER_HOLD;
             }
             full
         } else {
@@ -510,7 +513,7 @@ impl World {
         };
         t.meter = value as u32;
         t.meter_fraction = value - t.meter as f32;
-        if previous != value && value != full {
+        if value != full {
             t.meter_hold = 0;
             t.meter_gamebreaker = false;
         }
@@ -932,6 +935,9 @@ impl World {
             for p in &mut self.players {
                 p.height = 0.0;
                 p.speed = 0.0;
+                p.action = Action::None;
+                p.flight = crate::jump::Flight::default();
+                p.floor_joint = None;
             }
             if matches!(self.ball.state, BallState::Held(_)) && self.phase == Phase::Live {
                 // A script that never scored: the holder plays on.
@@ -1039,6 +1045,9 @@ impl World {
         held_before: Option<(usize, [f32; 3])>,
     ) {
         for finish in &plan.finishes {
+            if finish.slot >= 8 {
+                continue;
+            }
             let bit = 1u8 << finish.slot;
             let (Some(row), Some(player)) = (
                 finish.row,
@@ -1493,5 +1502,154 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Event::Pocket { .. } | Event::Cancel { .. }))
         );
+    }
+
+    #[test]
+    fn staged_sequence_end_clears_action_flight_and_ignores_oob_finish_slot() {
+        let plan = gamebreaker::SequencePlan {
+            script: 0,
+            kind: 0,
+            frame_count: 1,
+            actors: Vec::new(),
+            curves: Vec::new(),
+            ball_cues: Vec::new(),
+            controls: gamebreaker::Controls::default(),
+            finishes: vec![gamebreaker::FinishTrack {
+                slot: 8,
+                start_frame: 0,
+                animation: 0,
+                spans: Vec::new(),
+                release_bits: 0,
+                row: Some(0),
+            }],
+        };
+        let config = gamebreaker::Config {
+            families: Default::default(),
+            plans: vec![plan.clone()],
+            regions: gamebreaker::RegionMap::default(),
+            hands: Vec::new(),
+            player_scales: Vec::new(),
+            player_width_ratios: Vec::new(),
+        };
+        let seq = gamebreaker::Sequence {
+            script: 0,
+            shooter: 0,
+            team: 0,
+            level: 2,
+            frame: 0,
+            held: 0,
+            actors: [Some(0), None, None, None, None, None, None],
+            native_clocks: [None; 7],
+            resume_pending: false,
+            finishing: 0,
+        };
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![Player::new(0, [20.0, 0.0], 0.0)],
+            crate::Rules::default(),
+            7,
+        );
+        w.phase = Phase::Live;
+        w.staged = Some(std::sync::Arc::new(config));
+        w.sequence = Some(seq);
+        let mut seq_copy = seq;
+        // OOB finish slot >= 8 must not shift-overflow.
+        w.step_staged_finishers(&plan, &mut seq_copy, None);
+        assert_eq!(seq_copy.finishing, 0);
+
+        // Staged finisher action and flight must clear when sequence ends.
+        w.players[0].start_dunk(
+            0,
+            [35.0, 0.0],
+            crate::player::DunkStyle::Normal,
+            (0, 20, 40),
+        );
+        w.players[0].height = 4.0;
+        w.players[0].flight.velocity = [0.5, 0.2, 0.1];
+        w.players[0].floor_joint = Some(5.0);
+        w.step_staged();
+        assert!(w.sequence.is_none());
+        assert_eq!(w.players[0].action, Action::None);
+        assert_eq!(w.players[0].flight, crate::jump::Flight::default());
+        assert_eq!(w.players[0].height, 0.0);
+        assert_eq!(w.players[0].speed, 0.0);
+        assert!(w.players[0].floor_joint.is_none());
+    }
+
+    #[test]
+    fn launch_lesson_opening_toss_and_start_restart_clear_gamebreaker_and_staged_start() {
+        let seq = gamebreaker::Sequence {
+            script: 0,
+            shooter: 0,
+            team: 0,
+            level: 2,
+            frame: 0,
+            held: 0,
+            actors: [Some(0), None, None, None, None, None, None],
+            native_clocks: [None; 7],
+            resume_pending: false,
+            finishing: 0,
+        };
+        let mut w = World::new(
+            crate::tests::hoops(),
+            (0..6)
+                .map(|k| Player::new(k / 3, [k as f32 * 2.0, 0.0], 0.0))
+                .collect(),
+            crate::Rules::default(),
+            7,
+        );
+        // start_restart clears staged_start.
+        w.staged_start = Some((seq, 2));
+        w.start_restart(1);
+        assert!(w.staged_start.is_none());
+
+        // launch_lesson clears meter_gamebreaker and stale meter_hold before setting lesson meter.
+        w.teams[0].meter = METER_FULL;
+        w.teams[0].meter_gamebreaker = true;
+        w.teams[0].meter_hold = 1;
+        w.teams[1].meter_gamebreaker = true;
+        w.teams[1].meter_hold = 1;
+        w.gamebreaker_task = Some(GamebreakerTask {
+            kind: 1,
+            state: 1,
+            count: 5,
+        });
+        w.launch_lesson(0xe, 0, false, &[]);
+        assert!(w.gamebreaker_task.is_none());
+        assert!(!w.teams[0].meter_gamebreaker);
+        assert_eq!(w.teams[0].meter_hold, METER_HOLD);
+        assert!(!w.teams[1].meter_gamebreaker);
+        assert_eq!(w.teams[1].meter_hold, 0);
+
+        // start_opening_toss clears gamebreaker_task, meter_gamebreaker, and meter_hold.
+        w.teams[0].meter_gamebreaker = true;
+        w.teams[0].meter_hold = 1;
+        w.teams[1].meter_gamebreaker = true;
+        w.teams[1].meter_hold = 100;
+        w.gamebreaker_task = Some(GamebreakerTask {
+            kind: 0,
+            state: 2,
+            count: 3,
+        });
+        w.start_opening_toss();
+        assert!(w.gamebreaker_task.is_none());
+        assert!(!w.teams[0].meter_gamebreaker && w.teams[0].meter_hold == 0);
+        assert!(!w.teams[1].meter_gamebreaker && w.teams[1].meter_hold == 0);
+    }
+
+    #[test]
+    fn is_long_range_matches_fun_0016c908_thresholds() {
+        let w = World::new(
+            crate::tests::hoops(),
+            vec![Player::new(0, [0.0, 0.0], 0.0)],
+            crate::Rules::default(),
+            7,
+        );
+        let rim = w.rim_spot(0);
+        assert!(!w.is_long_range([rim[0] - 23.5, 0.0], 0));
+        assert!(w.is_long_range([rim[0] - 23.75, 0.0], 0));
+        assert!(w.is_long_range([rim[0] - 24.0, 0.0], 0));
+        assert!(!w.is_long_range([rim[0], 22.4], 0));
+        assert!(w.is_long_range([rim[0], 22.5], 0));
     }
 }

@@ -648,6 +648,7 @@ impl World {
                 d = [d[0] / len * step, d[1] / len * step];
             }
             self.players[i].position = [me[0] + d[0], me[1] + d[1]];
+            self.contain(i);
         }
     }
 
@@ -1111,5 +1112,56 @@ mod hoop_tests {
         let push = rim_push(9.0, 12.5, [36.75, 0.0], 1.0, 0.0).unwrap();
         assert!(push[0].is_finite() && push[1].is_finite(), "{push:?}");
         assert!((push[0] + RIM_ROOM).abs() < 1e-5, "{push:?}");
+    }
+
+    #[test]
+    fn pin_box_outs_contains_boxed_player_inside_court() {
+        use crate::pose::{BONES, Bank, ClipData, Poses, SkeletonBone};
+        use std::sync::Arc;
+        let mut skeleton = vec![
+            SkeletonBone {
+                parent: Some(0),
+                translation: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            };
+            BONES
+        ];
+        skeleton[0].parent = None;
+        let clip = ClipData {
+            raw_pose: false,
+            hinges: Vec::new(),
+            bones: Vec::new(),
+            rotations: vec![Vec::new(); 10],
+            root: vec![[0.0, 2.5, 0.0]; 10],
+            states: vec![0; 10],
+        };
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                // Boxer right at the +x native containment edge (40.5) facing -x
+                // (word 256 -> sin=1, cos=0, so behind him is +x beyond 40.5).
+                crate::Player::new(0, [40.5, 0.0], crate::restart::heading_radians(256)),
+                crate::Player::new(1, [40.5, 0.0], crate::restart::heading_radians(256)),
+            ],
+            crate::Rules::default(),
+            1,
+        );
+        w.poses = Bank::Disc(Arc::new(
+            Poses::new(&skeleton, vec![clip], vec![Some((0, false)); 1144]).unwrap(),
+        ));
+        w.phase = crate::Phase::Live;
+        w.game_phase.phase = crate::game_phase::phase::FRONT_COURT;
+        w.players[0].boxing = true;
+        w.players[0].partner = Some(1);
+        w.players[1].boxed = true;
+        w.players[1].boxer = Some(0);
+        w.players[1].on_court = true;
+        w.pin_box_outs();
+        assert!(
+            w.players[1].position[0] <= 40.5,
+            "{:?}",
+            w.players[1].position
+        );
+        assert!(w.players[1].position[1].abs() <= 25.0);
     }
 }
