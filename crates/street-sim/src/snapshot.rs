@@ -653,7 +653,7 @@ impl World {
         for &d in camera_draws {
             w.uv(u64::from(d));
         }
-        if snap_hold.iter().all(Option::is_none) {
+        if snap_hold.is_empty() {
             w.u8(0);
         } else {
             w.u8(1);
@@ -730,7 +730,8 @@ impl World {
             .collect::<Result<Vec<_>, _>>()?;
         let give_and_go = match r.u8()? {
             0 => None,
-            _ => Some((r.us()?, r.us()?)),
+            1 => Some((r.us()?, r.us()?)),
+            k => return Err(format!("bad give_and_go flag {k}")),
         };
         let fresh_take = r.bool()?;
         let recover_count = i32::try_from(r.iv()?).map_err(|_| "invalid recover count")?;
@@ -2905,7 +2906,7 @@ fn ball_in(r: &mut Reader) -> Result<Ball, String> {
     };
     let shot = match r.u8()? {
         0 => None,
-        _ => Some(Shot {
+        1 => Some(Shot {
             shooter: r.us()?,
             hoop: r.us()?,
             made: r.bool()?,
@@ -2915,13 +2916,15 @@ fn ball_in(r: &mut Reader) -> Result<Ball, String> {
             tried: r.u8()?,
             slam: match r.u8()? {
                 0 => None,
-                _ => Some(basket_in(r)?),
+                1 => Some(basket_in(r)?),
+                k => return Err(format!("bad shot slam flag {k}")),
             },
         }),
+        k => return Err(format!("bad shot flag {k}")),
     };
     let pass = match r.u8()? {
         0 => None,
-        _ => Some(Pass {
+        1 => Some(Pass {
             from: r.us()?,
             to: r.us()?,
             tried: r.u8()?,
@@ -2935,6 +2938,7 @@ fn ball_in(r: &mut Reader) -> Result<Ball, String> {
                 k => return Err(format!("bad pass route {k}")),
             },
         }),
+        k => return Err(format!("bad pass flag {k}")),
     };
     let flight_left = r.f()?;
     let flight_time = r.f()?;
@@ -2958,13 +2962,15 @@ fn ball_in(r: &mut Reader) -> Result<Ball, String> {
     for side in 0..2 {
         ball.touch[side] = match r.u8()? {
             0 => None,
-            _ => Some(r.u8()?),
+            1 => Some(r.u8()?),
+            k => return Err(format!("bad ball touch flag {k}")),
         };
         ball.long[side] = r.bool()?;
     }
     ball.shooter = match r.u8()? {
         0 => None,
-        _ => Some(r.u8()?),
+        1 => Some(r.u8()?),
+        k => return Err(format!("bad ball shooter flag {k}")),
     };
     ball.rolled = r.bool()?;
     ball.target = match r.u8()? {
@@ -3059,7 +3065,8 @@ fn rules_in(r: &mut Reader) -> Result<Rules, String> {
     let win_by = r.u32()?;
     let shot_clock = match r.u8()? {
         0 => None,
-        _ => Some(r.f()?),
+        1 => Some(r.f()?),
+        k => return Err(format!("bad shot clock flag {k}")),
     };
     let scoring = match r.u8()? {
         0 => Scoring::Street,
@@ -4397,10 +4404,113 @@ mod tests {
         assert_eq!(restored.snap_hold, w.snap_hold);
         assert_eq!(restored.checksum(), w.checksum());
 
+        // Stepping once drains snap_hold cleanly to Vec::new() so round-trip stays exact.
+        let mut drained = w.clone();
+        drained.step(&[Input::default(); 6]);
+        assert!(drained.snap_hold.is_empty());
+        assert_eq!(
+            World::from_snapshot(&drained.to_snapshot()).unwrap(),
+            drained
+        );
+
+        // Even an explicit all-None snap_hold of length players.len() round-trips identically.
+        let mut all_none = w.clone();
+        all_none.snap_hold = vec![None; 6];
+        assert_eq!(
+            World::from_snapshot(&all_none.to_snapshot()).unwrap(),
+            all_none
+        );
+
         let mut bad = w.clone();
         bad.snap_hold[0] = Some(([f32::NAN, 0.0], 0.0));
         assert!(bad.validate().is_err());
         assert!(World::from_snapshot(&bad.to_snapshot()).is_err());
+    }
+
+    #[test]
+    fn option_tags_reject_invalid_tag_two() {
+        // rules.shot_clock
+        let mut w = Writer(Vec::new());
+        let rules = Rules {
+            shot_clock: Some(24.0),
+            ..Rules::default()
+        };
+        rules_out(&mut w, &rules);
+        // Goal::Points(21) = [0, 21], win_by(2) = [2], shot_clock tag is at byte 3.
+        assert_eq!(w.0[3], 1);
+        w.0[3] = 2;
+        assert!(rules_in(&mut Reader { b: &w.0, at: 0 }).is_err());
+
+        // ball.shot, ball.shot.slam, ball.pass, ball.touch, ball.shooter
+        let mut ball = Ball::loose_at([0.0, 5.0, 0.0]);
+        ball.state = BallState::Shot;
+        ball.shot = Some(Shot {
+            shooter: 0,
+            hoop: 0,
+            made: true,
+            points: 1,
+            gamebreaker: 0,
+            layup: false,
+            tried: 0,
+            slam: Some(Basket::Layup),
+        });
+        ball.pass = Some(Pass {
+            from: 0,
+            to: 1,
+            tried: 0,
+            via: Via::Direct,
+            catch: 0,
+            since: 0,
+        });
+        ball.touch = [Some(0), None];
+        ball.shooter = Some(0);
+
+        let mut bw = Writer(Vec::new());
+        ball_out(&mut bw, &ball);
+        let base = bw.0;
+        // Verify clean decode first.
+        assert!(ball_in(&mut Reader { b: &base, at: 0 }).is_ok());
+
+        // Helper: find single-byte tag offset by comparing with variant where that Option is None.
+        let tag_offset = |clear: fn(&mut Ball)| -> usize {
+            let mut b2 = ball.clone();
+            clear(&mut b2);
+            let mut w2 = Writer(Vec::new());
+            ball_out(&mut w2, &b2);
+            base.iter()
+                .zip(&w2.0)
+                .position(|(a, b)| a != b)
+                .expect("differs at Option tag")
+        };
+        for clear in [
+            (|b: &mut Ball| b.shot = None) as fn(&mut Ball),
+            |b: &mut Ball| b.shot.as_mut().unwrap().slam = None,
+            |b: &mut Ball| b.pass = None,
+            |b: &mut Ball| b.touch[0] = None,
+            |b: &mut Ball| b.shooter = None,
+        ] {
+            let at = tag_offset(clear);
+            assert_eq!(base[at], 1);
+            let mut bad = base.clone();
+            bad[at] = 2;
+            assert!(ball_in(&mut Reader { b: &bad, at: 0 }).is_err());
+        }
+
+        // World::give_and_go
+        let mut world = three_on_three(7);
+        world.give_and_go = Some((0, 1));
+        let with_gg = world.to_snapshot();
+        world.give_and_go = None;
+        let without_gg = world.to_snapshot();
+        let at = with_gg
+            .iter()
+            .zip(&without_gg)
+            .position(|(a, b)| a != b)
+            .expect("differs at give_and_go tag");
+        assert_eq!(with_gg[at], 1);
+        let mut bad = with_gg;
+        bad[at] = 2;
+        assert!(World::from_snapshot(&bad).is_err());
     }
 
     #[test]

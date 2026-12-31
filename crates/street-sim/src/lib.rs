@@ -2647,6 +2647,9 @@ impl World {
                 p.gait_channel.blend_counter = 0;
                 p.barred = 0;
                 self.start_stand(i, stand::PLACEMENT);
+                if self.snap_hold.iter().all(Option::is_none) {
+                    self.snap_hold.clear();
+                }
             }
             // The head's look ([`look`], `0x157d9c`).
             self.head_look(i);
@@ -6116,7 +6119,7 @@ impl World {
     /// toss, a shot that has touched the hoop (6, [`Ball::touched`]) and
     /// its ball come off as a rebound (0, [`Ball::rebound`]) apart from one
     /// let go, knocked away or on the floor (1).
-    pub(crate) fn native_ball_state(&self) -> i32 {
+    pub fn native_ball_state(&self) -> i32 {
         use game_phase::ball;
         match self.ball.state {
             BallState::Held(_) if self.windup.is_some() => ball::PASS,
@@ -6128,6 +6131,12 @@ impl World {
             BallState::Loose if self.ball.rebound => ball::REBOUND,
             BallState::Loose => ball::LOOSE,
         }
+    }
+
+    /// `FUN_00140558`: live play outside a shot-clock violation's dead-pass wait
+    /// (game phases 2..=5 and `game+0x19c == 0`).
+    pub fn is_live(&self) -> bool {
+        self.game_phase.live() && !self.clock.pass
     }
 
     /// What the game's phase reads this update ([`game_phase::View`]).
@@ -6323,4 +6332,37 @@ enum LatePress {
     Swipe,
     /// A computer screener's pick press off the ball (`0x15b6c0`).
     Pick,
+}
+
+#[cfg(test)]
+mod live_state_tests {
+    use super::*;
+
+    #[test]
+    fn native_ball_state_exposes_rim_and_is_live_respects_clock_pass() {
+        let mut w = World::new(
+            tests::hoops(),
+            vec![
+                Player::new(0, [10.0, 0.0], 0.0),
+                Player::new(1, [-10.0, 0.0], 0.0),
+            ],
+            Rules::default(),
+            7,
+        );
+        w.ball.state = BallState::Shot;
+        w.ball.touched = false;
+        assert_eq!(w.native_ball_state(), game_phase::ball::SHOT);
+        w.ball.touched = true;
+        assert_eq!(w.native_ball_state(), game_phase::ball::RIM);
+        assert_eq!(w.native_ball_state(), 6);
+
+        w.game_phase.phase = game_phase::phase::FRONT_COURT;
+        w.clock.pass = false;
+        assert!(w.is_live());
+        w.clock.pass = true;
+        assert!(!w.is_live());
+        w.clock.pass = false;
+        w.game_phase.phase = game_phase::phase::RESTART;
+        assert!(!w.is_live());
+    }
 }

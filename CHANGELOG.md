@@ -5,6 +5,12 @@ its version's part.
 
 ## Unreleased
 
+- **Harden player ticks/glide, snapshot `Option` tags and `snap_hold`, and expose native live/ball queries (`street-sim/src/{lib,player,snapshot}.rs`).**
+  Saturated action ticks and `shot_tail_over` and guarded zero-release glide/
+  unscripted dunk math against `NaN` in `player.rs`; rejected invalid `Option`
+  tags and hardened `snap_hold` serialization in `snapshot.rs`; and exposed
+  `World::native_ball_state()` and `World::is_live()` in `lib.rs`.
+
 - **Harden world validation, story persistence/sanitization, and court net sheet loading (`street-sim/src/{validation,story}.rs`, `street-assets/src/court.rs`).**
   Added stricter action-tick, clock, pass-tail, look, and dribble-speed checks
   in `validation.rs`; hardened `story.rs` section reading, bounded `write`

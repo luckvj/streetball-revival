@@ -674,7 +674,7 @@ impl Player {
             return false;
         }
         let (waits, playout) = crate::held::shot_tail(script);
-        let since = tick - landed;
+        let since = tick.saturating_sub(landed);
         if since >= waits && (input.moves() || since >= waits + playout) {
             self.action = Action::None;
             self.height = 0.0;
@@ -969,7 +969,11 @@ impl Player {
     /// Glide from `from` to `to` over `arrive` seconds, quick off the floor
     /// and slowing at the end.
     fn glide(&mut self, from: [f32; 2], to: [f32; 2], t: f32, arrive: f32) {
-        let u = (t / arrive).min(1.0);
+        let u = if !t.is_finite() || !arrive.is_finite() || arrive <= 0.0 {
+            1.0
+        } else {
+            (t / arrive).clamp(0.0, 1.0)
+        };
         let s = 1.0 - (1.0 - u) * (1.0 - u);
         self.position = [
             from[0] + (to[0] - from[0]) * s,
@@ -1018,7 +1022,7 @@ impl Player {
                 // `0x3d9218`, [`crate::timing::gate_waits`]); a computer's
                 // never waits.
                 *elapsed += TICK_SECONDS;
-                *tick += 1;
+                *tick = tick.saturating_add(1);
                 let vm = i32::from(*tick) - 1 - i32::from(*stall);
                 if crate::timing::gate_waits(
                     *gate,
@@ -1054,7 +1058,7 @@ impl Player {
                 ..
             } => {
                 *elapsed += TICK_SECONDS;
-                *tick += 1;
+                *tick = tick.saturating_add(1);
                 // The script's tick: the press update is its 0.
                 let (hoop, now, from, to) = (*hoop, f32::from(*tick - 1), *from, *to);
                 let release = f32::from(*release);
@@ -1099,7 +1103,7 @@ impl Player {
                 ..
             } => {
                 *elapsed += TICK_SECONDS;
-                *tick += 1;
+                *tick = tick.saturating_add(1);
                 // The script's tick: the press update is its 0.
                 let (hoop, now, from, to) = (*hoop, f32::from(*tick - 1), *from, *to);
                 let release = f32::from(*release);
@@ -1122,7 +1126,7 @@ impl Player {
                 // The shot's script falls through callback 20 to its end
                 // ([`crate::held::fake_end`]; the press update its tick 0).
                 *elapsed += TICK_SECONDS;
-                *tick += 1;
+                *tick = tick.saturating_add(1);
                 let vm = i32::from(*tick) - 1;
                 if crate::held::fake_end(usize::from(*script)).is_none_or(|end| vm >= end) {
                     self.action = Action::None;
@@ -1132,7 +1136,7 @@ impl Player {
             }
             Action::Passing { elapsed, tick, row } => {
                 *elapsed += TICK_SECONDS;
-                *tick += 1;
+                *tick = tick.saturating_add(1);
                 // A pass on its row's script moves him by it ([`crate::jump`]):
                 // from the velocity he pressed with, the row's `91` holding
                 // his walk until it gives it back (from the air, a row with
@@ -1764,5 +1768,127 @@ mod native_trick_tests {
         );
         assert_eq!(NativeTricks::slot(button::TRICK | button::L2), None);
         assert_eq!(NativeTricks::slot(button::TRICK), None);
+    }
+
+    #[test]
+    fn shot_tail_over_saturates_when_tick_is_below_landed() {
+        let mut p = Player::new(0, [0.0, 0.0], 0.0);
+        p.action = Action::Shooting {
+            hoop: 0,
+            elapsed: 0.1,
+            gamebreaker: 0,
+            fade: false,
+            tick: 3,
+            script: 0,
+            release: 20,
+            check: 10,
+            end: 30,
+            gate: 0,
+            latest: 0,
+            stall: 0,
+            landed: 10,
+        };
+        assert!(!p.shot_tail_over(&crate::Input::default()));
+        assert!(matches!(p.action, Action::Shooting { .. }));
+    }
+
+    #[test]
+    fn glide_and_unscripted_dunk_handle_zero_release_without_nan() {
+        let mut p = Player::new(0, [0.0, 0.0], 0.0);
+        p.action = Action::Dunking {
+            hoop: 0,
+            elapsed: 0.0,
+            from: [0.0, 0.0],
+            to: [10.0, 5.0],
+            style: DunkStyle::Putback,
+            layup: false,
+            tick: 0,
+            release: 0,
+            end: 1,
+            row: crate::timing::NO_MOVE_ROW,
+            hang: None,
+        };
+        let _ = p.step(&crate::Input::default(), true, None);
+        assert!(p.position.iter().all(|c| c.is_finite()), "{:?}", p.position);
+        assert!(p.height.is_finite(), "{}", p.height);
+        assert_eq!(p.position, [10.0, 5.0]);
+    }
+
+    #[test]
+    fn action_ticks_saturate_at_u16_max() {
+        let input = crate::Input::default();
+
+        // Shooting
+        let mut p = Player::new(0, [0.0, 0.0], 0.0);
+        p.action = Action::Shooting {
+            hoop: 0,
+            elapsed: 0.0,
+            gamebreaker: 0,
+            fade: false,
+            tick: u16::MAX,
+            script: 0,
+            release: 20,
+            check: 10,
+            end: 30,
+            gate: 0,
+            latest: 0,
+            stall: 0,
+            landed: 0,
+        };
+        let _ = p.step(&input, true, None);
+        assert!(matches!(p.action, Action::Shooting { tick: u16::MAX, .. }));
+
+        // Dunking
+        let mut p = Player::new(0, [0.0, 0.0], 0.0);
+        p.action = Action::Dunking {
+            hoop: 0,
+            elapsed: 0.0,
+            from: [0.0, 0.0],
+            to: [5.0, 0.0],
+            style: DunkStyle::Putback,
+            layup: false,
+            tick: u16::MAX,
+            release: 20,
+            end: 40,
+            row: crate::timing::NO_MOVE_ROW,
+            hang: None,
+        };
+        let _ = p.step(&input, true, None);
+        assert_eq!(p.action, Action::None);
+
+        // Layup
+        let mut p = Player::new(0, [0.0, 0.0], 0.0);
+        p.action = Action::Layup {
+            hoop: 0,
+            elapsed: 0.0,
+            from: [0.0, 0.0],
+            to: [5.0, 0.0],
+            tick: u16::MAX,
+            release: 20,
+            end: 40,
+            row: crate::timing::NO_MOVE_ROW,
+        };
+        let _ = p.step(&input, true, None);
+        assert_eq!(p.action, Action::None);
+
+        // PumpFake
+        let mut p = Player::new(0, [0.0, 0.0], 0.0);
+        p.action = Action::PumpFake {
+            elapsed: 0.0,
+            script: 0,
+            tick: u16::MAX,
+        };
+        let _ = p.step(&input, true, None);
+        assert_eq!(p.action, Action::None);
+
+        // Passing
+        let mut p = Player::new(0, [0.0, 0.0], 0.0);
+        p.action = Action::Passing {
+            elapsed: 0.0,
+            row: crate::timing::NO_PASS_ROW,
+            tick: u16::MAX,
+        };
+        let _ = p.step(&input, true, None);
+        assert!(matches!(p.action, Action::Passing { tick: u16::MAX, .. }));
     }
 }
