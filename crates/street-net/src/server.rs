@@ -180,6 +180,8 @@ const HAND_OVER: u64 = 60;
 const MAX_CATCH_UP: u64 = 10;
 /// Gap between full states sent to one client.
 const STATE_GAP: Duration = Duration::from_millis(300);
+/// Gap between repeated `Join` `Welcome` resends to one client.
+const WELCOME_GAP: Duration = Duration::from_millis(250);
 
 /// One client in a match.
 struct Remote {
@@ -190,6 +192,7 @@ struct Remote {
     rematch: bool,
     restart_ack: bool,
     restart_sent_at: Option<Duration>,
+    welcome_sent_at: Option<Duration>,
     heard_at: Duration,
     /// The first confirmed frame the client lacks, by its last message.
     need: u64,
@@ -326,9 +329,10 @@ impl Host {
 
     /// Move the machine at `addr`'s people to `team`'s free seats, if it
     /// has room for them all (`per_side` a side); their pads start over.
-    fn move_side(&mut self, addr: SocketAddr, team: u8, per_side: usize) {
+    /// Returns `true` only when the seats actually changed.
+    fn move_side(&mut self, addr: SocketAddr, team: u8, per_side: usize) -> bool {
         let Some(k) = self.remotes.iter().position(|r| r.addr == addr) else {
-            return;
+            return false;
         };
         let teams = self.setup.seat_teams;
         if self.remotes[k]
@@ -336,7 +340,7 @@ impl Host {
             .iter()
             .all(|&s| teams[usize::from(s)] == team)
         {
-            return;
+            return false;
         }
         let taken: Vec<u8> = self
             .remotes
@@ -364,7 +368,9 @@ impl Host {
             r.ready = false;
             r.pads.clear();
             self.lobby_dirty = true;
+            return true;
         }
+        false
     }
 
     /// Seats for `join`'s people ([`assign_seats`]).
@@ -572,7 +578,10 @@ impl Server {
             bytes,
         } = m
         {
-            let whole = self.reassembly.add(from, self.now, id, index, count, bytes);
+            let known = self.owners.contains_key(&from);
+            let whole = self
+                .reassembly
+                .add_for(from, known, self.now, id, index, count, bytes);
             if let Some(m) = whole.and_then(|b| Message::decode(&b).ok())
                 && !matches!(m, Message::Part { .. })
             {
@@ -594,33 +603,42 @@ impl Server {
         let Some(r) = host.remotes.iter_mut().find(|r| r.addr == from) else {
             return;
         };
-        r.heard_at = now;
         match m {
             Message::Rematch { round } => {
                 if round == host.round
                     && !r.seats.is_empty()
                     && matches!(host.state.world.phase, Phase::Over { .. })
                 {
+                    r.heard_at = now;
                     r.rematch = true;
                 }
             }
             Message::RestartAck { round } => {
-                if round == host.round && !r.restart_ack {
-                    r.restart_ack = true;
-                    r.ready = true;
-                    host.lobby_dirty = true;
+                if round > 0 && round == host.round {
+                    r.heard_at = now;
+                    if !r.restart_ack {
+                        r.restart_ack = true;
+                        r.ready = true;
+                        host.lobby_dirty = true;
+                    }
                 }
             }
             Message::Ready { ready } => {
-                if r.restart_ack && r.ready != ready {
-                    r.ready = ready;
-                    host.lobby_dirty = true;
+                if host.started_at.is_none() && !r.seats.is_empty() && r.restart_ack {
+                    r.heard_at = now;
+                    if r.ready != ready {
+                        r.ready = ready;
+                        host.lobby_dirty = true;
+                    }
                 }
             }
             Message::Pick { pick } => {
-                if r.pick != pick {
-                    r.pick = pick;
-                    host.lobby_dirty = true;
+                if host.started_at.is_none() && !r.seats.is_empty() {
+                    r.heard_at = now;
+                    if r.pick != pick {
+                        r.pick = pick;
+                        host.lobby_dirty = true;
+                    }
                 }
             }
             Message::Side { team } => {
@@ -630,9 +648,11 @@ impl Server {
                     && r.restart_ack
                     && !r.seats.is_empty()
                 {
+                    r.heard_at = now;
                     let per_side = self.cfg.seats_per_side.clamp(1, 3);
-                    host.move_side(from, team, per_side);
-                    self.welcome(&name, from);
+                    if host.move_side(from, team, per_side) {
+                        self.welcome(&name, from);
+                    }
                 }
             }
             Message::Setup { setup } => {
@@ -646,9 +666,10 @@ impl Server {
                 seats,
                 ticks,
             } => {
-                if seats != r.seats {
+                if seats != r.seats || ticks.iter().any(|pads| pads.len() != seats.len()) {
                     return;
                 }
+                r.heard_at = now;
                 r.need = need;
                 let next = host.state.tick();
                 // Leads count from the tick the clock is at, not one held
@@ -678,6 +699,7 @@ impl Server {
                 }
             }
             Message::Checksums { reports } => {
+                r.heard_at = now;
                 let floor = r.resync_floor;
                 let drifted = reports.iter().any(|&(t, sum)| {
                     t >= floor && host.checksum_at(t).is_some_and(|ours| ours != sum)
@@ -687,6 +709,7 @@ impl Server {
                 }
             }
             Message::Ping { id } => {
+                r.heard_at = now;
                 let tick = host.state.tick();
                 self.send(from, &Message::Pong { id, tick });
             }
@@ -698,7 +721,7 @@ impl Server {
     }
 
     fn join(&mut self, from: SocketAddr, join: Join) {
-        // A repeated join: answer it again.
+        // A repeated join: answer it again (throttled per address).
         let mut old_name = self.owners.get(&from).cloned();
         if let Some(name) = &old_name
             && *name == join.match_name
@@ -706,12 +729,17 @@ impl Server {
             && let Some(r) = host.remotes.iter_mut().find(|r| r.addr == from)
         {
             r.heard_at = self.now;
-            let welcome = Message::Welcome {
-                seats: r.seats.clone(),
-                setup: host.setup.clone(),
-                setup_version: host.setup_version,
-            };
-            self.send(from, &welcome);
+            if r.welcome_sent_at
+                .is_none_or(|t| self.now.saturating_sub(t) >= WELCOME_GAP)
+            {
+                r.welcome_sent_at = Some(self.now);
+                let welcome = Message::Welcome {
+                    seats: r.seats.clone(),
+                    setup: host.setup.clone(),
+                    setup_version: host.setup_version,
+                };
+                self.send(from, &welcome);
+            }
             return;
         }
         let valid = join.players.len() <= MAX_SEATS
@@ -824,6 +852,7 @@ impl Server {
             rematch: false,
             restart_ack: true,
             restart_sent_at: None,
+            welcome_sent_at: Some(self.now),
             heard_at: self.now,
             need: 0,
             pads: BTreeMap::new(),
@@ -865,12 +894,14 @@ impl Server {
     /// Welcome `addr` to match `name` again: its seats and the setup as
     /// they stand.
     fn welcome(&mut self, name: &str, addr: SocketAddr) {
-        let Some(host) = self.matches.get(name) else {
+        let now = self.now;
+        let Some(host) = self.matches.get_mut(name) else {
             return;
         };
-        let Some(r) = host.remotes.iter().find(|r| r.addr == addr) else {
+        let Some(r) = host.remotes.iter_mut().find(|r| r.addr == addr) else {
             return;
         };
+        r.welcome_sent_at = Some(now);
         let m = Message::Welcome {
             seats: r.seats.clone(),
             setup: host.setup.clone(),
@@ -930,6 +961,9 @@ impl Server {
         host.lobby_dirty = true;
         let tick = host.state.tick();
         for r in &mut host.remotes {
+            if r.addr == from {
+                r.heard_at = self.now;
+            }
             r.ready = false;
             r.need = tick;
             r.ack = tick;
@@ -1033,6 +1067,7 @@ impl Server {
                 r.rematch = false;
                 r.restart_ack = false;
                 r.restart_sent_at = None;
+                r.welcome_sent_at = None;
                 r.need = host.state.tick();
                 r.pads.clear();
                 r.ack = host.state.tick();
@@ -1912,6 +1947,206 @@ mod validation_tests {
             Some("a")
         );
         assert!(server.host("a").is_some());
+    }
+
+    #[test]
+    fn move_side_sends_welcome_only_on_change_and_repeated_join_throttles_welcome() {
+        let net = MemoryNetwork::new(Conditions::default(), 1);
+        let mut server = Server::new(
+            Box::new(net.endpoint(addr(4000))),
+            ServerConfig {
+                seats_per_side: 1,
+                ..ServerConfig::default()
+            },
+            stand_ins(),
+        );
+        let mut p1 = net.endpoint(addr(5000));
+        let mut p2 = net.endpoint(addr(5001));
+        let base = MatchSetup::standard(Default::default(), 1);
+        server.now = Duration::from_millis(100);
+        server.join(addr(5000), join("m", Some(base)));
+        // Drain initial Welcome.
+        assert!(p1.recv().is_some());
+        while p1.recv().is_some() {}
+
+        // Repeated join within 250ms is throttled (no Welcome resent).
+        server.now = Duration::from_millis(200);
+        server.join(addr(5000), join("m", None));
+        assert!(p1.recv().is_none(), "Welcome must be throttled under 250ms");
+
+        // Repeated join at >= 250ms resends Welcome.
+        server.now = Duration::from_millis(350);
+        server.join(addr(5000), join("m", None));
+        assert!(p1.recv().is_some(), "Welcome must resend at >= 250ms");
+        while p1.recv().is_some() {}
+
+        // Moving to the same side (0 -> 0) returns false and sends no Welcome.
+        assert!(
+            !server
+                .matches
+                .get_mut("m")
+                .unwrap()
+                .move_side(addr(5000), 0, 1)
+        );
+        server.handle_current(addr(5000), Message::Side { team: 0 });
+        assert!(p1.recv().is_none(), "same-side Side must not send Welcome");
+
+        // Moving to a free side (0 -> 1) succeeds and sends Welcome.
+        server.handle_current(addr(5000), Message::Side { team: 1 });
+        assert!(p1.recv().is_some(), "actual side move must send Welcome");
+        while p1.recv().is_some() {}
+        assert_eq!(server.matches["m"].remotes[0].seats, vec![1]);
+
+        // Seat a second player on side 0; now side 0 is full (seats_per_side = 1).
+        server.join(
+            addr(5001),
+            Join {
+                match_name: "m".into(),
+                players: vec![Joiner {
+                    name: "Other".into(),
+                    team: Some(0),
+                }],
+                create: None,
+                disc: Disc::stand_ins().digest(),
+            },
+        );
+        while p2.recv().is_some() {}
+        server.handle_current(addr(5000), Message::Side { team: 0 });
+        assert!(
+            p1.recv().is_none(),
+            "blocked side move must not send Welcome"
+        );
+        assert_eq!(server.matches["m"].remotes[0].seats, vec![1]);
+    }
+
+    #[test]
+    fn ready_pick_lobby_dirty_and_heard_at_are_guarded_properly() {
+        let net = MemoryNetwork::new(Conditions::default(), 1);
+        let mut server = Server::new(
+            Box::new(net.endpoint(addr(4000))),
+            ServerConfig::default(),
+            stand_ins(),
+        );
+        let base = MatchSetup::standard(Default::default(), 1);
+        server.now = Duration::from_secs(1);
+        server.join(addr(5000), join("m", Some(base)));
+        // Join a spectator (empty seats).
+        server.join(
+            addr(5001),
+            Join {
+                match_name: "m".into(),
+                players: vec![],
+                create: None,
+                disc: Disc::stand_ins().digest(),
+            },
+        );
+        server.matches.get_mut("m").unwrap().lobby_dirty = false;
+
+        // Spectator Ready and Pick must not mutate ready/pick, lobby_dirty, or heard_at.
+        server.now = Duration::from_secs(2);
+        server.handle_current(addr(5001), Message::Ready { ready: true });
+        server.handle_current(addr(5001), Message::Pick { pick: vec![1, 2] });
+        {
+            let host = &server.matches["m"];
+            assert!(!host.lobby_dirty);
+            let spec = host.remotes.iter().find(|r| r.addr == addr(5001)).unwrap();
+            assert!(!spec.ready);
+            assert!(spec.pick.is_empty());
+            assert_eq!(spec.heard_at, Duration::from_secs(1));
+        }
+
+        // Seated player Ready/Pick work before start.
+        server.handle_current(addr(5000), Message::Pick { pick: vec![9] });
+        assert!(server.matches["m"].lobby_dirty);
+        assert_eq!(server.matches["m"].remotes[0].pick, vec![9]);
+        assert_eq!(
+            server.matches["m"].remotes[0].heard_at,
+            Duration::from_secs(2)
+        );
+
+        // After start, Ready and Pick neither mutate state nor refresh heard_at.
+        server.matches.get_mut("m").unwrap().started_at = Some(Duration::from_secs(2));
+        server.matches.get_mut("m").unwrap().lobby_dirty = false;
+        server.now = Duration::from_secs(3);
+        server.handle_current(addr(5000), Message::Ready { ready: true });
+        server.handle_current(addr(5000), Message::Pick { pick: vec![7] });
+        assert!(!server.matches["m"].lobby_dirty);
+        assert!(!server.matches["m"].remotes[0].ready);
+        assert_eq!(server.matches["m"].remotes[0].pick, vec![9]);
+        assert_eq!(
+            server.matches["m"].remotes[0].heard_at,
+            Duration::from_secs(2)
+        );
+
+        // Ignored / invalid messages do not refresh heard_at.
+        server.handle_current(addr(5000), Message::Pong { id: 1, tick: 0 });
+        server.handle_current(
+            addr(5000),
+            Message::Inputs {
+                need: 0,
+                start: 0,
+                seats: vec![5],
+                ticks: vec![],
+            },
+        );
+        server.handle_current(addr(5000), Message::Side { team: 1 });
+        server.handle_current(addr(5000), Message::Rematch { round: 99 });
+        server.handle_current(addr(5000), Message::RestartAck { round: 0 });
+        server.handle_current(addr(5000), Message::RestartAck { round: 99 });
+        assert_eq!(
+            server.matches["m"].remotes[0].heard_at,
+            Duration::from_secs(2)
+        );
+
+        // Valid Ping refreshes heard_at.
+        server.handle_current(addr(5000), Message::Ping { id: 42 });
+        assert_eq!(
+            server.matches["m"].remotes[0].heard_at,
+            Duration::from_secs(3)
+        );
+    }
+
+    #[test]
+    fn spoofed_part_flood_does_not_evict_known_peers_fragmented_setup() {
+        let net = MemoryNetwork::new(Conditions::default(), 1);
+        let mut server = Server::new(
+            Box::new(net.endpoint(addr(4000))),
+            ServerConfig::default(),
+            stand_ins(),
+        );
+        let base = MatchSetup::standard(Default::default(), 1);
+        server.join(addr(5000), join("m", Some(base.clone())));
+        let mut updated = base;
+        updated.court = "RUCKER".into();
+        let grams = Message::Setup { setup: updated }.datagrams(77);
+        assert!(grams.len() > 1, "Setup must span multiple datagrams");
+
+        // Deliver all fragments except the last from the known creator.
+        for g in &grams[..grams.len() - 1] {
+            let m = Message::decode(g).unwrap();
+            server.handle_current(addr(5000), m);
+        }
+
+        // Flood from 80 spoofed unauthenticated addresses.
+        for i in 0..80u16 {
+            let spoof: SocketAddr = ([10, 99, (i / 256) as u8, (i % 256) as u8], 9000).into();
+            server.now = Duration::from_millis(u64::from(i) + 1);
+            server.handle_current(
+                spoof,
+                Message::Part {
+                    id: 1,
+                    index: 0,
+                    count: 255,
+                    bytes: vec![0xab; 1000],
+                },
+            );
+        }
+
+        // Deliver the final fragment from the known creator: Setup must reassemble and apply.
+        let last = Message::decode(grams.last().unwrap()).unwrap();
+        server.handle_current(addr(5000), last);
+        assert_eq!(server.matches["m"].setup.court, "RUCKER");
+        assert_eq!(server.matches["m"].setup_version, 1);
     }
 }
 

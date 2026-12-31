@@ -195,13 +195,13 @@ impl Session {
     /// prediction is already [`SessionConfig::max_prediction`] ahead.
     pub fn advance(&mut self) -> Option<Advanced> {
         let rolled_back = self.settle();
-        let ahead = self.predicted.tick() - self.confirmed.tick();
+        let ahead = self.predicted.tick().saturating_sub(self.confirmed.tick());
         if ahead >= u64::from(self.cfg.max_prediction) {
             self.stats.stalls += 1;
             return None;
         }
         let tick = self.predicted.tick();
-        self.commit_pads(tick + u64::from(self.cfg.input_delay));
+        self.commit_pads(tick.saturating_add(u64::from(self.cfg.input_delay)));
         let guess = self.guess(tick);
         self.predicted.step(&guess);
         self.guesses.push_back(guess);
@@ -255,11 +255,17 @@ impl Session {
             floor,
             floor.saturating_add(u64::from(self.cfg.max_prediction)),
         );
+        self.unmatched.clear();
+        self.confirmed_events.retain(|&(t, _)| t < floor);
+        let settled = floor.saturating_sub(EVENT_SLACK);
+        self.emitted.retain(|&t, _| t >= settled && t < target);
         self.predicted = self.confirmed.clone();
         self.guesses.clear();
         self.stats.resyncs += 1;
         self.begin_rerun(floor);
         self.resimulate(target);
+        let stale = target.saturating_sub(EVENT_SLACK);
+        self.unmatched = self.unmatched.split_off(&stale);
     }
 
     /// The server has every local pad before `ack`.
@@ -277,7 +283,9 @@ impl Session {
     /// oldest first: `(first tick, pads per tick)`.
     pub fn local_inputs(&self, from: u64, max: usize) -> (u64, Vec<Vec<Input>>) {
         let start = from.max(self.local_base);
-        let skip = (start - self.local_base) as usize;
+        let Ok(skip) = usize::try_from(start - self.local_base) else {
+            return (start, Vec::new());
+        };
         let run: Vec<Vec<Input>> = self.local.iter().skip(skip).take(max).cloned().collect();
         (start, run)
     }
@@ -471,7 +479,7 @@ impl Session {
             let lo = tick.saturating_sub(EVENT_SLACK);
             let seen = self
                 .unmatched
-                .range_mut(lo..=tick + EVENT_SLACK)
+                .range_mut(lo..=tick.saturating_add(EVENT_SLACK))
                 .find_map(|(_, list)| {
                     let i = list
                         .iter()
@@ -519,14 +527,15 @@ impl Session {
     fn local_pad(&self, t: u64, j: usize) -> Input {
         let entry = t
             .checked_sub(self.local_base)
-            .and_then(|k| self.local.get(k as usize))
+            .and_then(|k| usize::try_from(k).ok())
+            .and_then(|k| self.local.get(k))
             .or(self.local.back());
         entry.map_or(Input::default(), |pads| pads[j])
     }
 
     /// Record the pads set for tick `t`, holding the last ones over any gap.
     fn commit_pads(&mut self, t: u64) {
-        let mut end = self.local_base + self.local.len() as u64;
+        let mut end = self.local_base.saturating_add(self.local.len() as u64);
         if end > t {
             return;
         }
@@ -848,5 +857,60 @@ mod tests {
         s.input_ack = 0;
         s.prune_local();
         assert_eq!(s.local_base, 2_000 - 1_024);
+    }
+
+    #[test]
+    fn resync_clears_unmatched_and_prunes_future_emitted_and_confirmed_events() {
+        let cfg = SessionConfig {
+            max_prediction: 5,
+            input_delay: 0,
+            ..Default::default()
+        };
+        let mut s = Session::new(start(), vec![0], cfg);
+        let ev = Event::Dunk { player: 0, hoop: 0 };
+        s.unmatched.insert(50, vec![ev]);
+        s.unmatched.insert(500, vec![ev]);
+        s.emitted.insert(50, vec![ev]);
+        s.emitted.insert(500, vec![ev]);
+        s.confirmed_events.push((90, vec![ev]));
+        s.confirmed_events.push((100, vec![ev]));
+        s.confirmed_events.push((250, vec![ev]));
+        s.predicted.tick = 500;
+        s.predicted.world.tick = 500;
+
+        // Backward resync to tick 100 (target clamped to 105): clears old unmatched,
+        // drops future confirmed_events (>= 100), and prunes stale/future emitted.
+        let mut back = start();
+        back.tick = 100;
+        back.world.tick = 100;
+        s.resync(back);
+        assert!(s.unmatched.is_empty(), "{:?}", s.unmatched);
+        assert!(
+            s.emitted.keys().all(|&t| (98..105).contains(&t)),
+            "{:?}",
+            s.emitted.keys().collect::<Vec<_>>()
+        );
+        assert_eq!(s.confirmed_events, vec![(90, vec![ev])]);
+    }
+
+    #[test]
+    fn local_inputs_and_saturating_ticks_handle_u64_max() {
+        let mut s = Session::new(start(), vec![0], SessionConfig::default());
+        assert!(s.advance().is_some());
+        let (start_tick, run) = s.local_inputs(u64::MAX, 16);
+        assert_eq!(start_tick, u64::MAX);
+        assert!(run.is_empty());
+
+        // note_events near u64::MAX must not overflow EVENT_SLACK range.
+        let ev = Event::Dunk { player: 0, hoop: 0 };
+        s.note_events(u64::MAX, &[ev]);
+        assert!(s.emitted.contains_key(&u64::MAX));
+
+        // advance near u64::MAX must not overflow commit_pads(tick + input_delay).
+        let mut high = start();
+        high.tick = u64::MAX - 1;
+        high.world.tick = u64::MAX - 1;
+        let mut s_high = Session::new(high, vec![0], SessionConfig::default());
+        assert!(s_high.advance().is_some());
     }
 }

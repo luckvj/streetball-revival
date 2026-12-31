@@ -14,7 +14,7 @@
 //! A message longer than [`MAX_DATAGRAM`] (a match setup or a full state)
 //! goes as several [`Message::Part`]s, reassembled by [`Reassembly`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -949,29 +949,183 @@ fn setup_in(r: &mut Reader) -> Result<MatchSetup> {
     })
 }
 
-/// Puts split messages back together, per sender.
+/// Puts split messages back together, per sender, isolating known peers
+/// from unauthenticated senders and capping total buffered bytes.
 #[derive(Default)]
 pub struct Reassembly {
+    known: PendingPool,
+    unauthenticated: PendingPool,
+}
+
+#[derive(Default)]
+struct PendingPool {
     pending: HashMap<(SocketAddr, u16), Pending>,
+    total_bytes: usize,
 }
 
 struct Pending {
-    parts: Vec<Option<Vec<u8>>>,
+    count: u8,
+    parts: BTreeMap<u8, Vec<u8>>,
+    bytes: usize,
     since: Duration,
+}
+
+impl PendingPool {
+    fn expire(&mut self, now: Duration) {
+        let mut dropped = 0usize;
+        self.pending.retain(|_, p| {
+            let keep = now.saturating_sub(p.since) < Reassembly::EXPIRY;
+            if !keep {
+                dropped = dropped.saturating_add(p.bytes);
+            }
+            keep
+        });
+        self.total_bytes = self.total_bytes.saturating_sub(dropped);
+    }
+
+    fn remove_entry(&mut self, key: &(SocketAddr, u16)) -> Option<Pending> {
+        let removed = self.pending.remove(key)?;
+        self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+        Some(removed)
+    }
+
+    fn evict_oldest(&mut self, exclude: Option<(SocketAddr, u16)>) -> bool {
+        let Some(oldest) = self
+            .pending
+            .iter()
+            .filter(|&(k, _)| Some(*k) != exclude)
+            .min_by_key(|(k, p)| (p.since, k.1, k.0))
+            .map(|(k, _)| *k)
+        else {
+            return false;
+        };
+        self.remove_entry(&oldest).is_some()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add(
+        &mut self,
+        from: SocketAddr,
+        now: Duration,
+        id: u16,
+        index: u8,
+        count: u8,
+        bytes: Vec<u8>,
+        per_sender: usize,
+        max_pending: usize,
+        max_bytes: usize,
+    ) -> Option<Vec<u8>> {
+        self.expire(now);
+        let key = (from, id);
+        if self.pending.contains_key(&key) {
+            let (existing_count, old_len) = {
+                let p = &self.pending[&key];
+                (p.count, p.parts.get(&index).map_or(0, Vec::len))
+            };
+            if existing_count != count {
+                return None;
+            }
+            let growth = bytes.len().saturating_sub(old_len);
+            while self.total_bytes.saturating_add(growth) > max_bytes {
+                if !self.evict_oldest(Some(key)) {
+                    return None;
+                }
+            }
+            let new_len = bytes.len();
+            let p = self.pending.get_mut(&key).expect("present");
+            p.parts.insert(index, bytes);
+            p.bytes = p.bytes.saturating_sub(old_len).saturating_add(new_len);
+            self.total_bytes = self
+                .total_bytes
+                .saturating_sub(old_len)
+                .saturating_add(new_len);
+        } else {
+            // A sender at its limit gives up its oldest unfinished message
+            // for the new one: what it sends again supersedes what a lost
+            // part left behind.
+            let mine: Vec<((SocketAddr, u16), Duration)> = self
+                .pending
+                .iter()
+                .filter(|((a, _), _)| *a == from)
+                .map(|(k, p)| (*k, p.since))
+                .collect();
+            if mine.len() >= per_sender
+                && let Some((oldest, _)) = mine.iter().min_by_key(|(k, since)| (*since, k.1))
+            {
+                self.remove_entry(oldest);
+            }
+            while self.pending.len() >= max_pending {
+                if !self.evict_oldest(None) {
+                    return None;
+                }
+            }
+            while self.total_bytes.saturating_add(bytes.len()) > max_bytes {
+                if !self.evict_oldest(None) {
+                    return None;
+                }
+            }
+            let len = bytes.len();
+            let mut parts = BTreeMap::new();
+            parts.insert(index, bytes);
+            self.pending.insert(
+                key,
+                Pending {
+                    count,
+                    parts,
+                    bytes: len,
+                    since: now,
+                },
+            );
+            self.total_bytes = self.total_bytes.saturating_add(len);
+        }
+        if self.pending[&key].parts.len() != usize::from(count) {
+            return None;
+        }
+        let p = self.remove_entry(&key).expect("present");
+        let mut out = Vec::with_capacity(p.bytes);
+        for part in p.parts.into_values() {
+            out.extend_from_slice(&part);
+        }
+        Some(out)
+    }
 }
 
 impl Reassembly {
     /// Most messages being put together from one sender at once.
     const PER_SENDER: usize = 4;
-    /// Global limit on in-flight split messages across all senders.
-    const MAX_PENDING: usize = 256;
+    /// Global limit on in-flight split messages from known peers.
+    const MAX_KNOWN_PENDING: usize = 128;
+    /// Global byte cap for in-flight split messages from known peers.
+    const MAX_KNOWN_BYTES: usize = 4 * 1024 * 1024;
+    /// Global limit on in-flight split messages from unauthenticated senders.
+    const MAX_UNAUTH_PENDING: usize = 32;
+    /// Global byte cap for in-flight split messages from unauthenticated senders.
+    const MAX_UNAUTH_BYTES: usize = 1024 * 1024;
     /// Parts older than this are dropped.
     const EXPIRY: Duration = Duration::from_secs(3);
 
-    /// Take one part; the whole message once its last part is in.
+    /// Take one part from an unauthenticated/default sender; returns the
+    /// whole message once its last part is in.
     pub fn add(
         &mut self,
         from: SocketAddr,
+        now: Duration,
+        id: u16,
+        index: u8,
+        count: u8,
+        bytes: Vec<u8>,
+    ) -> Option<Vec<u8>> {
+        self.add_for(from, false, now, id, index, count, bytes)
+    }
+
+    /// Take one part, routing known peers and unauthenticated senders into
+    /// separate bounded pools so spoofed UDP sources cannot evict legitimate
+    /// peers' in-flight messages or exhaust memory.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_for(
+        &mut self,
+        from: SocketAddr,
+        known: bool,
         now: Duration,
         id: u16,
         index: u8,
@@ -987,49 +1141,31 @@ impl Reassembly {
         {
             return None;
         }
-        self.pending
-            .retain(|_, p| now.saturating_sub(p.since) < Self::EXPIRY);
-        let key = (from, id);
-        if !self.pending.contains_key(&key) {
-            // A sender at its limit gives up its oldest unfinished message
-            // for the new one: what it sends again supersedes what a lost
-            // part left behind.
-            let mine: Vec<((SocketAddr, u16), Duration)> = self
-                .pending
-                .iter()
-                .filter(|((a, _), _)| *a == from)
-                .map(|(k, p)| (*k, p.since))
-                .collect();
-            if mine.len() >= Self::PER_SENDER
-                && let Some((oldest, _)) = mine.iter().min_by_key(|(k, since)| (*since, k.1))
-            {
-                self.pending.remove(oldest);
-            }
-            while self.pending.len() >= Self::MAX_PENDING {
-                let Some(oldest) = self
-                    .pending
-                    .iter()
-                    .min_by_key(|(k, p)| (p.since, k.1))
-                    .map(|(k, _)| *k)
-                else {
-                    break;
-                };
-                self.pending.remove(&oldest);
-            }
+        if known {
+            self.known.add(
+                from,
+                now,
+                id,
+                index,
+                count,
+                bytes,
+                Self::PER_SENDER,
+                Self::MAX_KNOWN_PENDING,
+                Self::MAX_KNOWN_BYTES,
+            )
+        } else {
+            self.unauthenticated.add(
+                from,
+                now,
+                id,
+                index,
+                count,
+                bytes,
+                Self::PER_SENDER,
+                Self::MAX_UNAUTH_PENDING,
+                Self::MAX_UNAUTH_BYTES,
+            )
         }
-        let p = self.pending.entry(key).or_insert_with(|| Pending {
-            parts: vec![None; count.into()],
-            since: now,
-        });
-        if p.parts.len() != usize::from(count) {
-            return None;
-        }
-        p.parts[usize::from(index)] = Some(bytes);
-        if p.parts.iter().any(Option::is_none) {
-            return None;
-        }
-        let p = self.pending.remove(&key).expect("present");
-        Some(p.parts.into_iter().flatten().flatten().collect())
     }
 }
 
@@ -1388,7 +1524,10 @@ mod tests {
                 .add(from, Duration::ZERO, 1, 0, 1, vec![0; MAX_DATAGRAM])
                 .is_none()
         );
-        assert!(reassembly.pending.is_empty());
+        assert!(reassembly.known.pending.is_empty());
+        assert!(reassembly.unauthenticated.pending.is_empty());
+        assert_eq!(reassembly.known.total_bytes, 0);
+        assert_eq!(reassembly.unauthenticated.total_bytes, 0);
     }
 
     #[test]
@@ -1456,10 +1595,113 @@ mod tests {
         assert!(Message::decode(&huge.encode()).is_err());
 
         let mut r = Reassembly::default();
-        for i in 0..(Reassembly::MAX_PENDING + 100) {
+        for i in 0..(Reassembly::MAX_UNAUTH_PENDING + 100) {
             let from: SocketAddr = ([10, 0, (i / 256) as u8, (i % 256) as u8], 1000).into();
             let _ = r.add(from, Duration::from_millis(i as u64), 0, 0, 2, vec![0u8; 8]);
         }
-        assert!(r.pending.len() <= Reassembly::MAX_PENDING);
+        assert!(r.unauthenticated.pending.len() <= Reassembly::MAX_UNAUTH_PENDING);
+        assert!(r.unauthenticated.total_bytes <= Reassembly::MAX_UNAUTH_BYTES);
+    }
+
+    #[test]
+    fn spoofed_unauthenticated_flood_cannot_evict_known_peers_or_exceed_byte_cap() {
+        let mut r = Reassembly::default();
+        let peer: SocketAddr = "192.168.1.10:5000".parse().unwrap();
+        let payload_len = MAX_DATAGRAM - PART_HEADER;
+
+        // Known peer starts a multi-part message at t=0.
+        assert!(
+            r.add_for(peer, true, Duration::ZERO, 7, 0, 2, b"hello ".to_vec())
+                .is_none()
+        );
+        assert_eq!(r.known.pending.len(), 1);
+        assert_eq!(r.known.total_bytes, 6);
+
+        // Spoofed unauthenticated senders flood with max-sized partial messages.
+        for sender in 0..40u16 {
+            let spoof: SocketAddr =
+                ([10, 1, (sender / 256) as u8, (sender % 256) as u8], 9000).into();
+            for part in 0..40u8 {
+                let _ = r.add_for(
+                    spoof,
+                    false,
+                    Duration::from_millis(10 + u64::from(sender)),
+                    1,
+                    part,
+                    255,
+                    vec![0xaa; payload_len],
+                );
+                assert!(r.unauthenticated.pending.len() <= Reassembly::MAX_UNAUTH_PENDING);
+                assert!(r.unauthenticated.total_bytes <= Reassembly::MAX_UNAUTH_BYTES);
+            }
+        }
+        let actual_bytes: usize = r.unauthenticated.pending.values().map(|p| p.bytes).sum();
+        assert_eq!(r.unauthenticated.total_bytes, actual_bytes);
+
+        // Known peer's message was never evicted and still completes cleanly.
+        let whole = r
+            .add_for(
+                peer,
+                true,
+                Duration::from_millis(500),
+                7,
+                1,
+                2,
+                b"world".to_vec(),
+            )
+            .expect("known peer message survived flood");
+        assert_eq!(whole, b"hello world");
+        assert!(r.known.pending.is_empty());
+        assert_eq!(r.known.total_bytes, 0);
+
+        // Expiry reclaims unauthenticated bytes back to zero.
+        let _ = r.add_for(
+            "10.2.0.1:9000".parse().unwrap(),
+            false,
+            Duration::from_secs(10),
+            9,
+            0,
+            1,
+            b"x".to_vec(),
+        );
+        assert!(r.unauthenticated.pending.is_empty());
+        assert_eq!(r.unauthenticated.total_bytes, 0);
+    }
+
+    #[test]
+    fn known_pool_caps_bytes_and_accounts_duplicate_part_replacement() {
+        let mut r = Reassembly::default();
+        let peer: SocketAddr = "192.168.1.11:5000".parse().unwrap();
+        assert!(
+            r.add_for(peer, true, Duration::ZERO, 1, 0, 2, vec![1u8; 100])
+                .is_none()
+        );
+        assert_eq!(r.known.total_bytes, 100);
+        // Replacing duplicate index 0 with a smaller slice shrinks total_bytes.
+        assert!(
+            r.add_for(peer, true, Duration::ZERO, 1, 0, 2, vec![2u8; 40])
+                .is_none()
+        );
+        assert_eq!(r.known.total_bytes, 40);
+
+        let payload_len = MAX_DATAGRAM - PART_HEADER;
+        for sender in 0..30u16 {
+            let addr: SocketAddr = ([172, 16, 0, sender as u8], 5000).into();
+            for part in 0..200u8 {
+                let _ = r.add_for(
+                    addr,
+                    true,
+                    Duration::from_millis(u64::from(sender) + 1),
+                    2,
+                    part,
+                    255,
+                    vec![0x55; payload_len],
+                );
+                assert!(r.known.pending.len() <= Reassembly::MAX_KNOWN_PENDING);
+                assert!(r.known.total_bytes <= Reassembly::MAX_KNOWN_BYTES);
+            }
+        }
+        let actual_bytes: usize = r.known.pending.values().map(|p| p.bytes).sum();
+        assert_eq!(r.known.total_bytes, actual_bytes);
     }
 }

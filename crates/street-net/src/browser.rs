@@ -60,7 +60,8 @@ impl Browser {
                 bytes,
             } = message
             {
-                let Some(whole) = self.parts.add(from, now, id, index, count, bytes) else {
+                let Some(whole) = self.parts.add_for(from, true, now, id, index, count, bytes)
+                else {
                     continue;
                 };
                 let Ok(m) = Message::decode(&whole) else {

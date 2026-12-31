@@ -40,7 +40,7 @@
 use street_assets::db::{Player, Team};
 use street_assets::roster_edits::EMPTY;
 use street_assets::roster_rules::{self, Limits};
-use street_assets::roster_share::{Base, DISC_RECORDS, MatchRoster};
+use street_assets::roster_share::{Base, DISC_RECORDS, MatchRoster, SharedRoster};
 use street_sim::World;
 use street_sim::gait_select::GaitProfile;
 use street_sim::player::reach_for_height;
@@ -155,7 +155,7 @@ pub fn check_setup(s: &MatchSetup, known: &Known) -> Result<Option<MatchRoster>,
                             .flatten()
                     })
                     .collect();
-                problems.extend(check_world(&s.world, &lineup, &records, &limits));
+                problems.extend(check_world(&s.world, &lineup, &records, &limits, None));
                 problems.extend(check_tricks(&s.world, None, &records));
             }
             None => {
@@ -164,6 +164,7 @@ pub fn check_setup(s: &MatchSetup, known: &Known) -> Result<Option<MatchRoster>,
                     &vec![None; records.len()],
                     &records,
                     &limits,
+                    None,
                 ));
                 problems.extend(check_tricks(&s.world, None, &records));
             }
@@ -211,7 +212,13 @@ pub fn check_setup(s: &MatchSetup, known: &Known) -> Result<Option<MatchRoster>,
     }
     if m.lineup.len() == records.len() {
         let lineup: Vec<Option<&Player>> = m.lineup.iter().map(Some).collect();
-        problems.extend(check_world(&s.world, &lineup, &records, &ctx.limits));
+        problems.extend(check_world(
+            &s.world,
+            &lineup,
+            &records,
+            &ctx.limits,
+            Some(&m.roster),
+        ));
         problems.extend(check_tricks(&s.world, Some(&m), &records));
     }
     if problems.is_empty() {
@@ -228,6 +235,7 @@ fn check_world(
     lineup: &[Option<&Player>],
     records: &[usize],
     limits: &Limits,
+    shared: Option<&SharedRoster>,
 ) -> Vec<String> {
     let mut out = Vec::new();
     if world.players.len() != lineup.len() {
@@ -357,9 +365,13 @@ fn check_world(
             ));
         }
         if let Some(profile) = world.gait.as_ref().and_then(|g| g.profiles.get(k)) {
+            let (gait_identity, gait_weight, gait_female) = shared
+                .and_then(|s| s.anims.iter().find(|(rec, _)| usize::from(*rec) == number))
+                .map(|(_, a)| a.gait)
+                .unwrap_or((number as i32, r.weight_lb, r.female));
             let want = GaitProfile {
-                category: GaitProfile::category_for(i32::from(r.weight_lb), r.female),
-                identity: number as i32,
+                category: GaitProfile::category_for(i32::from(gait_weight), gait_female),
+                identity: gait_identity,
                 handles: (p.ratings.handles * 99.0).round() as i32,
             };
             if *profile != want {
@@ -918,5 +930,70 @@ mod tests {
             .unwrap_err()
             .reasons();
         assert!(why.iter().any(|w| w.contains("reach")), "{why:?}");
+    }
+
+    #[test]
+    fn borrowed_gait_from_shared_roster_anims_is_accepted_without_globals() {
+        let lineup: Vec<Player> = (0..6).map(|k| record(k, 60, 78)).collect();
+        let mut s = setup(&lineup);
+        let borrowed = (158i32, 165i16, true);
+        s.roster_data = MatchRoster {
+            roster: SharedRoster {
+                players_len: 241,
+                teams_len: 49,
+                anims: vec![(
+                    0,
+                    street_assets::roster_edits::AnimProfile {
+                        moves_record: 0,
+                        shot_record: 0,
+                        gait: borrowed,
+                        rows: [None, None, None],
+                    },
+                )],
+                ..Default::default()
+            },
+            lineup: lineup.clone(),
+        }
+        .pack()
+        .unwrap();
+        let mut profiles: Vec<GaitProfile> = lineup
+            .iter()
+            .enumerate()
+            .map(|(k, p)| GaitProfile {
+                category: GaitProfile::category_for(i32::from(p.weight_lb), p.female),
+                identity: k as i32,
+                handles: i32::from(p.ratings[7]),
+            })
+            .collect();
+        profiles[0] = GaitProfile {
+            category: GaitProfile::category_for(i32::from(borrowed.1), borrowed.2),
+            identity: borrowed.0,
+            handles: i32::from(lineup[0].ratings[7]),
+        };
+        s.world.gait = Some(std::sync::Arc::new(street_sim::gait_select::GaitConfig {
+            profiles: profiles.clone(),
+            ..Default::default()
+        }));
+        assert!(check_setup(&s, &Known::default()).is_ok());
+
+        // Using the player's own gait when shared.anims declares a borrowed one is rejected.
+        let mut own_gait = s.clone();
+        std::sync::Arc::make_mut(own_gait.world.gait.as_mut().unwrap()).profiles[0] = GaitProfile {
+            category: GaitProfile::category_for(i32::from(lineup[0].weight_lb), lineup[0].female),
+            identity: 0,
+            handles: i32::from(lineup[0].ratings[7]),
+        };
+        let why = check_setup(&own_gait, &Known::default())
+            .unwrap_err()
+            .reasons();
+        assert!(why.iter().any(|w| w.contains("gait profile")), "{why:?}");
+
+        // A player absent from shared.anims still checks against its own record.
+        let mut other_bad = s;
+        std::sync::Arc::make_mut(other_bad.world.gait.as_mut().unwrap()).profiles[1].identity = 99;
+        let why = check_setup(&other_bad, &Known::default())
+            .unwrap_err()
+            .reasons();
+        assert!(why.iter().any(|w| w.contains("gait profile")), "{why:?}");
     }
 }

@@ -498,12 +498,15 @@ impl Client {
                 let max = f64::from(self.cfg.session.max_prediction);
                 self.budget = (self.budget - err as f64).clamp(-max, max);
                 self.lead = None;
-                self.lead_guard = s.tick()
-                    + (-err)
-                        .max(0)
-                        .min(i64::from(self.cfg.session.max_prediction))
-                        as u64
-                    + self.settle_ticks();
+                self.lead_guard = s
+                    .tick()
+                    .saturating_add(
+                        (-err)
+                            .max(0)
+                            .min(i64::from(self.cfg.session.max_prediction))
+                            as u64,
+                    )
+                    .saturating_add(self.settle_ticks());
             } else if err < -LEAD_SLACK {
                 rate = 1.0 + NUDGE;
             } else if err > 2 + LEAD_SLACK {
@@ -618,10 +621,10 @@ impl Client {
         }
         if lead < 1 {
             let since = *self.late_since.get_or_insert(tick);
-            if tick >= self.raise_guard && tick >= since + RAISE_AFTER {
+            if tick >= self.raise_guard && tick >= since.saturating_add(RAISE_AFTER) {
                 let up = 1i32.saturating_sub(i32::from(lead)).clamp(1, 4) as i16;
-                self.lead_target = (self.lead_target + up).min(self.cfg.max_lead);
-                self.raise_guard = tick + self.settle_ticks();
+                self.lead_target = self.lead_target.saturating_add(up).min(self.cfg.max_lead);
+                self.raise_guard = tick.saturating_add(self.settle_ticks());
                 self.late_since = None;
             }
             self.lead_lowest = i16::MAX;
@@ -630,9 +633,9 @@ impl Client {
         }
         self.late_since = None;
         self.lead_lowest = self.lead_lowest.min(lead);
-        if tick >= self.ease_from + LEAD_EASE {
+        if tick >= self.ease_from.saturating_add(LEAD_EASE) {
             if self.lead_lowest >= LEAD_ROOM && self.lead_target > self.cfg.target_lead {
-                self.lead_target -= 1;
+                self.lead_target = self.lead_target.saturating_sub(1);
             }
             self.lead_lowest = i16::MAX;
             self.ease_from = tick;
@@ -670,14 +673,16 @@ impl Client {
     }
 
     fn handle_current(&mut self, m: Message) {
-        self.heard_at = self.now;
         match m {
             Message::Restart { round, setup } => {
-                if self.status == Status::Ended || round < self.round {
+                if !matches!(self.status, Status::Lobby | Status::Playing)
+                    || round == 0
+                    || round < self.round
+                {
                     return;
                 }
                 if round > self.round {
-                    if round != self.round.saturating_add(1) || self.status == Status::Joining {
+                    if round != self.round.saturating_add(1) {
                         return;
                     }
                     let mut setup = setup;
@@ -706,6 +711,7 @@ impl Client {
                     self.frame_at = None;
                     self.events.push(ClientEvent::Restarted { round });
                 }
+                self.heard_at = self.now;
                 self.send(&Message::RestartAck { round });
             }
             Message::Part {
@@ -714,9 +720,9 @@ impl Client {
                 count,
                 bytes,
             } => {
-                let whole = self
-                    .reassembly
-                    .add(self.server, self.now, id, index, count, bytes);
+                let whole =
+                    self.reassembly
+                        .add_for(self.server, true, self.now, id, index, count, bytes);
                 if let Some(m) = whole.and_then(|b| Message::decode(&b).ok())
                     && !matches!(m, Message::Part { .. })
                 {
@@ -736,6 +742,7 @@ impl Client {
                     if self.disc.install(&mut setup.world).is_err() {
                         return self.end(ClientEvent::Refused(Refusal::Disc));
                     }
+                    self.heard_at = self.now;
                     let fresh = setup_version != self.setup_version;
                     let moved = seats != self.seats;
                     if fresh || moved {
@@ -769,6 +776,7 @@ impl Client {
                     if self.disc.install(&mut setup.world).is_err() {
                         return self.end(ClientEvent::Refused(Refusal::Disc));
                     }
+                    self.heard_at = self.now;
                     if let Some(t) = self.join_sent_at {
                         self.sample_rtt(self.now.saturating_sub(t));
                     }
@@ -782,6 +790,7 @@ impl Client {
                 if self.status == Status::Joining
                     || (self.status == Status::Lobby && self.proposed.is_some())
                 {
+                    self.heard_at = self.now;
                     self.proposed = None;
                     self.proposed_at = None;
                     self.end(ClientEvent::Refused(reason));
@@ -791,6 +800,10 @@ impl Client {
                 seats,
                 setup_version,
             } => {
+                if !matches!(self.status, Status::Lobby | Status::Playing) {
+                    return;
+                }
+                self.heard_at = self.now;
                 // A newer setup we missed the welcome to: ask again (and
                 // keep asking, [`Client::update`]).
                 if self.status == Status::Lobby && setup_version != self.setup_version {
@@ -803,7 +816,8 @@ impl Client {
                 }
             }
             Message::Start { tick } => {
-                if self.status == Status::Lobby {
+                if self.status == Status::Lobby && self.setup.is_some() {
+                    self.heard_at = self.now;
                     self.start(tick, None);
                 }
             }
@@ -814,10 +828,13 @@ impl Client {
                 heard: _,
                 lead,
             } => {
-                if self.status == Status::Lobby {
+                if self.status == Status::Lobby && self.setup.is_some() {
                     self.start(first.saturating_add(frames.len() as u64), None);
                 }
-                if let Some(s) = &mut self.session {
+                if self.status == Status::Playing
+                    && let Some(s) = &mut self.session
+                {
+                    self.heard_at = self.now;
                     s.confirm(first, &frames);
                     s.acknowledge_inputs(ack);
                     if lead != i16::MAX {
@@ -827,6 +844,9 @@ impl Client {
                 }
             }
             Message::State { tick, state } => {
+                if !matches!(self.status, Status::Lobby | Status::Playing) {
+                    return;
+                }
                 let Ok(mut state) = Match::from_snapshot(&state) else {
                     return;
                 };
@@ -834,9 +854,15 @@ impl Client {
                     return;
                 }
                 match self.status {
-                    Status::Lobby => self.start(tick, Some(state)),
+                    Status::Lobby => {
+                        if self.setup.is_some() {
+                            self.heard_at = self.now;
+                            self.start(tick, Some(state));
+                        }
+                    }
                     Status::Playing => {
                         if let Some(s) = &mut self.session {
+                            self.heard_at = self.now;
                             let prev_tick = s.tick();
                             s.resync(state);
                             if tick.abs_diff(prev_tick) > 1 {
@@ -851,14 +877,23 @@ impl Client {
                 }
             }
             Message::Pong { id, .. } => {
+                if !matches!(self.status, Status::Lobby | Status::Playing) {
+                    return;
+                }
                 let sent = Duration::from_millis(u64::from(id));
                 let now = Duration::from_millis(u64::from(self.now.as_millis() as u32));
                 if now >= sent {
+                    self.heard_at = self.now;
                     self.sample_rtt(now - sent);
                     self.adapt_delay();
                 }
             }
-            Message::Closed { reason } => self.end(ClientEvent::Closed(reason)),
+            Message::Closed { reason } => {
+                if self.status != Status::Ended {
+                    self.heard_at = self.now;
+                    self.end(ClientEvent::Closed(reason));
+                }
+            }
             // Client-to-server messages.
             Message::Join(_)
             | Message::Rematch { .. }
@@ -1005,7 +1040,7 @@ impl Client {
         let delay = self.rtts.iter().min().map_or(0, |r| {
             let rtt = (r.as_secs_f64() * f64::from(street_sim::TICK_HZ)).ceil() as u32;
             if self.cfg.steady {
-                rtt + self.cfg.target_lead.max(1) as u32 - 1
+                rtt.saturating_add((self.cfg.target_lead.max(1) as u32).saturating_sub(1))
             } else {
                 rtt.div_ceil(2)
             }
@@ -1030,10 +1065,10 @@ impl Client {
         let next = if s.current().intro_hold > 0 {
             want
         } else if tick >= self.delay_guard {
-            if want > have + 1 {
-                have + 1
+            if want > have.saturating_add(1) {
+                have.saturating_add(1)
             } else if want < have {
-                have - 1
+                have.saturating_sub(1)
             } else {
                 have
             }
@@ -1045,12 +1080,12 @@ impl Client {
         }
         s.set_input_delay(next);
         self.budget += f64::from(have) - f64::from(next);
-        self.delay_guard = tick + DELAY_STEP;
+        self.delay_guard = tick.saturating_add(DELAY_STEP);
     }
 
     /// Ticks for a clock change to show in the server's lead reports.
     fn settle_ticks(&self) -> u64 {
-        self.rtt_ticks() + 45
+        self.rtt_ticks().saturating_add(45)
     }
 }
 
@@ -1281,5 +1316,139 @@ mod tests {
                 "expected single Round envelope without Part fragmentation"
             );
         }
+    }
+
+    #[test]
+    fn input_delay_and_note_lead_saturate_on_extreme_values() {
+        let net = MemoryNetwork::new(Conditions::default(), 1);
+        let server_addr: SocketAddr = ([127, 0, 0, 1], 4000).into();
+        let addr: SocketAddr = ([127, 0, 0, 1], 5000).into();
+        let disc = std::sync::Arc::new(crate::Disc::stand_ins());
+        let setup = MatchSetup::standard(Default::default(), 1);
+        let join = Join {
+            match_name: "sat".into(),
+            create: Some(setup.clone()),
+            disc: disc.digest(),
+            players: vec![Joiner {
+                name: "p".into(),
+                team: Some(0),
+            }],
+        };
+        let cfg = ClientConfig {
+            target_lead: i16::MAX,
+            max_lead: i16::MAX,
+            max_input_delay: u32::MAX,
+            steady: true,
+            ..ClientConfig::default()
+        };
+        let mut c = Client::new(Box::new(net.endpoint(addr)), server_addr, join, cfg, disc);
+        c.rtts.push_back(Duration::MAX);
+        assert_eq!(c.input_delay(), u32::MAX);
+
+        let mut high = setup.start();
+        high.tick = u64::MAX - 1;
+        high.world.tick = u64::MAX - 1;
+        c.session = Some(Session::new(high, vec![0], c.cfg.session));
+        c.status = Status::Playing;
+        c.lead_guard = 0;
+        c.raise_guard = 0;
+        c.late_since = Some(u64::MAX - 10);
+        c.ease_from = u64::MAX - 10;
+        c.note_lead(-5);
+        c.note_lead(5);
+        assert_eq!(c.lead_target, i16::MAX);
+    }
+
+    #[test]
+    fn heard_at_refreshes_only_on_accepted_validated_messages() {
+        let net = MemoryNetwork::new(Conditions::default(), 1);
+        let server_addr: SocketAddr = ([127, 0, 0, 1], 4000).into();
+        let addr: SocketAddr = ([127, 0, 0, 1], 5000).into();
+        let mut srv = net.endpoint(server_addr);
+        let disc = std::sync::Arc::new(crate::Disc::stand_ins());
+        let setup = MatchSetup::standard(Default::default(), 1);
+        let join = Join {
+            match_name: "heard".into(),
+            create: Some(setup.clone()),
+            disc: disc.digest(),
+            players: vec![Joiner {
+                name: "p".into(),
+                team: Some(0),
+            }],
+        };
+        let mut c = Client::new(
+            Box::new(net.endpoint(addr)),
+            server_addr,
+            join,
+            ClientConfig::default(),
+            disc,
+        );
+        c.heard_at = Duration::from_secs(1);
+        c.now = Duration::from_secs(2);
+
+        // In Joining: ignored / unsolicited / corrupt messages do not refresh heard_at.
+        c.handle_current(Message::Ping { id: 1 });
+        c.handle_current(Message::Lobby {
+            seats: vec![],
+            setup_version: 0,
+        });
+        c.handle_current(Message::Start { tick: 0 });
+        c.handle_current(Message::Pong { id: 1000, tick: 0 });
+        c.handle_current(Message::Part {
+            id: 1,
+            index: 0,
+            count: 2,
+            bytes: vec![0; 8],
+        });
+        c.handle_current(Message::State {
+            tick: 0,
+            state: b"corrupt".to_vec(),
+        });
+        c.handle_current(Message::Restart {
+            round: 0,
+            setup: setup.clone(),
+        });
+        c.handle_current(Message::Restart {
+            round: 1,
+            setup: setup.clone(),
+        });
+        assert_eq!(c.heard_at, Duration::from_secs(1));
+        assert!(
+            srv.recv().is_none(),
+            "unsolicited Restart must not send RestartAck"
+        );
+
+        // Accepted Welcome refreshes heard_at and enters Lobby.
+        c.handle_current(Message::Welcome {
+            seats: vec![0],
+            setup: setup.clone(),
+            setup_version: 0,
+        });
+        assert_eq!(c.status, Status::Lobby);
+        assert_eq!(c.heard_at, Duration::from_secs(2));
+
+        // In Lobby: round-0 Restart, corrupt State, future Pong id, and unexpected Refused do not refresh heard_at.
+        c.now = Duration::from_secs(3);
+        c.handle_current(Message::Restart {
+            round: 0,
+            setup: setup.clone(),
+        });
+        c.handle_current(Message::State {
+            tick: 0,
+            state: b"bad".to_vec(),
+        });
+        c.handle_current(Message::Pong { id: 9_999, tick: 0 });
+        c.handle_current(Message::Refused {
+            reason: Refusal::Full,
+        });
+        assert_eq!(c.heard_at, Duration::from_secs(2));
+        assert!(
+            srv.recv().is_none(),
+            "round-0 Restart in Lobby must not send RestartAck"
+        );
+
+        // Accepted Pong refreshes heard_at.
+        c.handle_current(Message::Pong { id: 2500, tick: 0 });
+        assert_eq!(c.heard_at, Duration::from_secs(3));
     }
 }

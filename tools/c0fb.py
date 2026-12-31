@@ -28,14 +28,36 @@ def entries(d):
     return out
 
 
+def sanitize_name(name):
+    base = name.replace('\\', '/').rsplit('/', 1)[-1]
+    clean = ''.join(
+        '_' if (c in ':*?"<>|\x00/' or ord(c) < 32) else c
+        for c in base
+    ).strip('. ')
+    if clean in ('', '.', '..'):
+        return ''
+    return clean
+
+
+def safe_dest(outdir, index, name):
+    clean = sanitize_name(name)
+    fn = '%03d' % index + ('_' + clean if clean else '')
+    base = os.path.realpath(outdir)
+    dst = os.path.realpath(os.path.join(base, fn))
+    if os.path.commonpath([base, dst]) != base or os.path.dirname(dst) != base:
+        raise ValueError(f'unsafe c0fb entry name: {name!r}')
+    return dst
+
+
 def main():
-    d = open(sys.argv[1], 'rb').read()
+    with open(sys.argv[1], 'rb') as f:
+        d = f.read()
     es = entries(d)
     if len(sys.argv) > 2:
         os.makedirs(sys.argv[2], exist_ok=True)
         for i, (o, s, name) in enumerate(es):
-            fn = '%03d' % i + ('_' + name if name else '')
-            with open(os.path.join(sys.argv[2], fn), 'wb') as f:
+            dst = safe_dest(sys.argv[2], i, name)
+            with open(dst, 'wb') as f:
                 f.write(d[o:o + s])
     else:
         for i, (o, s, name) in enumerate(es):

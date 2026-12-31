@@ -5,6 +5,15 @@ its version's part.
 
 ## Unreleased
 
+- **Harden `street-net` reassembly, lobby/session/gait checks, and extractor tools (`street-net/src/{browser,client,protocol,roster,server,session}.rs`, `tools/{iso_extract,c0fb,tests/test_extractors}.py`).**
+  Isolated byte-capped `Reassembly` pools; validated borrowed gaits via
+  `shared.anims`; guarded lobby `move_side` and throttled `Join`/`Ready`/
+  `Pick`/`Inputs` handling; validated `heard_at` and rejected round-0
+  `Restart`/`RestartAck`; pruned stale events and used saturating/`try_from`
+  tick math in `Session::resync`; and hardened `tools/{iso_extract.py,c0fb.py}`
+  against path traversal, malformed ISO records, and cyclic directory LBAs with
+  disc-free unit tests.
+
 - **Align R1/L2 turbo bit masks with the original executable (`street-sim/src/{player,ai/pad,played_capture,snapshot,tests}.rs`, `street-game/src/{clip,game}.rs`, `docs/TRACE.md`).**
   Mapped turbo combo masks directly to `0x4000` (L1), `0x8000` (L2), `0x10000`
   (R1), and `0x20000` (R2) across `NativeTricks::turbo_mask`,
