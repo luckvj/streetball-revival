@@ -616,11 +616,11 @@ impl V1Animations {
     /// 0x800ccee8: swap each body bone with its partner, flipping
     /// components by the pair's kind.
     fn mirror_pose(&self, pose: &mut [[f32; 4]]) {
+        let src = pose.to_vec();
         for (i, &(j, kind)) in self.mirror.iter().enumerate() {
-            if i >= pose.len() || j >= pose.len() {
+            if i >= src.len() || j >= pose.len() {
                 continue;
             }
-            let (a, b) = (pose[i], pose[j]);
             let flip = |q: [f32; 4]| -> Option<[f32; 4]> {
                 let [x, y, z, w] = q;
                 Some(match kind {
@@ -632,9 +632,8 @@ impl V1Animations {
                     _ => return None,
                 })
             };
-            if let (Some(fa), Some(fb)) = (flip(a), flip(b)) {
-                pose[j] = fa;
-                pose[i] = fb;
+            if let Some(f) = flip(src[i]) {
+                pose[j] = f;
             }
         }
     }
@@ -761,5 +760,29 @@ mod tests {
             mirror: Vec::new(),
         };
         assert!(trunc.rotations(0).is_err());
+    }
+
+    #[test]
+    fn mirror_pose_swaps_symmetric_limb_pairs_once() {
+        let anims = V1Animations {
+            data: Vec::new(),
+            entries: Vec::new(),
+            deltas: Vec::new(),
+            names: Vec::new(),
+            mirror: vec![(0, 0), (2, 3), (1, 3)],
+        };
+        let original = [
+            [0.1, 0.2, 0.3, 0.9],
+            [0.4, 0.5, 0.6, 0.7],
+            [0.8, 0.9, 0.1, 0.2],
+        ];
+        let mut pose = original;
+        anims.mirror_pose(&mut pose);
+        assert_eq!(pose[0], [0.1, -0.2, -0.3, 0.9]);
+        assert_eq!(pose[1], [-0.8, 0.9, -0.1, 0.2]);
+        assert_eq!(pose[2], [-0.4, 0.5, -0.6, 0.7]);
+        // Mirroring a second time restores the original pose.
+        anims.mirror_pose(&mut pose);
+        assert_eq!(pose, original);
     }
 }

@@ -254,7 +254,7 @@ pub fn type_text(
     // The on-screen keyboard, from any pad.
     let mut done = false;
     let mut confirm = false;
-    // Create Baller's Cancel (Triangle, L1, Esc) steps back a panel.
+    // Create Baller's Cancel (Triangle, Circle, L1, Esc) steps back a panel.
     let mut cancel = false;
     let pressed = |b: GamepadButton| gamepads.iter().any(|g| g.just_pressed(b));
     let board = board(field);
@@ -262,7 +262,9 @@ pub fn type_text(
         typing.key = move_key(board, typing.key, nav.any());
     }
     if field.on_create_baller()
-        && (pressed(GamepadButton::North) || pressed(GamepadButton::LeftTrigger))
+        && (pressed(GamepadButton::North)
+            || pressed(GamepadButton::East)
+            || pressed(GamepadButton::LeftTrigger))
     {
         cancel = true;
     } else if pressed(GamepadButton::Start) {
@@ -350,6 +352,9 @@ pub fn type_text(
             }
             _ => {}
         }
+    }
+    if field.on_create_baller() && done && !confirm {
+        cancel = true;
     }
     if cancel {
         // Back a panel: from the first name to Skills, from the last to
@@ -581,5 +586,67 @@ mod tests {
         assert!(!joined);
         assert_eq!(field, Some(Field::Server));
         assert!(!ended && !confirmed);
+    }
+
+    #[test]
+    fn create_baller_circle_cancels_backward_instead_of_advancing() {
+        let press_pad = |field: Field, button: GamepadButton| {
+            let mut app = App::new();
+            app.add_message::<KeyboardInput>();
+            app.init_resource::<ButtonInput<KeyCode>>();
+            app.init_resource::<crate::pads::PadNav>();
+            app.insert_resource(Typing {
+                field: Some(field),
+                ..Default::default()
+            });
+            app.init_resource::<crate::menu::Menus>();
+            app.insert_resource(crate::ballers::Editing {
+                baller: Some(street_sim::story::CreatedBaller::default()),
+                ..Default::default()
+            });
+            app.init_resource::<crate::teams::TeamEditing>();
+            let mut pad = Gamepad::default();
+            pad.digital_mut().press(button);
+            app.world_mut().spawn(pad);
+            app.add_systems(Update, type_text);
+            app.update();
+            let typing = app.world().resource::<Typing>();
+            let baller = app
+                .world()
+                .resource::<crate::ballers::Editing>()
+                .baller
+                .clone()
+                .unwrap();
+            (
+                typing.field,
+                typing.key,
+                typing.ended,
+                typing.confirmed,
+                baller.first_name,
+            )
+        };
+
+        // Circle (East) on CabFirst cancels out of typing (back to Step::Skills)
+        // instead of advancing to CabLast or filling a fallback name.
+        let (field, key, ended, confirmed, first_name) =
+            press_pad(Field::CabFirst, GamepadButton::East);
+        assert_eq!(field, None);
+        assert_eq!(key, (0, 0));
+        assert!(ended && !confirmed);
+        assert!(first_name.is_empty());
+
+        // Circle (East) on CabLast steps back to CabFirst with cursor on DONE.
+        let (field, key, ended, confirmed, _) = press_pad(Field::CabLast, GamepadButton::East);
+        assert_eq!(field, Some(Field::CabFirst));
+        assert_eq!(key, (5, 0));
+        assert!(ended && !confirmed);
+
+        // Start still confirms CabFirst forward to CabLast.
+        let (field, key, ended, confirmed, first_name) =
+            press_pad(Field::CabFirst, GamepadButton::Start);
+        assert_eq!(field, Some(Field::CabLast));
+        assert_eq!(key, (5, 0));
+        assert!(ended && confirmed);
+        assert_eq!(first_name, "BALLER");
     }
 }

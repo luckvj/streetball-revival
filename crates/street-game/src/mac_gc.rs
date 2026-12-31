@@ -201,11 +201,11 @@ fn clamp_axis(value: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
+/// Button/trigger and stick axis changes returned by [`diff_state`].
+pub type StateDiff = (Vec<(GamepadButton, f32)>, Vec<(GamepadAxis, f32)>);
+
 /// Computes button/trigger and stick deltas between `last` and `next`.
-pub fn diff_state(
-    last: &State,
-    next: &State,
-) -> (Vec<(GamepadButton, f32)>, Vec<(GamepadAxis, f32)>) {
+pub fn diff_state(last: &State, next: &State) -> StateDiff {
     let mut buttons = Vec::new();
     for (k, &b) in BUTTONS.iter().enumerate() {
         if next.buttons[k] != last.buttons[k] {
@@ -229,6 +229,19 @@ pub fn diff_state(
         }
     }
     (buttons, axes)
+}
+
+/// Computes the button/axis delta for one frame given window focus, updating
+/// `last`. When unfocused, transitions any held state back to [`State::default`]
+/// so inputs release cleanly instead of sticking.
+pub fn step_pad_state(last: &mut State, next: &State, focused: bool) -> Option<StateDiff> {
+    let target = if focused { *next } else { State::default() };
+    if *last == target {
+        return None;
+    }
+    let diff = diff_state(last, &target);
+    *last = target;
+    Some(diff)
 }
 
 #[cfg(target_os = "macos")]
@@ -329,6 +342,25 @@ mod runtime {
         }
 
         let focused = windows.iter().any(|w| w.focused);
+        if !focused {
+            let neutral = State::default();
+            for pad in state.pads.values_mut() {
+                if let Some((changed_buttons, changed_axes)) =
+                    step_pad_state(&mut pad.last, &neutral, false)
+                {
+                    for (b, v) in changed_buttons {
+                        let e = RawGamepadButtonChangedEvent::new(pad.entity, b, v);
+                        raw.write(e.into());
+                        buttons.write(e);
+                    }
+                    for (axis, v) in changed_axes {
+                        let e = RawGamepadAxisChangedEvent::new(pad.entity, axis, v);
+                        raw.write(e.into());
+                        axes.write(e);
+                    }
+                }
+            }
+        }
         for snap in snapshots {
             if !active_ids.contains(&snap.id) {
                 continue;
@@ -350,21 +382,20 @@ mod runtime {
                     last: State::default(),
                 }
             });
-            if !focused {
-                continue;
+            if let Some((changed_buttons, changed_axes)) =
+                step_pad_state(&mut pad.last, &snap.state, focused)
+            {
+                for (b, v) in changed_buttons {
+                    let e = RawGamepadButtonChangedEvent::new(pad.entity, b, v);
+                    raw.write(e.into());
+                    buttons.write(e);
+                }
+                for (axis, v) in changed_axes {
+                    let e = RawGamepadAxisChangedEvent::new(pad.entity, axis, v);
+                    raw.write(e.into());
+                    axes.write(e);
+                }
             }
-            let (changed_buttons, changed_axes) = diff_state(&pad.last, &snap.state);
-            for (b, v) in changed_buttons {
-                let e = RawGamepadButtonChangedEvent::new(pad.entity, b, v);
-                raw.write(e.into());
-                buttons.write(e);
-            }
-            for (axis, v) in changed_axes {
-                let e = RawGamepadAxisChangedEvent::new(pad.entity, axis, v);
-                raw.write(e.into());
-                axes.write(e);
-            }
-            pad.last = snap.state;
         }
     }
 
@@ -702,5 +733,52 @@ mod tests {
         assert_eq!(clamp_axis(f32::INFINITY, 0.0, 1.0), 0.0);
         assert_eq!(clamp_axis(f32::NEG_INFINITY, -1.0, 1.0), 0.0);
         assert_eq!(clamp_axis(1.5, -1.0, 1.0), 1.0);
+    }
+
+    #[test]
+    fn losing_focus_releases_held_inputs_and_resets_last_state() {
+        let mut last = State::default();
+        let mut held = State::default();
+        held.buttons[1] = true; // Cross
+        held.triggers[0] = 0.8; // L2
+        held.sticks[0] = -0.9; // LeftStickX
+
+        // While focused, held controls press normally.
+        let (btns, axes) = step_pad_state(&mut last, &held, true).unwrap();
+        assert_eq!(
+            btns,
+            vec![
+                (GamepadButton::South, 1.0),
+                (GamepadButton::LeftTrigger2, 0.8),
+            ]
+        );
+        assert_eq!(axes, vec![(GamepadAxis::LeftStickX, -0.9)]);
+        assert_eq!(last, held);
+
+        // On focus loss, held controls release to neutral and last resets to default.
+        let (btns, axes) = step_pad_state(&mut last, &held, false).unwrap();
+        assert_eq!(
+            btns,
+            vec![
+                (GamepadButton::South, 0.0),
+                (GamepadButton::LeftTrigger2, 0.0),
+            ]
+        );
+        assert_eq!(axes, vec![(GamepadAxis::LeftStickX, 0.0)]);
+        assert_eq!(last, State::default());
+
+        // Subsequent unfocused frames do not emit duplicate release events.
+        assert_eq!(step_pad_state(&mut last, &held, false), None);
+
+        // Regaining focus with inputs still held re-asserts them.
+        let (btns, axes) = step_pad_state(&mut last, &held, true).unwrap();
+        assert_eq!(
+            btns,
+            vec![
+                (GamepadButton::South, 1.0),
+                (GamepadButton::LeftTrigger2, 0.8),
+            ]
+        );
+        assert_eq!(axes, vec![(GamepadAxis::LeftStickX, -0.9)]);
     }
 }

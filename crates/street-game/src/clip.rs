@@ -67,9 +67,10 @@ pub const FADEAWAY: &str = "jumpshot_fade_r_2";
 pub const PUTBACK: &str = "DNK_PUTBACK_ONEHAND_01_4_R";
 pub const TURBO_BLOCK: &str = "standblock08_goaltend_notrans";
 pub const DIVE: &str = "diveforball_notrans";
-/// Trick moves by level (1 to 5), picked by the move's variant. The fifth
-/// level is the all-turbo advanced trick; it reuses the flashiest clips of
-/// the lower levels (the bank's own advanced moves are not mapped yet).
+/// Disc-free/fallback trick clips by level (1 to 5), picked by the move's
+/// variant when `MoveScripts` is unavailable; when disc scripts are loaded,
+/// native trick slots (including level-4/advanced slots) resolve through
+/// `MoveScripts` ([`resolved_trick_slots`]).
 pub const TRICKS: [[&str; 4]; 5] = [
     [
         "jogdribxover02_fin_r_switch",
@@ -192,10 +193,14 @@ pub struct Selection<'a> {
 /// Native slot positions, with a bounded migration for older compact saves.
 /// Fully sized or sentinel-bearing lists already carry native positions.
 pub fn native_move_slots(disc: &crate::setup::Disc, kind: usize, rows: &[u8]) -> Vec<u8> {
+    native_move_slots_from(&disc.moves, kind, rows)
+}
+
+fn native_move_slots_from(moves: &[street_assets::db::Move], kind: usize, rows: &[u8]) -> Vec<u8> {
     use street_sim::story::{EMPTY_MOVE_SLOT, MOVE_SLOTS};
     let mut slots = vec![EMPTY_MOVE_SLOT; MOVE_SLOTS[kind]];
     let valid = |row: u8| {
-        disc.moves
+        moves
             .get(usize::from(row))
             .is_some_and(|m| m.kind == kind as i16)
     };
@@ -207,7 +212,7 @@ pub fn native_move_slots(disc: &crate::setup::Disc, kind: usize, rows: &[u8]) ->
         }
     } else {
         for &row in rows {
-            let Some(m) = disc.moves.get(usize::from(row)).filter(|_| valid(row)) else {
+            let Some(m) = moves.get(usize::from(row)).filter(|_| valid(row)) else {
                 continue;
             };
             let range = match m.level {
@@ -224,11 +229,40 @@ pub fn native_move_slots(disc: &crate::setup::Disc, kind: usize, rows: &[u8]) ->
     slots
 }
 
-/// The record and equipped rows a player's moves are looked up by: a
-/// roster.json player's animation source's (`street_assets::roster_edits`).
-fn routed(moves: &PlayerMoves, player: usize) -> Option<(usize, [Vec<u8>; 3])> {
+/// The records and equipped rows a player's moves are looked up by: a
+/// roster.json player's animation sources (`street_assets::roster_edits`).
+fn routed(moves: &PlayerMoves, player: usize) -> Option<street_assets::roster_edits::RoutedMoves> {
     let (record, equipped) = moves.0.get(player)?;
     Some(street_assets::roster_edits::route_moves(*record, equipped))
+}
+
+fn move_script_id_with(
+    routed: &street_assets::roster_edits::RoutedMoves,
+    players: &[street_assets::db::Player],
+    moves_db: &[street_assets::db::Move],
+    kind: street_assets::moves::Kind,
+    slot: usize,
+    slot_script: impl FnOnce(
+        street_assets::moves::Kind,
+        usize,
+        Option<i16>,
+        usize,
+        Option<usize>,
+    ) -> Option<u16>,
+) -> Option<u16> {
+    use street_assets::moves::Kind;
+    let record = routed.record_for(kind);
+    let category = match kind {
+        Kind::Shot => 0,
+        Kind::Dunk => 1,
+        Kind::Trick => 2,
+    };
+    let rows = native_move_slots_from(moves_db, category, &routed.rows[category]);
+    let row = *rows.get(slot)?;
+    let equipped_row = (row != street_sim::story::EMPTY_MOVE_SLOT).then_some(usize::from(row));
+    // 0x13a1f8 branches on the selected record's field 3 (created, generic, other).
+    let team = players.get(record).map(|p| p.team);
+    slot_script(kind, record, team, slot, equipped_row)
 }
 
 /// 0x13a1f8 / 0x1d8778: read a specific equipped slot, then native defaults.
@@ -240,22 +274,16 @@ pub fn move_script_id(
     kind: street_assets::moves::Kind,
     slot: usize,
 ) -> Option<u16> {
-    use street_assets::moves::Kind;
-    // roster.json: the animation source's record and equipped rows.
-    let (record, equipped) = &routed(moves, player)?;
-    let category = match kind {
-        Kind::Shot => 0,
-        Kind::Dunk => 1,
-        Kind::Trick => 2,
-    };
-    let rows = native_move_slots(disc, category, &equipped[category]);
-    let row = *rows.get(slot)?;
-    let equipped_row = (row != street_sim::story::EMPTY_MOVE_SLOT).then_some(usize::from(row));
-    // 0x13a1f8 branches on the record's field 3 (created, generic, other).
-    let team = disc.players.get(*record).map(|p| p.team);
-    clips
-        .scripts
-        .slot_script(kind, *record, team, slot, equipped_row)
+    // roster.json: shot_record for Kind::Shot, moves_record for Dunk/Trick.
+    let routed = routed(moves, player)?;
+    move_script_id_with(
+        &routed,
+        &disc.players,
+        &disc.moves,
+        kind,
+        slot,
+        |k, r, t, s, eq| clips.scripts.slot_script(k, r, t, s, eq),
+    )
 }
 
 /// Resolve all direct dribble slots at match setup, retaining equipped rows
@@ -267,8 +295,8 @@ pub fn resolved_trick_slots(
     disc: &crate::setup::Disc,
     player: usize,
 ) -> Option<street_sim::NativeTricks> {
-    let (_, equipped) = &routed(moves, player)?;
-    let rows = native_move_slots(disc, 2, &equipped[2]);
+    let routed = routed(moves, player)?;
+    let rows = native_move_slots(disc, 2, &routed.rows[2]);
     let mut slots = [street_sim::TrickIdentity {
         slot: 0,
         script: 0,
@@ -295,57 +323,62 @@ pub fn resolved_trick_slots(
     Some(street_sim::NativeTricks { slots })
 }
 
-/// Who the shoot press sees (`FUN_001693b8`, `FUN_0016b4b8`): the
-/// animation source's record, its field 12 (female), the six shot slots'
-/// and eleven dunk slots' ids (`0x13a1f8`) and the dunk slots' unlocks
-/// where the record answers for them (`0x139d38`).
-pub fn resolved_shooter(
-    clips: &crate::setup::GameClips,
-    moves: &PlayerMoves,
-    disc: &crate::setup::Disc,
-    player: usize,
+fn resolved_shooter_with(
+    routed: &street_assets::roster_edits::RoutedMoves,
+    players: &[street_assets::db::Player],
+    moves_db: &[street_assets::db::Move],
+    slot_script: impl Fn(
+        street_assets::moves::Kind,
+        usize,
+        Option<i16>,
+        usize,
+        Option<usize>,
+    ) -> Option<u16>,
+    generic_row: impl Fn(usize, usize) -> Option<usize>,
 ) -> Option<street_sim::Shooter> {
-    let (record, _) = routed(moves, player)?;
     let mut slots = [0u8; 6];
     for (slot, id) in slots.iter_mut().enumerate() {
-        let script = move_script_id(
-            clips,
-            moves,
-            disc,
-            player,
+        let script = move_script_id_with(
+            routed,
+            players,
+            moves_db,
             street_assets::moves::Kind::Shot,
             slot,
+            &slot_script,
         )?;
         *id = u8::try_from(script).ok().filter(|&id| id < 27)?;
     }
     use street_assets::scripts::{CREATED_TEAM, GENERIC_TEAM};
     let (mut dunks, mut dunk_unlocks) = ([0u8; 11], [0u8; 11]);
-    let team = disc.players.get(record).map(|p| p.team);
-    let (_, equipped) = routed(moves, player)?;
-    let rows = native_move_slots(disc, 1, &equipped[1]);
+    let moves_record = routed.moves_record;
+    let shot_record = routed.shot_record;
+    let team = players.get(moves_record).map(|p| p.team);
+    let rows = native_move_slots_from(moves_db, 1, &routed.rows[1]);
     for slot in 0..11 {
-        let id = move_script_id(
-            clips,
-            moves,
-            disc,
-            player,
+        let id = move_script_id_with(
+            routed,
+            players,
+            moves_db,
             street_assets::moves::Kind::Dunk,
             slot,
+            &slot_script,
         )?;
         dunks[slot] = u8::try_from(id).ok().filter(|&id| id < 60)?;
         // `0x139d38`: the row the slot's dunk came from, `1 << level`
         // (none past level 4); a legend's own dunk 8.
         let row = match team {
-            Some(GENERIC_TEAM) => clips.scripts.generic_row(1, slot),
+            Some(GENERIC_TEAM) => generic_row(1, slot),
             _ => Some(rows[slot])
                 .filter(|&r| r != street_sim::story::EMPTY_MOVE_SLOT)
                 .map(usize::from),
         };
         let legend = slot == 1
             && !matches!(team, Some(CREATED_TEAM | GENERIC_TEAM))
-            && street_assets::scripts::legend_slot_script(street_assets::moves::Kind::Dunk, record)
-                == Some(id);
-        dunk_unlocks[slot] = match row.and_then(|r| disc.moves.get(r)) {
+            && street_assets::scripts::legend_slot_script(
+                street_assets::moves::Kind::Dunk,
+                moves_record,
+            ) == Some(id);
+        dunk_unlocks[slot] = match row.and_then(|r| moves_db.get(r)) {
             Some(m) if (0..=4).contains(&m.level) => 1 << m.level,
             Some(_) => 0,
             None if legend => 8,
@@ -353,12 +386,32 @@ pub fn resolved_shooter(
         };
     }
     Some(street_sim::Shooter {
-        record: u16::try_from(record).ok()?,
-        female: disc.players.get(record).is_some_and(|p| p.female),
+        record: u16::try_from(shot_record).ok()?,
+        female: players.get(shot_record).is_some_and(|p| p.female),
         slots,
         dunks,
         dunk_unlocks,
     })
+}
+
+/// Who the shoot press sees (`FUN_001693b8`, `FUN_0016b4b8`): the shot
+/// source's record and field 12 (female), the six shot slots' ids, and the
+/// moves source's eleven dunk slots' ids (`0x13a1f8`) and dunk unlocks
+/// (`0x139d38`).
+pub fn resolved_shooter(
+    clips: &crate::setup::GameClips,
+    moves: &PlayerMoves,
+    disc: &crate::setup::Disc,
+    player: usize,
+) -> Option<street_sim::Shooter> {
+    let routed = routed(moves, player)?;
+    resolved_shooter_with(
+        &routed,
+        &disc.players,
+        &disc.moves,
+        |k, r, t, s, eq| clips.scripts.slot_script(k, r, t, s, eq),
+        |cat, slot| clips.scripts.generic_row(cat, slot),
+    )
 }
 
 /// The dunk slots (a bit each, eleven) whose dunk is advanced: the dunk
@@ -805,5 +858,110 @@ mod tests {
             checked[category] += 1;
         }
         assert!(checked.iter().all(|&n| n > 0), "{checked:?}");
+    }
+
+    #[test]
+    fn split_moves_and_shot_records_route_shots_and_shooter_independently() {
+        use street_assets::{
+            db::Player,
+            moves::Kind,
+            roster_edits::RoutedMoves,
+            scripts::{GENERIC_TEAM, legend_slot_script},
+        };
+        let dummy = |index: usize, team: i16, female: bool| Player {
+            index,
+            id: 0,
+            first_name: String::new(),
+            last_name: String::new(),
+            team,
+            position: 0,
+            jersey: 0,
+            skin_tone: 0,
+            height_in: 78,
+            weight_lb: 215,
+            model_height_in: 78,
+            model_weight_lb: 215,
+            female,
+            left_handed: false,
+            portrait: 0,
+            ratings: [0; 11],
+            style: 0,
+            star: false,
+            code: String::new(),
+            build: 0,
+            look: 0,
+            clothing: 0,
+            shoes: 0,
+            hair_style: 0,
+            hair_color: 0,
+            facial_hair_style: 0,
+            facial_hair_color: 0,
+            body_scale: [0; 3],
+            accessories: [0; 22],
+            fields: Vec::new(),
+        };
+        // moves_record = 0x91 (male legend, team 30), shot_record = 172 (female generic team).
+        let mut players: Vec<Player> = (0..=172).map(|i| dummy(i, 0, false)).collect();
+        players[0x91].team = 30;
+        players[0x91].female = false;
+        players[172].team = GENERIC_TEAM;
+        players[172].female = true;
+
+        let routed = RoutedMoves {
+            moves_record: 0x91,
+            shot_record: 172,
+            rows: Default::default(),
+        };
+        // Kind::Shot uses shot_record (172) and its team (GENERIC_TEAM);
+        // Kind::Dunk and Kind::Trick use moves_record (0x91) and its team (30).
+        let shot_seen =
+            move_script_id_with(&routed, &players, &[], Kind::Shot, 2, |_, r, t, s, _| {
+                assert_eq!((r, t, s), (172, Some(GENERIC_TEAM), 2));
+                Some(12)
+            });
+        assert_eq!(shot_seen, Some(12));
+        let dunk_seen =
+            move_script_id_with(&routed, &players, &[], Kind::Dunk, 1, |_, r, t, s, _| {
+                assert_eq!((r, t, s), (0x91, Some(30), 1));
+                legend_slot_script(Kind::Dunk, r)
+            });
+        assert_eq!(dunk_seen, Some(0x35));
+        let trick_seen =
+            move_script_id_with(&routed, &players, &[], Kind::Trick, 1, |_, r, t, s, _| {
+                assert_eq!((r, t, s), (0x91, Some(30), 1));
+                legend_slot_script(Kind::Trick, r)
+            });
+        assert_eq!(trick_seen, Some(0x3c));
+
+        // resolved_shooter takes record & female from shot_record (172, true)
+        // while keeping moves_record (0x91) for dunks, team, and legend unlock 8.
+        let shooter = resolved_shooter_with(
+            &routed,
+            &players,
+            &[],
+            |kind, record, team, slot, _| match kind {
+                Kind::Shot => {
+                    assert_eq!((record, team), (172, Some(GENERIC_TEAM)));
+                    Some(slot as u16 + 1)
+                }
+                Kind::Dunk => {
+                    assert_eq!((record, team), (0x91, Some(30)));
+                    if slot == 1 {
+                        legend_slot_script(Kind::Dunk, record)
+                    } else {
+                        Some(street_sim::timing::DUNK_SLOTS[slot] as u16)
+                    }
+                }
+                Kind::Trick => unreachable!(),
+            },
+            |_, _| None,
+        )
+        .unwrap();
+        assert_eq!(shooter.record, 172);
+        assert!(shooter.female);
+        assert_eq!(shooter.slots, [1, 2, 3, 4, 5, 6]);
+        assert_eq!(shooter.dunks[1], 0x35);
+        assert_eq!(shooter.dunk_unlocks[1], 8);
+        assert_eq!(shooter.dunk_unlocks[0], 0);
     }
 }

@@ -1105,27 +1105,48 @@ pub(crate) fn bone_map(from: &Skeleton, to: &Skeleton) -> Vec<u16> {
         .collect()
 }
 
+/// Hard byte cap for a composed texture canvas (256 MiB).
+const MAX_COMPOSE_BYTES: usize = 256 << 20;
+
 /// Draws texture layers bottom to top, each at its position, over a canvas
 /// as large as they reach.
 pub(crate) fn compose(name: &str, layers: &[(crate::ssh::Texture, [u16; 2])]) -> Option<Texture> {
-    let w = layers
-        .iter()
-        .map(|(t, at)| t.width + u32::from(at[0]))
-        .max()?;
-    let h = layers
-        .iter()
-        .map(|(t, at)| t.height + u32::from(at[1]))
-        .max()?;
+    if layers.is_empty() {
+        return None;
+    }
+    let mut w = 0u32;
+    let mut h = 0u32;
+    for (t, at) in layers {
+        let src_bytes = usize::try_from(t.width)
+            .ok()?
+            .checked_mul(usize::try_from(t.height).ok()?)?
+            .checked_mul(4)?;
+        if t.rgba.len() < src_bytes {
+            return None;
+        }
+        w = w.max(t.width.checked_add(u32::from(at[0]))?);
+        h = h.max(t.height.checked_add(u32::from(at[1]))?);
+    }
+    let total_bytes = usize::try_from(w)
+        .ok()?
+        .checked_mul(usize::try_from(h).ok()?)?
+        .checked_mul(4)?;
+    if total_bytes > MAX_COMPOSE_BYTES {
+        return None;
+    }
     if layers.len() == 1 && layers[0].1 == [0, 0] {
         return Some(Texture::from_ssh(name, &layers[0].0));
     }
-    let mut out = vec![0u8; (w * h * 4) as usize];
+    let mut out = vec![0u8; total_bytes];
+    let ow = w as usize;
     for (t, at) in layers {
-        for y in 0..t.height {
-            for x in 0..t.width {
-                let s = ((y * t.width + x) * 4) as usize;
-                let (dx, dy) = (x + u32::from(at[0]), y + u32::from(at[1]));
-                let d = ((dy * w + dx) * 4) as usize;
+        let tw = t.width as usize;
+        let ox = usize::from(at[0]);
+        let oy = usize::from(at[1]);
+        for y in 0..t.height as usize {
+            for x in 0..tw {
+                let s = (y * tw + x) * 4;
+                let d = ((y + oy) * ow + (x + ox)) * 4;
                 let a = f32::from(t.rgba[s + 3]) / 255.0;
                 let da = f32::from(out[d + 3]) / 255.0;
                 let out_a = a + da * (1.0 - a);
@@ -1268,5 +1289,44 @@ mod tests {
         let mut budget = 4096;
         assert!(v3.add(&mut state, 1, 0, &mut budget).is_err());
         assert_eq!(budget, 0);
+    }
+
+    #[test]
+    fn compose_rejects_oversized_overflowing_and_truncated_layers() {
+        let huge = crate::ssh::Texture {
+            name: "huge".into(),
+            width: 65_536,
+            height: 65_536,
+            rgba: Vec::new(),
+            indices: None,
+        };
+        assert!(compose("huge", &[(huge, [0, 0])]).is_none());
+
+        // Two small valid layers placed far apart exceed the 256 MiB canvas cap.
+        let dot = crate::ssh::Texture {
+            name: "dot".into(),
+            width: 1,
+            height: 1,
+            rgba: vec![255; 4],
+            indices: None,
+        };
+        assert!(
+            compose(
+                "wide",
+                &[(dot.clone(), [0, 0]), (dot.clone(), [16_384, 16_384])]
+            )
+            .is_none()
+        );
+
+        // Truncated rgba fails instead of panicking on out-of-bounds indexing.
+        let truncated = crate::ssh::Texture {
+            name: "trunc".into(),
+            width: 2,
+            height: 2,
+            rgba: vec![255; 12],
+            indices: None,
+        };
+        assert!(compose("trunc", &[(truncated.clone(), [0, 0])]).is_none());
+        assert!(compose("trunc2", &[(dot, [0, 0]), (truncated, [1, 0])]).is_none());
     }
 }

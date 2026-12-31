@@ -225,10 +225,10 @@ pub fn rebind(c: &Character, vol2: &Skeleton) -> Result<Rebound> {
                     let t = own / (own + rest);
                     add(at[p], scaled(sub(target, at[p]), t))
                 }
-                _ => add(at[p], scaled(sub(v_pos[j], v_pos[p]), k)),
+                _ => add(at[p], sub(v_pos[j], v_pos[p])),
             }
         } else {
-            map(v_pos[j])
+            v_pos[j]
         };
         at.push(here);
     }
@@ -643,5 +643,36 @@ mod tests {
         }
         assert!((b.root[0][1] - VOL2_HIP).abs() < 1e-4);
         assert!((b.root[0][2] - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn rebind_keeps_unmatched_vol2_bones_unscaled() {
+        let mut vol2 = figure(1.0, 0.0, &[]);
+        let root = find(&vol2, "Root").unwrap();
+        vol2.bones
+            .push(bone("FaceBone", Some(root), [0.0, 10.0, 0.0]));
+        vol2.bones
+            .push(bone("DetachedBone", None, [0.0, 10.0, 0.0]));
+        let world = character::pose_from_locals(&vol2.bones, &[]);
+        for (b, m) in vol2.bones.iter_mut().zip(&world) {
+            b.inverse_bind = character::invert_affine(m);
+        }
+
+        // 3x-scaled source skeleton -> k = 1/3; FaceBone is absent in source.
+        let big = figure(3.0, 11.0 / 3.0, &[]);
+        let c = body(&big, 11.0 - 3.0 * VOL2_HIP);
+        let r = rebind(&c, &vol2).unwrap();
+        assert!((r.scale - 1.0 / 3.0).abs() < 1e-4, "{}", r.scale);
+
+        let world = character::pose_from_locals(&r.character.skeleton.bones, &[]);
+        let face = pos(&world[find(&r.character.skeleton, "FaceBone").unwrap()]);
+        let detached = pos(&world[find(&r.character.skeleton, "DetachedBone").unwrap()]);
+        for k in 0..3 {
+            assert!((face[k] - [0.0, 10.0, 0.0][k]).abs() < 1e-3, "{face:?}");
+            assert!(
+                (detached[k] - [0.0, 10.0, 0.0][k]).abs() < 1e-3,
+                "{detached:?}"
+            );
+        }
     }
 }

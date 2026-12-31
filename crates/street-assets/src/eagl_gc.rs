@@ -66,6 +66,10 @@ pub fn parse(b: &[u8]) -> Result<Model> {
     {
         return parse_v1(&obj);
     }
+    parse_v3(&obj)
+}
+
+fn parse_v3(obj: &Object<'_>) -> Result<Model> {
     let data = obj.data;
     let symbol = |prefix: &str| {
         obj.symbols
@@ -79,7 +83,7 @@ pub fn parse(b: &[u8]) -> Result<Model> {
         Some(([f(0)?, f(1)?, f(2)?], [f(3)?, f(4)?, f(5)?]))
     });
 
-    let streams = stream_tables(&obj);
+    let streams = stream_tables(obj);
     let coords = streams
         .get("Coordinates")
         .ok_or_else(|| Error::format("GameCube model has no Coordinates streams"))?;
@@ -118,8 +122,9 @@ pub fn parse(b: &[u8]) -> Result<Model> {
     let mut stats = ModelStats::default();
     for (off, target) in lists {
         let Some(batch) = (1..RECORD_REACH).find_map(|k| {
+            let key = off.checked_add(k)?;
             obj.pointers
-                .get(&(off + k))
+                .get(&key)
                 .and_then(|t| batch_at.get(&(*t as usize)).copied())
         }) else {
             continue;
@@ -128,10 +133,11 @@ pub fn parse(b: &[u8]) -> Result<Model> {
             continue;
         }
         let texture = (1..RECORD_REACH).find_map(|k| {
-            let sym = obj.externals.get(&(off + k))?;
+            let key = off.checked_add(k)?;
+            let sym = obj.externals.get(&key)?;
             texture_slot(&obj.symbols[*sym].name)
         });
-        let rows = blend_rows(&obj, off);
+        let rows = blend_rows(obj, off);
         let (Some(pos), Some(nrm), Some(uv)) = (
             coords.get(&batch),
             streams.get("Normals").and_then(|s| s.get(&batch)),
@@ -438,13 +444,13 @@ type BlendRow = [(u8, f32); 4];
 /// The blend rows of the render record whose display-list pointer is at
 /// `off`: after `&EAGLAnimationBuffer` come their count and a pointer.
 fn blend_rows(obj: &Object, off: u32) -> Option<Vec<BlendRow>> {
-    let at = (off + 1..off + RECORD_REACH).find(|o| {
+    let at = (off.saturating_add(1)..off.saturating_add(RECORD_REACH)).find(|o| {
         obj.externals
             .get(o)
             .is_some_and(|&s| obj.symbols[s].name.contains("EAGLAnimationBuffer"))
     })?;
-    let count = bytes::u32_be(obj.data, at as usize + 4).ok()?;
-    let rows = *obj.pointers.get(&(at + 8))? as usize;
+    let count = bytes::u32_be(obj.data, at.checked_add(4)? as usize).ok()?;
+    let rows = *obj.pointers.get(&at.checked_add(8)?)? as usize;
     if count == 0 || count > MAX_ROWS {
         return None;
     }
@@ -452,7 +458,10 @@ fn blend_rows(obj: &Object, off: u32) -> Option<Vec<BlendRow>> {
         .map(|r| {
             let mut row = [(0u8, 0f32); 4];
             for (k, slot) in row.iter_mut().enumerate() {
-                let bits = bytes::u32_be(obj.data, rows + 16 * r + 4 * k).ok()?;
+                let off = rows
+                    .checked_add(16usize.checked_mul(r)?)?
+                    .checked_add(4 * k)?;
+                let bits = bytes::u32_be(obj.data, off).ok()?;
                 *slot = ((bits & 0xff) as u8, f32::from_bits(bits & !0xff));
             }
             Some(row)
@@ -924,5 +933,34 @@ mod tests {
         ] {
             assert_eq!(parse_with(label, stride), ok, "{label:?} stride {stride}");
         }
+    }
+
+    #[test]
+    fn relocation_near_u32_max_does_not_overflow() {
+        let mut data = vec![0u8; 64];
+        // Valid Coordinates stream table at offset 0 pointing to "Coordinates\0" at 24.
+        data[4..8].copy_from_slice(&1u32.to_be_bytes());
+        data[8..12].copy_from_slice(&0u32.to_be_bytes());
+        data[12..14].copy_from_slice(&1u16.to_be_bytes());
+        data[16..20].copy_from_slice(&12u32.to_be_bytes());
+        data[24..36].copy_from_slice(b"Coordinates\0");
+        // Display-list start byte at offset 40.
+        data[40] = STRIP;
+        let high = u32::MAX - 4;
+        let obj = Object {
+            data: &data,
+            data_index: 0,
+            symbols: vec![crate::eagl::Symbol {
+                name: "EAGLAnimationBuffer".into(),
+                section: 0,
+                value: 0,
+            }],
+            pointers: HashMap::from([(0u32, 24u32), (20u32, 48u32), (high, 40u32)]),
+            externals: HashMap::from([(high + 1, 0usize)]),
+        };
+        assert_eq!(blend_rows(&obj, high), None);
+        assert_eq!(blend_rows(&obj, u32::MAX), None);
+        let model = parse_v3(&obj).unwrap();
+        assert!(model.meshes.is_empty());
     }
 }

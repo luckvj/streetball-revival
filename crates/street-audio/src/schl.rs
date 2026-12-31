@@ -295,7 +295,7 @@ impl Reader {
     fn fill_once(&mut self) -> bool {
         self.looping = false;
         let ok = self.fill();
-        self.looping = true;
+        self.looping = ok;
         ok
     }
 }
@@ -409,6 +409,28 @@ mod tests {
         };
         let mut reader = Reader::new(Arc::from(data), s, true);
         assert_eq!(reader.next(), None);
+        assert_eq!(reader.next(), None);
+    }
+
+    #[test]
+    fn header_only_looping_schl_disables_looping_on_eof() {
+        let header = b"SCHl\x08\x00\x00\x00".to_vec();
+        let stream = Stream {
+            patch: Patch {
+                channels: 1,
+                rate: 22050,
+                samples: 0,
+                codec: Codec::EaXa,
+                looping: Some((0, 0)),
+                tags: Default::default(),
+            },
+            start: 0,
+            blocks: header.len(),
+            end: header.len(),
+        };
+        let mut reader = Reader::new(Arc::from(header), stream, true);
+        assert_eq!(reader.next(), None);
+        assert!(!reader.looping);
         assert_eq!(reader.next(), None);
     }
 }

@@ -227,6 +227,7 @@ pub fn scripted(w: &World, i: usize) -> Option<Scripted> {
             tick,
             vy,
             up,
+            end,
             branch,
             ..
         } => rebound::SCRIPTS.get(usize::from(script)).map(|s| Scripted {
@@ -234,7 +235,14 @@ pub fn scripted(w: &World, i: usize) -> Option<Scripted> {
             path: if branch { Path::Branch } else { Path::Plain },
             tick: i32::from(tick) - 1,
             flight: None,
-            landing: up.then(|| i32::from(tick) - 1 + i32::from(timing::airtime(vy, p.height))),
+            landing: if up {
+                Some(i32::from(tick) - 1 + i32::from(timing::airtime(vy, p.height)))
+            } else if s.jump > 0 && end < u16::MAX {
+                let landed = end.saturating_sub(u16::from(s.tail));
+                (landed > 0).then(|| i32::from(landed) - 1)
+            } else {
+                None
+            },
         }),
         _ => catch(w, i),
     }
@@ -929,5 +937,41 @@ mod tests {
             }
         }
         assert!(over_at.is_some());
+    }
+
+    #[test]
+    fn rebound_jump_keeps_landing_tick_after_touchdown() {
+        let mut w = live(vec![Player::new(0, [0.0, 0.0], 0.0)]);
+        // Script 0: jump = 8, tail = 6.
+        let mk = |script: u8, tick: u16, up: bool, end: u16| Action::ReboundJump {
+            script,
+            tick,
+            vy: 0.4,
+            drift: [0.0, 0.0],
+            up,
+            meet: 0,
+            end,
+            barred: false,
+            branch: false,
+            from: None,
+            airtime: 22,
+            word: 0,
+        };
+
+        // Crouch before takeoff (up == false, end == u16::MAX): no landing yet.
+        w.players[0].action = mk(0, 4, false, u16::MAX);
+        assert_eq!(scripted(&w, 0).unwrap().landing, None);
+
+        // Airborne: predicted landing tick from airtime.
+        w.players[0].action = mk(0, 12, true, u16::MAX);
+        assert!(scripted(&w, 0).unwrap().landing.is_some());
+
+        // Touchdown tail (landed at tick 30, tail = 6 => end = 36): landing = 29.
+        w.players[0].action = mk(0, 31, false, 36);
+        assert_eq!(scripted(&w, 0).unwrap().landing, Some(29));
+
+        // Standing catch (script 16, jump == 0): never sets landing.
+        w.players[0].action = mk(16, 10, false, 59);
+        assert_eq!(scripted(&w, 0).unwrap().landing, None);
     }
 }

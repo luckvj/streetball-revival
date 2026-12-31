@@ -5,6 +5,16 @@ its version's part.
 
 ## Unreleased
 
+- **Fix GC pose/rebind/bounds, gamebreaker truncation, shot routing, and input/rebound/fire edge cases (`street-assets/src/{canonical,eagl_gc,gc_character,gc_v1,passes,roster_edits,timeline}.rs`, `street-audio/src/schl.rs`, `street-game/src/{channel,clip,fire,mac_gc,typing}.rs`).**
+  Kept unmatched Vol. 2 bones unscaled in `canonical.rs`, guarded `eagl_gc`
+  v3 parsing/relocation overflow and `gc_character` layer composition bounds,
+  fixed symmetric limb mirroring in `gc_v1.rs`, truncated gamebreaker
+  coordinates in `timeline.rs`, split `RoutedMoves` shot/move records across
+  `roster_edits.rs` and `clip.rs`, disabled looping on header-only EOF in
+  `schl.rs`, kept rebound landing ticks in `channel.rs`, fixed flame/spark
+  slot overlap in `fire.rs`, released held macOS GC inputs on focus loss in
+  `mac_gc.rs`, and fixed Create Baller circle cancel direction in `typing.rs`.
+
 - **Harden `street-export`, `street-launcher`, CI workflows, and Python tools (`street-export/src/*.rs`, `street-launcher/src/main.rs`, `.github/workflows/{ci,release}.yml`, `tools/*.py`).**
   Hardened GLB/export/check/model/UI/hires/GameCube edge cases in
   `street-export` and launcher error/bounds handling in `street-launcher`;

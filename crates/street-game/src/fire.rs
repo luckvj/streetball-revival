@@ -240,7 +240,7 @@ impl Fire {
             life: FLAME_LIFE,
             ..Particle::default()
         };
-        if let Some(q) = self.particles.get_mut(i + 1) {
+        if let Some(q) = self.particles[..FLAMES].get_mut(i + 1) {
             let keep = q.grow;
             *q = Particle {
                 position: sub(self.rim, v),
@@ -317,5 +317,30 @@ mod tests {
         // Stepping after reset/replay-start must not spawn leftover burn flames.
         f.step([0.0; 3], &mut d);
         assert!(f.particles.iter().all(|p| p.life == 0));
+    }
+
+    #[test]
+    fn flame_at_last_slot_does_not_overwrite_first_spark() {
+        let mut f = Fire::new();
+        let mut d = crate::draws::Own(3);
+        for slot in &mut f.particles[..FLAMES - 1] {
+            slot.life = 10;
+        }
+        let sentinel = Particle {
+            position: [1.0, 2.0, 3.0],
+            velocity: [0.5, 0.25, -0.5],
+            colour: [100.0, 169.0, 245.0, 255.0],
+            fade: [-1.0, -2.0, -3.0, 0.0],
+            size: 0.4,
+            grow: 0.0,
+            life: 77,
+            wink: 5,
+        };
+        f.particles[FLAMES] = sentinel;
+
+        f.flame(&mut d);
+
+        assert_eq!(f.particles[FLAMES - 1].life, FLAME_LIFE);
+        assert_eq!(f.particles[FLAMES], sentinel);
     }
 }

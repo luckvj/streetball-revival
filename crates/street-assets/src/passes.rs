@@ -1,8 +1,9 @@
 //! The pass table at `0x3d65e8` in `SLUS_206.51`: 93 records of 28 bytes,
-//! kept word for word. `0x160f28..0x160f7c` indexes it with stride 0x1c,
-//! tests flag bit 14 (stored to `0x3d65a4`) and bit 8, and copies `+0x18`
-//! to the passer's `+0x268`. Which row a pass picks is not recovered yet,
-//! so nothing here names a row for a pass style.
+//! kept word for word. `0x160870..0x160e24` filters the 93 rows,
+//! `0x160f28..0x160f7c` indexes the chosen row with stride 0x1c, tests flag
+//! bit 14 (stored to `0x3d65a4`) and bit 8, and copies `+0x18` to the
+//! passer's `+0x268`. The 93-row pass filter and all four filter fields are
+//! recovered in `street-sim/src/timing.rs` (`docs/TRACE.md:3863-3870`).
 
 use crate::{Result, scripts::Executable};
 
@@ -18,11 +19,12 @@ pub const PASS_STRIDE: u32 = 0x1c;
 pub struct PassRecord {
     /// +0x00: a move-script address.
     pub script: u32,
-    /// +0x04 and +0x08: -1 where unused (their consumers are untraced).
+    /// +0x04: legend record id (-1 for any player; see `street-sim/src/timing.rs`).
     pub word_04: i32,
+    /// +0x08: minimum Passing rating required for rated/kick rows (-1 where unused).
     pub word_08: i32,
-    /// +0x0c and +0x10: floats (-1.0 where unused; their consumers are
-    /// untraced, so they are not named speed or height here).
+    /// +0x0c and +0x10: min and max passer-to-receiver distance band (-1.0
+    /// where unused; see `docs/TRACE.md:3863-3870`).
     pub float_0c: f32,
     pub float_10: f32,
     /// +0x14: flags; bit 14 and bit 8 are tested at `0x160f50..0x160f84`.

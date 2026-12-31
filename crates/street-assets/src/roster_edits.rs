@@ -146,6 +146,7 @@ impl RosterFile {
                 Some(&p.character),
                 p.model.as_ref(),
                 a.from.as_ref(),
+                a.gait.as_ref(),
                 a.shot.as_ref(),
             ]
             .into_iter()
@@ -889,14 +890,47 @@ pub fn equipped_moves(record: usize) -> Option<[Vec<u8>; 3]> {
     })
 }
 
-/// The record and equipped rows the move lookup (`0x13a1f8`) uses for the
-/// player in `record` with `equipped`: a roster player's animation
-/// source's, under the rows `roster.json` sets; anyone else's own.
-pub fn route_moves(record: usize, equipped: &[Vec<u8>; 3]) -> (usize, [Vec<u8>; 3]) {
-    let Some(profile) = animation(record) else {
-        return (record, equipped.clone());
+/// The routed animation records and equipped rows a player's moves use
+/// (`0x13a1f8`): a roster player's animation sources (`moves_record` for
+/// dunks and tricks, `shot_record` for shots/lay-ups) under the rows
+/// `roster.json` sets; anyone else's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoutedMoves {
+    pub moves_record: usize,
+    pub shot_record: usize,
+    pub rows: [Vec<u8>; 3],
+}
+
+impl RoutedMoves {
+    /// The record to query for a move of `kind`: [`Self::shot_record`] for
+    /// shots/lay-ups, [`Self::moves_record`] for dunks and dribble tricks.
+    pub fn record_for(&self, kind: crate::moves::Kind) -> usize {
+        match kind {
+            crate::moves::Kind::Shot => self.shot_record,
+            crate::moves::Kind::Dunk | crate::moves::Kind::Trick => self.moves_record,
+        }
+    }
+}
+
+/// The record whose shot/lay-up choices `record` uses: `animations.shot` if
+/// routed by `roster.json`, else `record` itself.
+pub fn shot_record(record: usize) -> usize {
+    animation(record).map_or(record, |p| p.shot_record)
+}
+
+fn route_moves_with(
+    record: usize,
+    equipped: &[Vec<u8>; 3],
+    profile: Option<AnimProfile>,
+    mut rows_of: impl FnMut(usize) -> [Vec<u8>; 3],
+) -> RoutedMoves {
+    let Some(profile) = profile else {
+        return RoutedMoves {
+            moves_record: record,
+            shot_record: record,
+            rows: equipped.clone(),
+        };
     };
-    let rows_of = |source: usize| equipped_moves(source).unwrap_or_default();
     let (from, shot) = (rows_of(profile.moves_record), rows_of(profile.shot_record));
     let source = [shot[0].clone(), from[1].clone(), from[2].clone()];
     let rows = std::array::from_fn(|kind| {
@@ -904,7 +938,20 @@ pub fn route_moves(record: usize, equipped: &[Vec<u8>; 3]) -> (usize, [Vec<u8>; 
             .clone()
             .unwrap_or_else(|| source[kind].clone())
     });
-    (profile.moves_record, rows)
+    RoutedMoves {
+        moves_record: profile.moves_record,
+        shot_record: profile.shot_record,
+        rows,
+    }
+}
+
+/// The records and equipped rows the move lookup (`0x13a1f8`) uses for the
+/// player in `record` with `equipped`: a roster player's animation
+/// sources under the rows `roster.json` sets; anyone else's own.
+pub fn route_moves(record: usize, equipped: &[Vec<u8>; 3]) -> RoutedMoves {
+    route_moves_with(record, equipped, animation(record), |source| {
+        equipped_moves(source).unwrap_or_default()
+    })
 }
 
 /// The gait profile (player restriction, weight, sex) for a roster player
@@ -1173,5 +1220,47 @@ mod tests {
         .unwrap();
         let (mut players, _) = table();
         assert!(apply(&bad_team, &mut players, &BTreeMap::new()).is_err());
+    }
+
+    #[test]
+    fn uses_created_detects_gait_source_and_route_moves_preserves_shot_record() {
+        let gait_only = RosterFile::parse(
+            r#"{"players": [{"slot": 0, "character": "vol2:0", "animations": {"gait": "created:1"}}]}"#,
+        )
+        .unwrap();
+        assert!(gait_only.uses_created());
+
+        let profile = AnimProfile {
+            moves_record: 0x91,
+            shot_record: 172,
+            rows: [None, Some(vec![11, EMPTY]), None],
+            gait: (20, 215, false),
+        };
+        let routed =
+            route_moves_with(
+                5,
+                &[vec![1], vec![2], vec![3]],
+                Some(profile),
+                |src| match src {
+                    0x91 => [vec![10], vec![20], vec![30]],
+                    172 => [vec![40], vec![50], vec![60]],
+                    _ => Default::default(),
+                },
+            );
+        assert_eq!(routed.moves_record, 0x91);
+        assert_eq!(routed.shot_record, 172);
+        assert_eq!(routed.record_for(crate::moves::Kind::Shot), 172);
+        assert_eq!(routed.record_for(crate::moves::Kind::Dunk), 0x91);
+        assert_eq!(routed.record_for(crate::moves::Kind::Trick), 0x91);
+        // Shot rows come from shot_record (172), dunks from explicit override,
+        // tricks from moves_record (0x91).
+        assert_eq!(routed.rows, [vec![40], vec![11, EMPTY], vec![30]]);
+
+        let identity = route_moves_with(5, &[vec![1], vec![2], vec![3]], None, |_| {
+            panic!("identity should not query sources")
+        });
+        assert_eq!(identity.moves_record, 5);
+        assert_eq!(identity.shot_record, 5);
+        assert_eq!(identity.rows, [vec![1], vec![2], vec![3]]);
     }
 }

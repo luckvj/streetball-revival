@@ -111,12 +111,8 @@ impl ScriptBank {
             return None;
         }
         let x = if team == 0 { -position[0] } else { position[0] };
-        let col = (((-x + 42.0) / 84.0) * 320.0)
-            .round_ties_even()
-            .clamp(0.0, 319.0) as usize;
-        let row = (((-position[1] + 26.5) / 53.0) * 206.0)
-            .round_ties_even()
-            .clamp(0.0, 205.0) as usize;
+        let col = ((((-x + 42.0) / 84.0) * 320.0) as i32).clamp(0, 319) as usize;
+        let row = ((((-position[1] + 26.5) / 53.0) * 206.0) as i32).clamp(0, 205) as usize;
         self.gamebreaker_regions.get(row)?.get(col).copied()
     }
 
@@ -1007,5 +1003,31 @@ mod tests {
             too_many.extend(value.to_le_bytes());
         }
         assert!(parse_timelines(&too_many).is_err(), "exceeds u16 sentinel");
+    }
+
+    #[test]
+    fn gamebreaker_family_truncates_coordinates_like_ee_cvt_w_s() {
+        let mut regions = vec![vec![0u8; 320]; 206];
+        let (r, c) = (40usize, 100usize);
+        regions[r][c] = 5;
+        regions[r][c + 1] = 6;
+        regions[r + 1][c] = 7;
+        regions[r + 1][c + 1] = 8;
+        let bank = ScriptBank {
+            scripts: Vec::new(),
+            animations: Vec::new(),
+            finishers: Vec::new(),
+            all_finishers: Vec::new(),
+            gamebreakers: [[None; 4]; 13],
+            gamebreaker_regions: regions,
+            staged_loop_distances: Vec::new(),
+        };
+        // Exact c + 0.75 and r + 0.75 must truncate to (r, c), not round up.
+        let x = 42.0 - (c as f32 + 0.75) * 84.0 / 320.0;
+        let z = 26.5 - (r as f32 + 0.75) * 53.0 / 206.0;
+        assert_eq!(bank.gamebreaker_family([x, z], 1), Some(5));
+        // Team 0 negates x before indexing.
+        assert_eq!(bank.gamebreaker_family([-x, z], 0), Some(5));
+        assert_eq!(bank.gamebreaker_family([f32::NAN, 0.0], 1), None);
     }
 }
