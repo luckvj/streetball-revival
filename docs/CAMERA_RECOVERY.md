@@ -615,9 +615,9 @@ Street; the League Challenge with two users forces Wide), test
   share of moving actors with a zero `+0x40` (23% in session 2) is the
   root-travel moves, which now read zero.
 - The busy test is the actor's state bits inside `0x7ffdc` as the
-  simulation's actions show them (`World::actor_state_bits`: 3, 4, 7, 8, 9,
-  10, 12, 13, 15 and 16, the bits the computer players read; 2, 6, 11, 14,
-  17 and 18 are not modelled), in place of "any action".
+  simulation's actions show them (`World::actor_state_bits`: bits 2, 3, 4,
+  6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17 and 18 — covering the full
+  `0x7ffdc` mask), in place of "any action".
 - `FUN_00300b98` (raw `0x300b98..0x300bf0`): channel 0's record `+0x50` in
   46, 47, 174, 175, 176 or 177 keeps the stationary gate off, so the focus
   follows a stopping clip's root travel; the simulation's gait row stands

@@ -5,6 +5,14 @@ its version's part.
 
 ## Unreleased
 
+- **Fix online replay/resync/stats bugs, add P0 net tests, and sync recovery docs (`street-game/src/online.rs`, `street-net/src/{lib,server,session}.rs`, `docs/{CAMERA_RECOVERY,FORMATS,FRONTEND_RECOVERY,TRACE}.md`).**
+  Preserved `tick_events.replay` on `due == 0` clock-hold ticks, cleared
+  `Smooth` offsets on `ClientEvent::Resynced`, and synced box-score `Stats`
+  from confirmed world state in `online::net_step`; guarded `begin_rerun`
+  against empty unmatched buckets and added rollback/resync/rematch regression
+  tests in `street-net`; and updated stale docs across `street-net/src/lib.rs`
+  and `docs/{CAMERA_RECOVERY,FORMATS,FRONTEND_RECOVERY,TRACE}.md`.
+
 - **Harden view camera, replay cuts, row inputs, and ball/gait sync (`street-game/src/view.rs`).**
   Wired native rim state and `is_live` into camera row inputs, refocused and
   shook on winning ordinary baskets, avoided misclassifying dunk-converted

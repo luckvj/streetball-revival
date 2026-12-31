@@ -1201,10 +1201,10 @@ Built: `map_view.rs` (`map`, `readout`, `prompts`, `ROW_CITY`,
 
 Built: the flow is the original's order: Choose Team for side 0, then side
 1 on the same screen (side 0 under "Ready"), then Choose Players for side
-0, then side 1, then Choose Court (`after_team`, `after_players`). Choose
-Players' portrait grids (`FUN_0022ff80`) and simultaneous picking were
-built below in `choose.rs`; only Choose Team's simultaneous two-side
-selection remains open.
+0, then side 1, then Choose Court (`after_team`, `after_players`). Both
+Choose Players' portrait grids (`FUN_0022ff80`) and simultaneous picking
+(`choose.rs`) and Choose Team's simultaneous two-side selection (class
+`0x1c`, `chooseteam.rs` and `menu.rs`) are now built.
 
 ## Choose Players' portrait grids (class 0x1d, 2026-10-19)
 
@@ -1678,11 +1678,11 @@ save reads with empty teams) and imported from an original save's career
 record (`+0x664`: name parts 1 and 2, field 10). Compared (pre-match
 offset (1, 3)): `bal_crew_welcome.png` 15.7 (14.4 at (-3, 3)),
 `bal_crew_city.png` 10.9, `bal_crew_name.png` 10.8, `bal_crew_logo.png`
-15.5 (the locals behind are a random draw: other faces). Left: Triangle
-on a keyboard accepts the text as typed (the rewrite's typing ends on it)
-rather than cancelling back; "Cancel and Return to Choose Baller?" is not
-asked; My Team's Create Team still uses the rewrite's editor for its
-city, name and logo.
+15.5 (the locals behind are a random draw: other faces). Keyboard Triangle
+cancellation (`typing.confirmed`) and the cancel/save confirmation stages
+(`Stage::Cancel`, `Stage::Save` asking "Cancel and Return to Choose Baller?")
+have since been built (`create_team.rs`, `menu.rs`). Left: My Team's Create
+Team still uses the rewrite's editor for its city, name and logo.
 
 ## The completion boards (classes 0x3b, 0x3c)
 

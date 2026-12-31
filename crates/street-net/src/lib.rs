@@ -115,10 +115,13 @@
 //!   in the game's frame loop, its ticks and frames go out at the host's
 //!   frame rate, and every pad that misses its tick costs a player's own
 //!   move.
-//! - The server never pauses, and replays would step the world outside the
-//!   session, so online play disables pausing and instant replays. The
-//!   story-mode hooks in `step_sim` (lessons, stats) should read the
-//!   confirmed state ([`Session::confirmed`]) if they must not see guesses.
+//! - The server never pauses, so online play disables pausing. Instant
+//!   replays and gamebreaker slowed replays run deterministically in lockstep
+//!   inside [`Match::step`] ([`street_sim::replay::Replays`]): while a replay
+//!   holds gameplay, `World::tick` pauses while `Match::tick` advances on
+//!   every machine together. The story-mode hooks in `step_sim` (lessons,
+//!   stats) should read the confirmed state ([`Session::confirmed`]) if they
+//!   must not see guesses.
 //! - Leaving: [`Client::leave`]; the seats go to the computer.
 
 pub mod browser;

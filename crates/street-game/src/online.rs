@@ -2118,6 +2118,8 @@ fn watch(
             ClientEvent::TimedOut if !over => "Lost the connection to the server.",
             ClientEvent::Resynced { tick } => {
                 warn!("online: resynced with the server at tick {tick}");
+                online.smooth.players.clear();
+                online.smooth.ball = [0.0; 3];
                 continue;
             }
             // Everyone voted to replay: back to the lobby for the new
@@ -2198,6 +2200,9 @@ pub fn net_step(
     let Some(client) = online.client.as_mut() else {
         return;
     };
+    tick_events.replay = client
+        .session()
+        .is_some_and(|s| s.current().replays.holds_world());
     // This runs on the fixed 60 Hz update, which is the clock.
     let due = client.ticks_due_fixed();
     if client.status() == Status::Playing {
@@ -2297,6 +2302,9 @@ pub fn net_step(
     for (_, events) in client.take_confirmed_events() {
         online.smooth.confirmed += events.len() as u64;
         note_events(&mut sim, &mut stats, events, &names, &teams);
+    }
+    if let Some(confirmed) = client.session().map(|s| s.confirmed()) {
+        stats.sync(&confirmed.world.stats);
     }
     online.smooth.update(correction, &mut sim.world, due);
 }
@@ -2785,5 +2793,373 @@ mod tests {
         setup.seats = vec![(crate::controls::Device::Keyboard, 1)];
         clear_online_menu_and_seats(&mut setup, &mut menus, false);
         assert_eq!(setup.seats, vec![(crate::controls::Device::Keyboard, 1)]);
+    }
+
+    #[test]
+    fn watch_resynced_clears_smoothing_offsets_but_keeps_log_counters() {
+        let args = OnlineArgs {
+            server: Some("127.0.0.1:7375".into()),
+            ..OnlineArgs::default()
+        };
+        let mut online = Online::new(&args, None, Arc::new(street_net::Disc::stand_ins())).unwrap();
+        online.smooth = Smooth {
+            players: vec![[1.5, -2.5]],
+            ball: [0.5, 1.0, -0.5],
+            eased: 7,
+            snapped: 2,
+            longest: 4.5,
+            handed: 100,
+            confirmed: 99,
+            held: 5,
+            doubled: 3,
+        };
+        online.events.push(ClientEvent::Resynced { tick: 42 });
+
+        let world = street_net::MatchSetup::standard(Default::default(), 1).world;
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<Screen>()
+            .insert_resource(online)
+            .insert_resource(Sim {
+                world,
+                inputs: Vec::new(),
+                call: String::new(),
+                pass_style: Vec::new(),
+            })
+            .init_resource::<menu::Message>()
+            .add_systems(Update, watch);
+        app.update();
+
+        let after = app.world().resource::<Online>();
+        assert!(after.smooth.players.is_empty());
+        assert_eq!(after.smooth.ball, [0.0; 3]);
+        assert_eq!(after.smooth.eased, 7);
+        assert_eq!(after.smooth.snapped, 2);
+        assert_eq!(after.smooth.longest, 4.5);
+        assert_eq!(after.smooth.handed, 100);
+        assert_eq!(after.smooth.confirmed, 99);
+        assert_eq!(after.smooth.held, 5);
+        assert_eq!(after.smooth.doubled, 3);
+    }
+
+    fn send_msg(
+        ep: &mut street_net::MemoryTransport,
+        to: SocketAddr,
+        msg: &street_net::Message,
+        transfer_id: &mut u16,
+    ) {
+        use street_net::Transport;
+        *transfer_id = transfer_id.wrapping_add(1);
+        for gram in msg.datagrams(*transfer_id) {
+            ep.send(to, &gram);
+        }
+    }
+
+    #[test]
+    fn net_step_preserves_replay_hold_when_due_is_zero() {
+        let net = street_net::MemoryNetwork::new(street_net::Conditions::default(), 1);
+        let server_addr: SocketAddr = ([127, 0, 0, 1], DEFAULT_PORT).into();
+        let client_addr: SocketAddr = ([127, 0, 0, 1], 5101).into();
+        let mut server_ep = net.endpoint(server_addr);
+        let disc = Arc::new(street_net::Disc::stand_ins());
+        let mut setup = street_net::MatchSetup::standard(Default::default(), 1);
+        setup.world.phase = Phase::Live;
+        setup.world.replays = 2; // Manual: keep our explicit replay span uninterrupted
+        let mut client = street_net::Client::new(
+            Box::new(net.endpoint(client_addr)),
+            server_addr,
+            street_net::Join {
+                match_name: "m".into(),
+                create: Some(setup.clone()),
+                disc: disc.digest(),
+                players: vec![street_net::Joiner {
+                    name: "p".into(),
+                    team: Some(0),
+                }],
+            },
+            street_net::ClientConfig {
+                session: street_net::SessionConfig {
+                    input_delay: 0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            disc.clone(),
+        );
+        let mut xfer = 0u16;
+        send_msg(
+            &mut server_ep,
+            client_addr,
+            &street_net::Message::Welcome {
+                seats: vec![0],
+                setup: setup.clone(),
+                setup_version: 0,
+            },
+            &mut xfer,
+        );
+        send_msg(
+            &mut server_ep,
+            client_addr,
+            &street_net::Message::Start { tick: 0 },
+            &mut xfer,
+        );
+        // Build a Match actively inside a ~129-tick replay hold (`holds_world() == true`).
+        let mut held_match = setup.start();
+        for _ in 0..120 {
+            held_match.step(&street_net::Frame::default());
+        }
+        held_match.replays.manager.request(
+            street_sim::replay::INSTANT_SPEED,
+            120,
+            0,
+            street_sim::replay::mode::SHOT,
+            street_sim::replay::Gates::default(),
+        );
+        held_match.step(&street_net::Frame::default());
+        assert!(held_match.replays.holds_world());
+        let state_tick = held_match.tick();
+        send_msg(
+            &mut server_ep,
+            client_addr,
+            &street_net::Message::State {
+                tick: state_tick,
+                state: held_match.to_snapshot(),
+            },
+            &mut xfer,
+        );
+        net.set_time(Duration::from_millis(20));
+        client.update(Duration::from_millis(20));
+        assert_eq!(client.status(), Status::Playing);
+        assert_eq!(client.session().unwrap().tick(), state_tick);
+        assert!(client.session().unwrap().current().replays.holds_world());
+
+        // Advance 55 predicted ticks past `State`'s `settle_ticks()` (rtt_ticks 6 + 45 = 51)
+        // `lead_guard` while staying inside the ~129-tick replay hold, then report high
+        // lead (+8) so `rate = 0.94` causes the next `ticks_due_fixed()` inside `net_step`
+        // to return 0.
+        for _ in 0..55 {
+            assert!(client.advance().is_some());
+        }
+        send_msg(
+            &mut server_ep,
+            client_addr,
+            &street_net::Message::Frames {
+                first: state_tick,
+                frames: Vec::new(),
+                ack: state_tick,
+                heard: state_tick,
+                lead: 8,
+            },
+            &mut xfer,
+        );
+        net.set_time(Duration::from_millis(30));
+        client.update(Duration::from_millis(30));
+        assert!(client.session().unwrap().current().replays.holds_world());
+
+        let args = OnlineArgs {
+            server: Some("127.0.0.1:7375".into()),
+            ..OnlineArgs::default()
+        };
+        let mut online = Online::new(&args, None, disc).unwrap();
+        online.client = Some(client);
+
+        let world = setup.world.clone();
+        let n = world.players.len();
+        let control = Control::new(&[], false, &world);
+        let mut app = App::new();
+        app.insert_resource(online)
+            .insert_resource(Sim {
+                world,
+                inputs: vec![Input::default(); n],
+                call: String::new(),
+                pass_style: vec![street_sim::PassStyle::Normal; n],
+            })
+            .insert_resource(control)
+            .insert_resource(TickEvents::default())
+            .insert_resource(Stats::new(n))
+            .insert_resource(PlayerNames(vec!["P".into(); n]))
+            .insert_resource(TeamNames(
+                ["H".into(), "A".into()],
+                ["HC".into(), "AC".into()],
+            ))
+            .add_systems(Update, net_step);
+        app.update();
+
+        assert_eq!(app.world().resource::<Online>().smooth.held, 1);
+        assert!(
+            app.world().resource::<TickEvents>().replay,
+            "due == 0 fixed tick mid-replay must keep tick_events.replay true"
+        );
+    }
+
+    #[test]
+    fn net_step_syncs_box_score_stats_from_confirmed_not_predicted() {
+        let net = street_net::MemoryNetwork::new(street_net::Conditions::default(), 2);
+        let server_addr: SocketAddr = ([127, 0, 0, 1], DEFAULT_PORT).into();
+        let client_addr: SocketAddr = ([127, 0, 0, 1], 5102).into();
+        let mut server_ep = net.endpoint(server_addr);
+        let disc = Arc::new(street_net::Disc::stand_ins());
+
+        // Set up a shot falling directly through hoop 0: stays above rim on tick 0,
+        // scores 2 points on tick 1. Player 3 has 0 turbo so seat 1's turbo block on
+        // tick 0 emits a confirmed `Event::NoTurbo`, forcing `note_events` to run.
+        let mut setup = street_net::MatchSetup::standard(Default::default(), 1);
+        setup.world.phase = Phase::Live;
+        setup.world.replays = 2; // Manual: no automatic replay delay
+        let rim = setup.world.hoops[0].rim;
+        setup.world.ball.position = [rim[0], rim[1] + 0.55, rim[2]];
+        setup.world.ball.velocity = [0.0, -25.0, 0.0];
+        setup.world.ball.state = street_sim::BallState::Shot;
+        setup.world.ball.shot = Some(street_sim::Shot {
+            shooter: 0,
+            hoop: 0,
+            made: true,
+            points: 2,
+            gamebreaker: 0,
+            layup: false,
+            tried: 0,
+            slam: None,
+        });
+        setup.world.set_turbo(3, 0.0);
+
+        let mut truth = setup.start();
+        let mut f0 = street_net::Frame::default();
+        f0.seats[0] = Some(Input::default());
+        f0.seats[1] =
+            Some(Input::default().with(street_sim::button::JUMP | street_sim::button::R1));
+        truth.step(&f0);
+        assert_eq!(truth.world.stats.players[0][street_sim::stats::POINTS], 0);
+        let mut f1 = street_net::Frame::default();
+        f1.seats[0] = Some(Input::default());
+        f1.seats[1] = Some(Input::default());
+        truth.step(&f1);
+        assert_eq!(
+            truth.world.stats.players[0][street_sim::stats::POINTS],
+            2,
+            "shot must score on tick 1"
+        );
+
+        let mut client = street_net::Client::new(
+            Box::new(net.endpoint(client_addr)),
+            server_addr,
+            street_net::Join {
+                match_name: "m".into(),
+                create: Some(setup.clone()),
+                disc: disc.digest(),
+                players: vec![street_net::Joiner {
+                    name: "p".into(),
+                    team: Some(0),
+                }],
+            },
+            street_net::ClientConfig {
+                session: street_net::SessionConfig {
+                    input_delay: 0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            disc.clone(),
+        );
+        let mut xfer = 0u16;
+        send_msg(
+            &mut server_ep,
+            client_addr,
+            &street_net::Message::Welcome {
+                seats: vec![0],
+                setup: setup.clone(),
+                setup_version: 0,
+            },
+            &mut xfer,
+        );
+        send_msg(
+            &mut server_ep,
+            client_addr,
+            &street_net::Message::Start { tick: 0 },
+            &mut xfer,
+        );
+        net.set_time(Duration::from_millis(10));
+        client.update(Duration::from_millis(10));
+        // Advance client through tick 0 (predicted tick -> 1), then confirm tick 0 only.
+        client.add_local_input(0, Input::default());
+        client.advance();
+        send_msg(
+            &mut server_ep,
+            client_addr,
+            &street_net::Message::Frames {
+                first: 0,
+                frames: vec![f0],
+                ack: 1,
+                heard: 0,
+                lead: i16::MAX,
+            },
+            &mut xfer,
+        );
+        net.set_time(Duration::from_millis(20));
+        client.update(Duration::from_millis(20));
+
+        let args = OnlineArgs {
+            server: Some("127.0.0.1:7375".into()),
+            ..OnlineArgs::default()
+        };
+        let mut online = Online::new(&args, None, disc).unwrap();
+        online.client = Some(client);
+
+        let world = setup.world.clone();
+        let n = world.players.len();
+        let control = Control::new(&[], false, &world);
+        let mut app = App::new();
+        app.insert_resource(online)
+            .insert_resource(Sim {
+                world,
+                inputs: vec![Input::default(); n],
+                call: String::new(),
+                pass_style: vec![street_sim::PassStyle::Normal; n],
+            })
+            .insert_resource(control)
+            .insert_resource(TickEvents::default())
+            .insert_resource(Stats::new(n))
+            .insert_resource(PlayerNames(vec!["P".into(); n]))
+            .insert_resource(TeamNames(
+                ["H".into(), "A".into()],
+                ["HC".into(), "AC".into()],
+            ))
+            .add_systems(Update, net_step);
+
+        // net_step advances prediction to tick 2 (scoring the predicted basket on tick 1)
+        // while only tick 0 is confirmed (emitting confirmed NoTurbo -> note_events runs).
+        app.update();
+        assert_eq!(
+            app.world().resource::<Sim>().world.stats.players[0][street_sim::stats::POINTS],
+            2,
+            "predicted sim.world holds the unconfirmed basket"
+        );
+        assert_eq!(
+            app.world().resource::<Stats>().points[0],
+            0,
+            "box-score Stats must not include a predicted-only basket"
+        );
+
+        // Once tick 1 is confirmed, the next net_step reflects the confirmed basket in Stats.
+        send_msg(
+            &mut server_ep,
+            client_addr,
+            &street_net::Message::Frames {
+                first: 1,
+                frames: vec![f1],
+                ack: 2,
+                heard: 1,
+                lead: i16::MAX,
+            },
+            &mut xfer,
+        );
+        net.set_time(Duration::from_millis(30));
+        app.world_mut()
+            .resource_mut::<Online>()
+            .client
+            .as_mut()
+            .unwrap()
+            .update(Duration::from_millis(30));
+        app.update();
+        assert_eq!(app.world().resource::<Stats>().points[0], 2);
     }
 }

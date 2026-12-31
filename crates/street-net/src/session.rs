@@ -467,7 +467,9 @@ impl Session {
     /// out for them waits to be matched by the re-run's events.
     fn begin_rerun(&mut self, floor: u64) {
         for (t, events) in self.emitted.split_off(&floor) {
-            self.unmatched.entry(t).or_default().extend(events);
+            if !events.is_empty() {
+                self.unmatched.entry(t).or_default().extend(events);
+            }
         }
     }
 
@@ -912,5 +914,166 @@ mod tests {
         high.world.tick = u64::MAX - 1;
         let mut s_high = Session::new(high, vec![0], SessionConfig::default());
         assert!(s_high.advance().is_some());
+    }
+
+    #[test]
+    fn rollback_across_replay_hold_and_level2_burst_hold_matches_truth() {
+        use street_sim::replay::{Context, Gates};
+        use street_sim::{Basket, Phase};
+
+        // Build a match actively holding inside a cancellable team-1 instant replay
+        // AND carrying a full `LEVEL2_BURST_HOLD` (31 ticks).
+        let mut base = start();
+        base.world.phase = Phase::Live;
+        base.world.replays = 0; // Always: Score triggers an offered instant replay.
+        base.world.teams[0].human = true;
+        base.world.teams[1].human = true;
+        let mut quiet = Frame::default();
+        quiet.seats[0] = Some(Input::default());
+        quiet.seats[1] = Some(Input::default());
+        for _ in 0..40 {
+            base.step(&quiet);
+        }
+        base.replays.director.observe(
+            &base.world,
+            &[
+                Event::Score {
+                    team: 1,
+                    player: 3,
+                    points: 2,
+                    basket: Basket::Jumper { long: false },
+                },
+                Event::ReplayRoll { draw: 0 },
+            ],
+            &mut base.replays.manager,
+            Context {
+                gates: Gates::default(),
+                lesson: false,
+            },
+        );
+        while !base.replays.holds_world() {
+            base.step(&quiet);
+        }
+        assert!(base.replays.holds_world());
+        assert!(base.replays.manager.offered());
+        base.burst_hold = crate::game::LEVEL2_BURST_HOLD;
+
+        let t0 = base.tick();
+        let w0 = base.world.tick;
+        let mut truth = base.clone();
+        let mut session = Session::new(
+            base,
+            vec![0],
+            SessionConfig {
+                input_delay: 0,
+                max_prediction: 48,
+                ..Default::default()
+            },
+        );
+
+        // Local seat 0 moves its stick without pressing cancel; remote seat 1 sends
+        // `button::PASS` at +10 to cancel the replay while `LEVEL2_BURST_HOLD` holds
+        // gameplay through +31.
+        let seat0 = |t: u64| {
+            let a = t as f32 * 0.05;
+            Input::moving([math::sin(a), math::cos(a)])
+        };
+        let mut frames = Vec::with_capacity(40);
+        for dt in 0..40u64 {
+            let mut f = quiet;
+            f.seats[0] = Some(seat0(t0 + dt));
+            if dt == 10 {
+                f.seats[1] = Some(Input::default().with(button::PASS));
+            }
+            truth.step(&f);
+            frames.push(f);
+        }
+        assert!(
+            !truth.replays.holds_world() && truth.burst_hold == 0 && truth.world.tick > w0,
+            "truth must cancel the replay at +10 and resume world ticks after burst_hold at +31"
+        );
+
+        // Client predicts 39 ticks without knowing about remote seat 1's cancel at +10,
+        // so its prediction stays frozen in replay hold past +31 until confirmation arrives.
+        for dt in 0..39u64 {
+            session.add_local_input(0, seat0(t0 + dt));
+            assert!(session.advance().is_some());
+        }
+        assert_eq!(
+            session.current().world.tick,
+            w0,
+            "without seat-1 cancel, prediction stayed held in the replay"
+        );
+
+        // Confirm through +20 while predicted at +39, then advance tick +39 so
+        // settlement rolls back across both the +10 replay-hold cancel and the +31
+        // LEVEL2_BURST_HOLD exit.
+        session.confirm(t0, &frames[..20]);
+        session.add_local_input(0, seat0(t0 + 39));
+        let adv = session.advance().expect("tick +39 advances after rollback");
+        assert!(adv.rolled_back > 0);
+        assert!(session.stats().rollbacks > 0);
+        // Confirm the remaining ticks through +40 and settle for exact parity with truth.
+        session.confirm(t0 + 20, &frames[20..]);
+        session.settle();
+        assert!(session.confirmed().tick() > session.confirmed().world.tick);
+        assert_eq!(session.confirmed().tick(), truth.tick());
+        assert_eq!(session.confirmed().world.tick, truth.world.tick);
+        assert_eq!(session.confirmed().checksum(), truth.checksum());
+        assert_eq!(session.current().checksum(), truth.checksum());
+    }
+
+    #[test]
+    fn resync_mid_replay_and_mid_burst_preserves_clock_split_and_prunes_events() {
+        use street_sim::replay::{Gates, INSTANT_SPEED, mode};
+        use street_sim::{BallState, Phase};
+
+        let mut init = start();
+        init.world.phase = Phase::Live;
+        init.world.ball.state = BallState::Held(0);
+        let mut s = Session::new(
+            init,
+            vec![0],
+            SessionConfig {
+                max_prediction: 24,
+                input_delay: 0,
+                ..Default::default()
+            },
+        );
+        for _ in 0..20 {
+            s.add_local_input(0, Input::default());
+            assert!(s.advance().is_some());
+        }
+        assert_eq!(s.tick(), 20);
+
+        let ev = Event::Dunk { player: 0, hoop: 0 };
+        for t in [10u64, 15, 19] {
+            s.unmatched.insert(t, vec![ev]);
+            s.confirmed_events.push((t, vec![ev]));
+        }
+
+        // Snapshot mid-replay and mid-burst with split clocks: match tick 15, world tick 5.
+        let mut snap = start();
+        for _ in 0..5 {
+            snap.step(&Frame::default());
+        }
+        snap.replays
+            .manager
+            .request(INSTANT_SPEED, 30, 0, mode::SHOT, Gates::default());
+        snap.step(&Frame::default());
+        assert!(snap.replays.holds_world());
+        snap.tick = 15;
+        snap.world.tick = 5;
+        snap.burst_hold = 10;
+
+        s.resync(snap);
+        assert_eq!(s.stats().resyncs, 1);
+        assert!(s.unmatched.is_empty());
+        assert_eq!(s.confirmed_events, vec![(10, vec![ev])]);
+        assert_eq!(s.confirmed().tick(), 15);
+        assert_eq!(s.confirmed().world.tick, 5);
+        assert_eq!(s.current().tick(), 20);
+        assert_eq!(s.current().world.tick, 5);
+        assert_eq!(s.current().burst_hold, 5);
     }
 }

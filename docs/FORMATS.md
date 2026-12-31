@@ -1301,11 +1301,12 @@ gamebreakers' plans and hand tracks, the player and team tables); none of it
 crosses the network, only a SHA-256 digest of it, in the join.
 
 **Datagrams.** Each starts with `0x53` (`'S'`, never `0xE5`, MyBaller's
-sealed-datagram marker), the protocol version (24), and the message kind.
+sealed-datagram marker), the protocol version (28), and the message kind.
 Fields follow in order: counts and ticks as LEB128 varints (`uv`; signed
 ones zigzagged), ids and checksums as fixed little-endian integers, text as
 a varint length and UTF-8 (names at most 32 bytes), and pads as the
-simulation's 6-byte `Input` (stick x, z, aim x, z as `i8`, buttons `u16`).
+simulation's 8-byte `Input` (stick x, z, aim x, z as `i8`, buttons `u16`,
+and a `u16` packing `view & 0x3ff | (off_screen & 0x3f) << 10`).
 A datagram is at most 1200 bytes; longer messages travel as `Part`s.
 
 | Kind | Message | Direction | Fields |
@@ -1327,7 +1328,7 @@ A datagram is at most 1200 bytes; longer messages travel as `Part`s.
 | 21 | State | S→C | tick, the match snapshot (length-prefixed) |
 | 22 | Pong | S→C | the ping's id, the server's next tick |
 | 23 | Closed | S→C | `u8`: 0 game over, 1 timed out, 2 server shutting down |
-| 32 | Part | both | transfer id `u16`, index `u8`, count `u8` (at most 64), then a slice of the whole message's bytes |
+| 32 | Part | both | transfer id `u16`, index `u8`, count `u8` (at most 255, `MAX_PARTS`), then a slice of the whole message's bytes |
 
 **Pad runs** (Inputs and Frames) are delta-coded: a seat's pad is written
 only when it differs from the tick before; the first tick of a message is
@@ -1348,7 +1349,7 @@ data and none of its tables; the server and every client install their own
 disc's under them (`World::install`) before playing it.
 
 **World snapshot** (`street_sim::World::to_snapshot`): `SW`, a format
-version (8), then every field of the world in declaration order: the tick,
+version (143), then every field of the world in declaration order: the tick,
 the hoops, the players (team, nine ratings, position, heading, speed, gait,
 action with its fields), the ball (position, velocity, state, shot, pass,
 flight time), the rules, the score, both teams' trick-point state and combo

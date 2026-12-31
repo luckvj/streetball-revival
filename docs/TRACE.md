@@ -1920,11 +1920,10 @@ prediction ring (+0xf0, +0x164/+0x168) by running the same update with
     game's absolute numbers. A pass has no court to ask and uses the
     native hoops.
   - Not modelled: the ceiling (the sim does not know the court), the
-    board-disable record (`FUN_00148760`), the containment skip
-    (`FUN_00148888`), the reversed lay-up spin, the orientation
-    quaternion, the pass's speed halving at timer 5, and points for a
-    ball that goes through outside a shot. (The board-disable record, the
-    reversed spin and the basket outside a shot are ported since: "The
+    containment skip (`FUN_00148888`), the orientation quaternion, and the
+    pass's speed halving at timer 5. (The board-disable record via
+    `Step::board_off` (`FUN_00148760`), the reversed lay-up spin, and points
+    for a ball that goes through outside a shot have since been ported: "The
     ball on the bones".)
   - The sim's own: a staged Level 2 finish passes the rim and the collar
     untouched; a Back 2 Papa leg ends when it touches the glass; a guard
@@ -2638,7 +2637,8 @@ baskets only. These are what remains of the combo system:
      treats every filled slot as fresh;
    - the **pusher's mode gate** (`FUN_00131788`): when game `+0x424 →
      +0x50` is 3..7 only classes 6/7 are pushed, and then only if
-     `FUN_00337af0` answers 1; not modelled;
+     `FUN_00337af0` answers 1 (ported since in `combo.rs` via the `staged`
+     gate restricting pushes during staged sequences to classes 6/7);
    - the **matcher's `0x131ff8` family's meter reads (mechanism read,
      mappings open):** the drains dispatcher compares team+0x5c against the
      `.rodata` word at `0x43c4f4` = 3000 (`0x1320b8`, next to the
@@ -3600,9 +3600,9 @@ the rewrite's players walk on the disc's gait records):
   flag bit 16 pass (`0x160aa4..0x160ac4`): row 10 alone, script
   `0x4548b8`, 6 + 12 = 18 updates (`passing::INBOUND_RELEASE`; every
   inbound in both captures, `tests/pass_release_disc.rs` reads the
-  bytes). Live passes spread 10..32 by row (median and mode 20); the row
-  filter is not ported and the rewrite holds them `passing::LIVE_RELEASE`
-  = 20 (its own). The ball stays `Held` by the passer meanwhile
+  bytes). Live passes spread 10..32 by row (median and mode 20); the 93-row filter
+  (`PASS_ROWS`, `FUN_0015f930`) has since been ported in `passing.rs` (with
+  `passing::LIVE_RELEASE` = 20 kept only as a fallback when no row matches). The ball stays `Held` by the passer meanwhile
   (`World::windup`, snapshot 29); the AI reads ball state 4 from the
   press; a swipe can still take it (the original's defender knocked one
   loose mid-windup). Phase 6 now ends the update after the release, as in
@@ -3767,15 +3767,13 @@ teams), possession lost 0 against 2 (1..4), within 4 20% against 32%
 balls go loose more (16 against 9 in the first capture: the rewrite's
 swatted blocks are loose balls; 10 strips against the original's 7).
 
-Still open: the pass start's row filter (`FUN_0015f930`, the 93 rows of
-0x1c bytes at `0x3d65e8`, filter loop `0x160870..0x160e24` over inputs
-built from `0x15f930` on: the receiver's sector, distance, movement, the
-dribble hand, the playing animation and the row flags) needs state the
-sim does not keep, so `passing::LIVE_RELEASE` and `ai::CATCH_UPDATES` stay
-the captures' medians; the swipe's hand, the counter's limbs and the
-interception reach are stand-ins for bones; the attract match's teams
-(`FUN_001db7f8`: `r % 28` for each side, drawn in the front end before
-the capture starts) cannot be read back from the captures.
+Still open (the 93-row pass start filter `PASS_ROWS` from `FUN_0015f930` /
+`0x3d65e8` has since been ported in `passing.rs`, leaving `LIVE_RELEASE` as
+fallback only): `ai::CATCH_UPDATES` stays the captures' median; the swipe's
+hand, the counter's limbs and the interception reach are stand-ins for
+bones; the attract match's teams (`FUN_001db7f8`: `r % 28` for each side,
+drawn in the front end before the capture starts) cannot be read back from
+the captures.
 
 ## Shots, passes and catches on the script clock (2026-10-15)
 
@@ -7632,9 +7630,10 @@ touched the hoop (state 6) and is not his; then by the ball's last shooter
 (ball+0xf8, set by the launcher `FUN_0014aaf8`, cleared by the hold
 `FUN_0014cb28`; else its holder): his own, `r > 1` after a made release
 roll (`0x3d6580`, written by callback 21's roll) and `r > 49` after a
-missed one; nobody's, `r > 89`; another's, no. The Script Manager's
-replay states 3..7 always hang; the hoop object's words (+0x80 set, +0x78
-clear) and `FUN_00140558`'s winning baskets bar it (not modelled). Every
+missed one; nobody's, `r > 89`; another's, no. The hoop object's words (+0x80 set, +0x78 clear, modelled as
+`rim.torn && !rim.held`) and `FUN_00140558`'s winning baskets
+(`basket_would_win`) now bar hanging; only the Script Manager's replay
+states 3..7 (always hang) remain unmodelled. Every
 hang-capable dunk in the attract captures hung (eight), landing 127..156
 updates after the press against 66..95 for the others.
 
@@ -7669,7 +7668,8 @@ the hoop on his side of the court (game+0x178 or +0x17c). The rim bends
 under him: the original hangs 0.73 farther along the line to the
 baseline and 0.19 lower (medians over the hangs' updates; 0.74..0.78
 along x in every run traced), the gap opening over the first five updates
-of the hang. The hoop's skeleton and its bend are not ported.
+of the hang. The hoop's skeleton and rim bend have since been ported (`rim.rs` and
+`street-render`'s `HoopSkin`).
 
 **The slam's height.** The slam (the dunker's height at callback 21) is
 the original's for a given body: the played captures' 36 dunks leave the
@@ -9711,7 +9711,7 @@ the tip under the rim, the dunks turned into lay-ups (School's "Dunk to
 Lay-up"), the two-handed catch and the tipped shot (`timing::EXTRA_ROWS`
 101..111, steps from the disc). His flight goes on. The old putback
 (`PUTBACK_RANGE`, `PUTBACK_CLOCK`) is gone; `FUN_00169c98`'s two-turbo
-putback on the rebound press is not ported.
+putback on the rebound press has since been ported (`putback.rs`).
 
 **The pump fake.** A tap under the check ends where the shot's script
 falls through callback 20's `85` to its `End` (the heave's `84` jumps):
@@ -10917,8 +10917,8 @@ reads both words). `FUN_0016b1e8` writes +0x1e4 5 (`0x16b2cc`; pads-1,
 passes-1, passes-2 and school-5 show 5 on actors inside those scripts
 with the lay-up or rebound bit) and the shoot press writes 9 at its
 entry, which the board's branch keeps; `EXTRA_ROWS` keep `family` 2, the
-rewrite's mark of a lay-up. The putback (`FUN_00169c98`, not ported: the
-sim's own `DunkStyle::Putback` with no row) writes +0x1e4 from the record
+rewrite's mark of a lay-up. The putback (`FUN_00169c98`, ported since in `putback.rs`, replacing the
+earlier unrowed `DunkStyle::Putback`) writes +0x1e4 from the record
 it picks (`0x3d8410` + 0x120 k), which the rewrite's scoring takes as 1,
 a tip slam; the HUD now pops kind 13 for it ("tip slam", 2,000) as the
 original does for +0x1e4 1, and keeps the last dunk id. A leap's dunk id
@@ -13990,9 +13990,8 @@ never does. Now (`street_render::gloss`): an unlit first pass, and in the same
 fragment the second pass's blend on the 8-bit display values, with the
 court's maps loaded at the match's setup (`street_assets::court::specular_maps`,
 raw texels by `ssh::raw_32bit`, since the sheet decoder clamps alpha at 0x80)
-and the shared pair for the front end's viewer. The rewrite's own: the
-coordinate is taken per fragment from the interpolated normal, where the
-original interpolates the vertices' coordinates.
+and the shared pair for the front end's viewer. The sphere-map UV is now computed per vertex in `gloss.wesl` and
+interpolated across the fragment, matching the original's VU1 pass.
 
 The balls (`bala.o`..`balm.o`, `Texture_ToonShade3`, the rigid program at
 `.data+0x6730`, 0x282 instructions) are the same case: black lights, a white

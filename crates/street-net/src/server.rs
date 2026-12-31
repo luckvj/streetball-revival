@@ -2508,6 +2508,195 @@ mod rematch_tests {
         server.handle_current(addr, Message::Side { team: 1 });
         assert_eq!(server.matches["rematch"].remotes[0].seats, before_side);
     }
+
+    #[test]
+    fn mid_match_drift_resync_won_replay_and_rematch_under_loss_and_jitter() {
+        use street_sim::replay::{Gates, INSTANT_SPEED, WON_DELAY, mode};
+
+        let pump_all = |net: &MemoryNetwork,
+                        server: &mut Server,
+                        clients: &mut [Client],
+                        now: Duration|
+         -> (Vec<ServerEvent>, Vec<ClientEvent>) {
+            net.set_time(now);
+            let server_events = server.update(now);
+            let mut client_events = Vec::new();
+            for client in clients {
+                client_events.extend(client.update(now));
+                for _ in 0..client.ticks_due(now) {
+                    client.advance();
+                }
+            }
+            (server_events, client_events)
+        };
+
+        let net = MemoryNetwork::new(Conditions::default(), 75);
+        let mut server = Server::new(
+            Box::new(net.endpoint(addr(7375))),
+            ServerConfig::default(),
+            std::sync::Arc::new(Disc::stand_ins()),
+        );
+        let mut clients = vec![
+            Client::new(
+                Box::new(net.endpoint(addr(5001))),
+                addr(7375),
+                join("a", false),
+                ClientConfig::default(),
+                std::sync::Arc::new(Disc::stand_ins()),
+            ),
+            Client::new(
+                Box::new(net.endpoint(addr(5002))),
+                addr(7375),
+                join("b", false),
+                ClientConfig::default(),
+                std::sync::Arc::new(Disc::stand_ins()),
+            ),
+        ];
+        for c in &mut clients {
+            c.set_ready(true);
+        }
+        let mut now = Duration::ZERO;
+        for _ in 0..120 {
+            now += Duration::from_millis(10);
+            pump_all(&net, &mut server, &mut clients, now);
+        }
+        assert!(clients.iter().all(|c| c.status() == Status::Playing));
+
+        // Phase 1: tamper client 0's score under 10% loss / 15% dup / 25ms jitter
+        // and verify drift detection + full-state resync convergence.
+        net.set_conditions(Conditions {
+            loss: 0.10,
+            duplicate: 0.15,
+            jitter: Duration::from_millis(25),
+            ..Default::default()
+        });
+        clients[0].tamper(|m| m.world.score[0] = 99);
+        let mut saw_drift = false;
+        let mut saw_client_resync = false;
+        for _ in 0..400 {
+            now += Duration::from_millis(10);
+            let (sev, cev) = pump_all(&net, &mut server, &mut clients, now);
+            saw_drift |= sev
+                .iter()
+                .any(|e| matches!(e, ServerEvent::Resynced { drifted: true, .. }));
+            saw_client_resync |= cev
+                .iter()
+                .any(|e| matches!(e, ClientEvent::Resynced { .. }));
+            if saw_drift
+                && saw_client_resync
+                && clients[0].session().unwrap().confirmed().world.score[0] != 99
+            {
+                break;
+            }
+        }
+        assert!(saw_drift, "server must detect client 0 checksum drift");
+        assert!(saw_client_resync, "client 0 must apply server resync");
+        assert_ne!(clients[0].session().unwrap().confirmed().world.score[0], 99);
+        for c in &clients {
+            let s = c.session().unwrap();
+            assert_eq!(
+                server.matches["rematch"].checksum_at(s.confirmed().tick()),
+                Some(s.confirmed().checksum())
+            );
+        }
+
+        // Phase 2: won game + won-game replay hold; `over_at` stays None while
+        // the won replay holds and becomes Some once the replay finishes.
+        let (over_tick, over_snap) = {
+            let host = server.matches.get_mut("rematch").unwrap();
+            host.state.world.phase = Phase::Over { winner: 0 };
+            host.state.replays.manager.request(
+                INSTANT_SPEED,
+                90,
+                WON_DELAY,
+                mode::SHOT,
+                Gates::default(),
+            );
+            (host.tick(), host.state.to_snapshot())
+        };
+        let over_msg = Message::State {
+            tick: over_tick,
+            state: over_snap,
+        };
+        for port in [5001, 5002] {
+            server.send(addr(port), &over_msg);
+        }
+        for _ in 0..20 {
+            now += Duration::from_millis(10);
+            pump_all(&net, &mut server, &mut clients, now);
+        }
+        assert!(server.matches["rematch"].state.replays.manager.holding());
+        assert!(server.matches["rematch"].over_at.is_none());
+
+        for _ in 0..1_200 {
+            now += Duration::from_millis(10);
+            pump_all(&net, &mut server, &mut clients, now);
+            let host = &server.matches["rematch"];
+            if !host.state.replays.manager.holding()
+                && host.over_at.is_some()
+                && clients
+                    .iter()
+                    .all(|c| matches!(c.world().map(|w| w.phase), Some(Phase::Over { .. })))
+            {
+                break;
+            }
+        }
+        assert!(!server.matches["rematch"].state.replays.manager.holding());
+        assert!(server.matches["rematch"].over_at.is_some());
+        assert!(
+            clients
+                .iter()
+                .all(|c| matches!(c.world().map(|w| w.phase), Some(Phase::Over { winner: 0 })))
+        );
+
+        // Phase 3: rematch vote under 15% loss / 20% dup / 30ms jitter.
+        net.set_conditions(Conditions {
+            loss: 0.15,
+            duplicate: 0.20,
+            jitter: Duration::from_millis(30),
+            ..Default::default()
+        });
+        assert!(clients[0].request_rematch());
+        assert!(clients[1].request_rematch());
+        let mut restarted = 0usize;
+        for _ in 0..600 {
+            now += Duration::from_millis(10);
+            let (_, cev) = pump_all(&net, &mut server, &mut clients, now);
+            restarted += cev
+                .iter()
+                .filter(|e| matches!(e, ClientEvent::Restarted { round: 1 }))
+                .count();
+            if restarted >= 2
+                && clients
+                    .iter()
+                    .all(|c| c.round() == 1 && c.status() == Status::Playing)
+                && server.matches["rematch"]
+                    .remotes
+                    .iter()
+                    .all(|r| r.restart_ack)
+                && server.matches["rematch"].tick() >= 10
+            {
+                break;
+            }
+        }
+        assert_eq!(server.matches["rematch"].round, 1);
+        assert_eq!(restarted, 2);
+        assert!(
+            server.matches["rematch"]
+                .remotes
+                .iter()
+                .all(|r| r.restart_ack)
+        );
+        for c in &clients {
+            assert_eq!(c.round(), 1);
+            assert_eq!(c.status(), Status::Playing);
+            let s = c.session().unwrap();
+            assert_eq!(
+                server.matches["rematch"].checksum_at(s.confirmed().tick()),
+                Some(s.confirmed().checksum())
+            );
+        }
+    }
 }
 
 #[cfg(test)]
