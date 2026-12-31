@@ -35,10 +35,10 @@
 //!   once every column is ready (12), "Continue" (22) at the foot and the
 //!   help line "Enter cheat codes now." (44).
 //!
-//! The rewrite shows the side chooser on Choose Sides (every controller's
-//! column at once, each moved by its own pad) and the name states on the
-//! page after it, where one cursor goes from column to column (the
-//! original's columns each answer only their own controller).
+//! Each joined controller owns its own column (up to four) and advances
+//! through side selection, name entry, career/guest summary, and Ready
+//! independently (`FUN_00245b88`, `FUN_00298210`), with per-column active
+//! highlighting via [`pieces_lit`].
 
 use bevy::prelude::*;
 use street_sim::records::User;
@@ -416,14 +416,30 @@ fn row(
 }
 
 /// The screen's pieces: one column per controller port, `lit` the column
-/// the rewrite's cursor is on, `ticks` the front-end updates since the
-/// page opened (the highlighted row's pulse).
+/// highlighted (when a single cursor drives the screen), `ticks` the
+/// front-end updates since the page opened (the highlighted row's pulse).
+#[cfg(test)]
 pub fn pieces(
     look: &Look,
     labels: &mut look::Labels,
     images: &mut Assets<Image>,
     columns: &[Column],
     lit: Option<usize>,
+    ticks: u64,
+) -> Vec<Piece> {
+    let mask: Vec<bool> = (0..columns.len()).map(|k| lit == Some(k)).collect();
+    pieces_lit(look, labels, images, columns, &mask, ticks)
+}
+
+/// Same as [`pieces`], with per-column active/lit flags so every active
+/// controller column highlights and pulses its own focused row
+/// simultaneously (`FUN_00297848`).
+pub fn pieces_lit(
+    look: &Look,
+    labels: &mut look::Labels,
+    images: &mut Assets<Image>,
+    columns: &[Column],
+    lit: &[bool],
     ticks: u64,
 ) -> Vec<Piece> {
     let places: Vec<Place> = COLUMNS
@@ -435,7 +451,7 @@ pub fn pieces(
             player: k,
         })
         .collect();
-    pieces_in(look, labels, images, columns, &places, lit, ticks)
+    pieces_in_lit(look, labels, images, columns, &places, lit, ticks)
 }
 
 /// A column's place: its corner, its width, and whose it is (the number
@@ -486,6 +502,21 @@ pub fn pieces_in(
     lit: Option<usize>,
     ticks: u64,
 ) -> Vec<Piece> {
+    let mask: Vec<bool> = (0..columns.len()).map(|k| lit == Some(k)).collect();
+    pieces_in_lit(look, labels, images, columns, places, &mask, ticks)
+}
+
+/// [`pieces_lit`] in `places`: each column highlights its own focused row
+/// according to `lit[k]`.
+pub fn pieces_in_lit(
+    look: &Look,
+    labels: &mut look::Labels,
+    images: &mut Assets<Image>,
+    columns: &[Column],
+    places: &[Place],
+    lit: &[bool],
+    ticks: u64,
+) -> Vec<Piece> {
     let mut out = Vec::new();
     let mut stars = Vec::new();
     for (k, (column, place)) in columns.iter().zip(places).enumerate() {
@@ -512,7 +543,7 @@ pub fn pieces_in(
         };
         frame(&mut out, look, corner, width, player, alpha);
         let at = |x: f32, y: f32| origin + Vec2::new(x, y);
-        let lit = lit == Some(k);
+        let lit = lit.get(k).copied().unwrap_or(false);
         let art = look.prematch.as_ref();
         let picture = |out: &mut Vec<Piece>, image: &Handle<Image>, size: Vec2, min: Vec2| {
             out.push(Piece::new(
@@ -1120,5 +1151,49 @@ mod tests {
             after_first,
             "pulsing Pick rows must not add new Labels::drawn entries"
         );
+    }
+
+    #[test]
+    fn pieces_lit_highlights_multiple_columns_independently() {
+        let mut look = Look::empty();
+        look.fonts = vec![look::test_font(); 8];
+        let columns = [
+            Column::Ask { yes: true },
+            Column::Pick {
+                names: vec!["A".into()],
+                at: 1,
+                first: 0,
+            },
+            Column::Ask { yes: true },
+            Column::Empty { port: 4 },
+        ];
+        let mut labels = look::Labels::default();
+        let mut images = Assets::<Image>::default();
+        // Pick a tick where row_pulse is strictly below 255 so lit rows stand out.
+        let tick = (0u64..120)
+            .find(|&t| look::row_pulse(t) < 220)
+            .expect("pulse dips below 220");
+        let expected = f32::from(look::row_pulse(tick)) / 255.0;
+        let out = pieces_lit(
+            &look,
+            &mut labels,
+            &mut images,
+            &columns,
+            &[true, true, false, false],
+            tick,
+        );
+        let pulsed_in = |col: usize| {
+            let x0 = COLUMNS[col].x;
+            let x1 = x0 + WIDTH;
+            out.iter()
+                .filter(|p| {
+                    let cx = p.rect.center().x;
+                    cx >= x0 && cx <= x1 && (p.colour.to_srgba().alpha - expected).abs() < 0.01
+                })
+                .count()
+        };
+        assert!(pulsed_in(0) >= 1, "column 0 Ask row should pulse when lit");
+        assert!(pulsed_in(1) >= 1, "column 1 Pick row should pulse when lit");
+        assert_eq!(pulsed_in(2), 0, "column 2 Ask row must stay unlit");
     }
 }

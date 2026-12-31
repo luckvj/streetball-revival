@@ -876,23 +876,8 @@ pub fn shown(story: &street_sim::story::Story, ev: usize) -> Bracket {
 }
 
 /// The pieces the bracket and map pages draw on their layouts (none for
-/// other pages).
-#[allow(clippy::too_many_arguments)]
-pub fn page_pieces(
-    page: crate::menu::Page,
-    cursor: usize,
-    look: &Look,
-    labels: &mut look::Labels,
-    images: &mut Assets<Image>,
-    art: &ScreenArt,
-    story: &street_sim::story::Story,
-    disc: &crate::setup::Disc,
-) -> Vec<Piece> {
-    page_pieces_at(page, cursor, look, labels, images, art, story, disc, 0)
-}
-
-/// Same as [`page_pieces`], with front-end update `ticks` for pulsing focused
-/// map/city labels.
+/// other pages), with front-end update `ticks` for pulsing focused map/city
+/// labels.
 #[allow(clippy::too_many_arguments)]
 pub fn page_pieces_at(
     page: crate::menu::Page,

@@ -5,6 +5,15 @@ its version's part.
 
 ## Unreleased
 
+- **Implement simultaneous User Setup columns, `menu.rs` follow-ups, and CAB/wizard E2E tests (`street-game/src/{users,menu,bracket_view}.rs`).**
+  Replaced sequential `UserStage` with unified `UserSetup` (`[UserColumn; 4]`)
+  for independent per-controller side/name/career/ready selection with max-2
+  side enforcement and `users::pieces_lit` highlighting; switched `menu::draw`
+  to `bracket_view::page_pieces_at(..., ticks)` and removed the unused
+  `page_pieces` wrapper; honored cancel (`typing.confirmed == false`) on
+  `Field::UserName`; and added disc-free Edit Baller/Edit Moves DP-ledger and
+  Create Baller wizard E2E regression tests.
+
 - **Use wanted yaw for airborne diving passers and sync `stats.rs` docs (`street-sim/src/{timing,stats}.rs`).**
   Returned `facing_word(p.wanted)` in `timing::filter_yaw` (`0x1603d4..0x160404`)
   for airborne diving passers outside restarts before falling back to

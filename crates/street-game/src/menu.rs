@@ -14,7 +14,7 @@ use crate::{
     Screen, art,
     audio::AudioSettings,
     ballers,
-    controls::{Device, MAX_SEATS},
+    controls::Device,
     look::{self, Look, Style, View},
     movie, options,
     setup::{Disc, MatchSetup},
@@ -553,9 +553,9 @@ pub struct Menus {
     /// PC Settings' Unlock Everything was pressed once: the next press
     /// unlocks (moving off it asks again).
     unlock_asked: bool,
-    /// User Setup: each seat's column state (`users::Column`), as the
-    /// original's column widget runs them.
-    pub(crate) user_stages: Vec<UserStage>,
+    /// User Setup: unified four-column controller state (`FUN_00297848`),
+    /// each joined controller owning its own column independently.
+    pub(crate) user_setup: UserSetup,
     /// Choose Team: both sides' cursors, scrolls, readiness and active side
     /// (plus `Page::LeagueTeam`'s scroll).
     pub(crate) team_screen: crate::chooseteam::Screen,
@@ -643,28 +643,156 @@ pub struct Menus {
     pub(crate) whoosh: Option<bool>,
 }
 
-/// A User Setup column's state after Choose Sides (`FUN_00246880`'s 2, 3,
-/// 4, 7, 9 and 11/12).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Maximum human controllers allowed on one side (`FUN_00298210`).
+const MAX_PER_SIDE: usize = 2;
+
+/// A User Setup column's state (`FUN_00246880`: 0 idle/empty, 10 sides,
+/// 2 ask, 3 pick, 4 typing, 7 named, 9 guest, 11/12 ready).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum UserStage {
-    /// "Enter Name", Yes or No.
-    Ask {
-        yes: bool,
-    },
-    /// The saved names: "Enter New" first, then the names.
-    Pick {
-        at: usize,
-        first: usize,
-    },
-    /// The on-screen keyboard.
+    /// Column has no joined controller yet.
+    #[default]
+    Idle,
+    /// Side chooser (state 10): AWAY (`Some(1)`), middle (`None`), HOME (`Some(0)`).
+    Sides,
+    /// "Enter Name", Yes or No (state 2).
+    Ask { yes: bool },
+    /// The saved names: "Enter New" first, then unclaimed saved names (state 3).
+    Pick { at: usize, first: usize },
+    /// The on-screen keyboard (state 4).
     Typing,
+    /// A saved user's career stats (state 7).
     Named,
+    /// Playing as a guest (state 9).
     Guest,
+    /// Ready on `side` (states 11/12).
     Ready,
 }
 
 impl UserStage {
     const START: Self = UserStage::Ask { yes: true };
+}
+
+/// One controller column (`0..4`) in User Setup (`FUN_002401b8`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct UserColumn {
+    pub device: Option<Device>,
+    pub side: Option<usize>,
+    pub user: Option<String>,
+    pub stage: UserStage,
+}
+
+/// Unified 4-column User Setup state (`FUN_00297848`) stored inside [`Menus`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct UserSetup {
+    pub columns: [UserColumn; 4],
+    /// Pick Up User Setup starts columns on the side chooser and lets
+    /// additional controllers join; League Challenge and Street School
+    /// open single-player directly on "Enter Name".
+    pub pick_sides: bool,
+}
+
+impl UserSetup {
+    fn pickup(owner: Device) -> Self {
+        let mut s = Self {
+            columns: Default::default(),
+            pick_sides: true,
+        };
+        s.columns[0] = UserColumn {
+            device: Some(owner),
+            side: None,
+            user: None,
+            stage: UserStage::Sides,
+        };
+        s
+    }
+
+    fn from_seats(seats: &[(Device, usize)], users: &[Option<String>], pick_sides: bool) -> Self {
+        let mut s = Self {
+            columns: Default::default(),
+            pick_sides,
+        };
+        for (k, &(device, side)) in seats.iter().take(4).enumerate() {
+            s.columns[k] = UserColumn {
+                device: Some(device),
+                side: Some(side),
+                user: if pick_sides {
+                    None
+                } else {
+                    users.get(k).cloned().flatten()
+                },
+                stage: if pick_sides {
+                    UserStage::Sides
+                } else {
+                    UserStage::START
+                },
+            };
+        }
+        s
+    }
+
+    fn from_pickup_return(seats: &[(Device, usize)], joined: &[Device]) -> Self {
+        if !seats.is_empty() {
+            return Self::from_seats(seats, &[], true);
+        }
+        Self::pickup(joined.first().copied().unwrap_or(Device::Keyboard))
+    }
+
+    fn has_device(&self, device: Device) -> bool {
+        self.columns.iter().any(|c| c.device == Some(device))
+    }
+
+    fn column_of(&self, device: Device) -> Option<usize> {
+        self.columns.iter().position(|c| c.device == Some(device))
+    }
+
+    fn side_count(&self, side: usize, except_col: Option<usize>) -> usize {
+        self.columns
+            .iter()
+            .enumerate()
+            .filter(|&(k, c)| Some(k) != except_col && c.device.is_some() && c.side == Some(side))
+            .count()
+    }
+
+    /// True once at least one controller has joined and every active column is
+    /// in [`UserStage::Ready`] (`FUN_00298210`).
+    pub(crate) fn all_ready(&self) -> bool {
+        let mut any = false;
+        for col in &self.columns {
+            if col.device.is_some() {
+                any = true;
+                if col.stage != UserStage::Ready {
+                    return false;
+                }
+            }
+        }
+        any
+    }
+
+    fn seat_index_of(&self, col: usize) -> Option<usize> {
+        let mut idx = 0usize;
+        for (k, c) in self.columns.iter().enumerate() {
+            if c.device.is_some() && c.side.is_some() {
+                if k == col {
+                    return Some(idx);
+                }
+                idx += 1;
+            }
+        }
+        None
+    }
+
+    /// Mirrors seated columns into `setup.seats` and `setup.users`.
+    fn sync_to(&self, setup: &mut MatchSetup) {
+        setup.seats.clear();
+        setup.users.clear();
+        for col in &self.columns {
+            if let (Some(device), Some(side)) = (col.device, col.side) {
+                setup.seats.push((device, side));
+                setup.users.push(col.user.clone());
+            }
+        }
+    }
 }
 
 /// Difficulty's rows top to bottom (`FUN_00284280` registers elements 17,
@@ -764,7 +892,7 @@ impl Default for Menus {
             controller_view: 0,
             layouts_before: None,
             unlock_asked: false,
-            user_stages: Vec::new(),
+            user_setup: Default::default(),
             team_screen: Default::default(),
             players: Default::default(),
             crew_pick: Default::default(),
@@ -1109,6 +1237,9 @@ fn spawn_menu(
     restore_return_page(&mut menus);
     if returned == Some(Page::ChooseTeam) && menus.top().0 == Page::ChooseTeam {
         begin_choose_team(&mut menus, &setup, &disc, &save.story);
+    }
+    if returned == Some(Page::Sides) && menus.top().0 == Page::Sides {
+        menus.user_setup = UserSetup::from_pickup_return(&setup.seats, &menus.joined);
     }
     commands.spawn((
         Camera2d,
@@ -1810,7 +1941,7 @@ fn navigate(
     }
     // The original User Setup checker owns face buttons while L1 is held.
     // Keep each controller's rolling code independent of the other people.
-    if page == Page::Users {
+    if matches!(page, Page::Sides | Page::Users) {
         let mut consumed = false;
         let mode = user_setup_cheat_mode(
             menus.school_user_setup,
@@ -1818,7 +1949,7 @@ fn navigate(
             setup.watch,
         );
         for &device in &devices {
-            if !user_seat_ready(&setup.seats, &menus.user_stages, device) {
+            if !user_seat_ready(&menus.user_setup, device) {
                 cheat_entries.0.remove(&device);
                 continue;
             }
@@ -1888,31 +2019,17 @@ fn navigate(
     } else {
         cheat_entries.0.clear();
     }
-    if page == Page::Sides {
-        // Each controller moves its own column's side: up (or left) to
-        // AWAY, down (or right) to HOME, back to none (`FUN_00245b88`
-        // state 10: the chooser's nodes 0x38, 0x39, 0x3a).
-        // A controller that has not joined joins on START (or Cross),
-        // its column turning to the chooser.
-        let mut joining = false;
-        for &d in &devices {
-            if !menus.joined.contains(&d) {
-                if input.confirm_of(d) {
-                    menus.joined.push(d);
-                    joining = true;
-                }
-                continue;
-            }
-            let step = input.step_of(d) + input.vertical_of(d);
-            if step != 0 {
-                move_seat(&mut setup.seats, d, step.signum());
-            }
-        }
-        if !joining && input.confirm() && !setup.seats.is_empty() {
-            begin_names(&mut menus, &mut setup);
-        } else if input.back() {
-            menus.stack.pop();
-        }
+    if matches!(page, Page::Sides | Page::Users) {
+        user_setup_navigate(
+            &input,
+            &mut menus,
+            &mut setup,
+            &mut save,
+            &disc,
+            &mut typing,
+            &mut cheats,
+            &devices,
+        );
         return;
     }
     if page == Page::StoryCrew {
@@ -2001,19 +2118,6 @@ fn navigate(
             }
             PlayersOutcome::Picking => {}
         }
-        return;
-    }
-    if page == Page::Users {
-        users_navigate(
-            &input,
-            &mut menus,
-            &mut setup,
-            &mut save,
-            &disc,
-            &mut typing,
-            &mut message,
-            &mut cheats,
-        );
         return;
     }
     let count = items(
@@ -3178,9 +3282,8 @@ fn navigate(
                     // The owner's column opens on the chooser with no side
                     // picked, the icon between AWAY and HOME
                     // (`FUN_002979a8`: state 10; the others state 1).
-                    setup.seats.clear();
-                    menus.joined = vec![input.confirmed_by().unwrap_or(Device::Keyboard)];
-                    menus.push(Page::Sides, 0);
+                    let owner = input.confirmed_by().unwrap_or(Device::Keyboard);
+                    begin_user_setup_sides(&mut menus, &mut setup, owner);
                 }
             }
         }
@@ -3534,6 +3637,7 @@ fn exit_to_main(
     menus.rules_before = None;
     menus.league_user_setup = false;
     menus.school_user_setup = false;
+    menus.user_setup = UserSetup::default();
     menus.naming = None;
     menus.data_ask = None;
     menus.reward_ask = None;
@@ -3770,7 +3874,8 @@ fn restore_records(mut menus: ResMut<Menus>, mut disc: ResMut<Disc>, save: Res<s
 }
 
 /// A name typed on the name page: added to the users and given to the
-/// seat (or the reason it can't be).
+/// seat when confirmed, or cancelled back to the name prompt on Esc/Circle
+/// (`typing.confirmed == false`).
 fn commit_name(
     typing: Res<Typing>,
     mut menus: ResMut<Menus>,
@@ -3782,16 +3887,58 @@ fn commit_name(
     if !typing.ended {
         return;
     }
-    let Some(k) = menus.naming.take() else {
+    let Some(col) = menus.naming.take() else {
         return;
     };
+    commit_user_name(
+        col,
+        typing.confirmed,
+        &mut menus,
+        &mut save,
+        &mut setup,
+        &mut message,
+        look.as_deref(),
+    );
+}
+
+fn commit_user_name(
+    col: usize,
+    confirmed: bool,
+    menus: &mut Menus,
+    save: &mut story::Save,
+    setup: &mut MatchSetup,
+    message: &mut Message,
+    look: Option<&Look>,
+) {
     let mut name = std::mem::take(&mut menus.new_name);
+    if !confirmed {
+        let has_saved = !saved_names_for_col(&save.story, &menus.user_setup, col).is_empty();
+        if let Some(c) = menus.user_setup.columns.get_mut(col) {
+            c.stage = if has_saved {
+                UserStage::Pick { at: 0, first: 0 }
+            } else {
+                UserStage::START
+            };
+        }
+        return;
+    }
     // DONE over the keyboard's default keeps it ("PLAYER%1d").
     if name.trim().is_empty() {
-        name = crate::users::default_name(look.as_deref(), k);
+        name = crate::users::default_name(look, col);
     }
-    let stage = match crate::highscores::name_seat(&mut save.story, &mut setup, k, &name) {
+    menus.user_setup.sync_to(setup);
+    let seat_idx = menus.user_setup.seat_index_of(col).unwrap_or(col);
+    let stage = match crate::highscores::name_seat(&mut save.story, setup, seat_idx, &name) {
         Ok(()) => {
+            if let Some(c) = menus.user_setup.columns.get_mut(col) {
+                c.user = setup
+                    .users
+                    .get(seat_idx)
+                    .cloned()
+                    .flatten()
+                    .or_else(|| Some(name.trim().to_owned()));
+            }
+            menus.user_setup.sync_to(setup);
             save.store();
             message.0 = format!("Welcome, {}", name.trim());
             UserStage::Named
@@ -3802,8 +3949,8 @@ fn commit_name(
             UserStage::START
         }
     };
-    if let Some(s) = menus.user_stages.get_mut(k) {
-        *s = stage;
+    if let Some(c) = menus.user_setup.columns.get_mut(col) {
+        c.stage = stage;
     }
 }
 
@@ -3869,7 +4016,7 @@ fn apply_loaded_story(world: &mut World, data: street_sim::story::Story) {
     {
         let mut menus = world.resource_mut::<Menus>();
         menus.data_deleted = false;
-        menus.user_stages.clear();
+        menus.user_setup = UserSetup::default();
     }
     *world.resource_mut::<ballers::Editing>() = Default::default();
     *world.resource_mut::<teams::TeamEditing>() = Default::default();
@@ -4210,8 +4357,10 @@ fn moves_panel(
     }
 }
 
-/// Moves a controller one step between Away (-1), CPU (0) and Home (+1).
-/// Joining takes the next number (1P..4P) while there is one free.
+/// Moves a controller one step between Away (-1), CPU (0) and Home (+1),
+/// enforcing at most [`MAX_PER_SIDE`] (2) controllers per side
+/// (`FUN_00298210`, `FUN_002487c0`).
+#[cfg(test)]
 fn move_seat(seats: &mut Vec<(Device, usize)>, device: Device, step: i32) {
     let at = seats.iter().position(|&(d, _)| d == device);
     let now = at.map_or(0, |k| if seats[k].1 == 0 { 1 } else { -1 });
@@ -4220,11 +4369,22 @@ fn move_seat(seats: &mut Vec<(Device, usize)>, device: Device, step: i32) {
         (Some(k), 0) => {
             seats.remove(k);
         }
-        (Some(k), side) => seats[k].1 = usize::from(side < 0),
+        (Some(k), side) => {
+            let target = usize::from(side < 0);
+            let on_side = seats
+                .iter()
+                .filter(|&&(d, s)| d != device && s == target)
+                .count();
+            if on_side < MAX_PER_SIDE {
+                seats[k].1 = target;
+            }
+        }
         (None, 0) => {}
         (None, side) => {
-            if seats.len() < MAX_SEATS {
-                seats.push((device, usize::from(side < 0)));
+            let target = usize::from(side < 0);
+            let on_side = seats.iter().filter(|&&(_, s)| s == target).count();
+            if seats.len() < crate::controls::MAX_SEATS && on_side < MAX_PER_SIDE {
+                seats.push((device, target));
             }
         }
     }
@@ -6259,7 +6419,7 @@ fn draw(
             // `FUN_002979a8`: `main_help.txt` 14 for Pick Up games, 13 for
             // the other modes; "Enter cheat codes now." (`entername.txt`
             // 44) once every column is ready (`FUN_00298210`).
-            let (file, index) = if page == Page::Users && all_ready(&menus, &setup) {
+            let (file, index) = if menus.user_setup.all_ready() {
                 ("entername.txt", 44)
             } else if menus.league_user_setup || menus.school_user_setup {
                 ("main_help.txt", 13)
@@ -6548,7 +6708,7 @@ fn draw(
             ));
         }
         if let Some(screen) = fe.screen.as_deref() {
-            pieces.extend(crate::bracket_view::page_pieces(
+            pieces.extend(crate::bracket_view::page_pieces_at(
                 page,
                 cursor,
                 look,
@@ -6557,6 +6717,7 @@ fn draw(
                 screen,
                 &save.story,
                 &disc,
+                ticks,
             ));
         }
         if matches!(base, Page::Layouts) {
@@ -6611,14 +6772,13 @@ fn draw(
                         },
                     )
                 });
-            let columns = user_columns(page, &menus, &setup, &save.story, typed.as_ref());
-            let lit = (page == Page::Users).then_some(cursor);
-            pieces.extend(crate::users::pieces(
+            let (columns, lit) = user_columns(&menus, &save.story, typed.as_ref());
+            pieces.extend(crate::users::pieces_lit(
                 look,
                 &mut fe.labels,
                 &mut fe.images,
                 &columns,
-                lit,
+                &lit,
                 ticks,
             ));
         }
@@ -9064,34 +9224,34 @@ fn begin_story_players(
     menus.players = screen;
 }
 
-/// User Setup's name states for the seats chosen: every column asks
-/// "Enter Name" first (`FUN_00245b88`, state 10's X).
+/// Pick Up User Setup (`FUN_002979a8`): owner opens in state 10 (side chooser)
+/// in column 0, other connected controllers start Idle and join independently.
+fn begin_user_setup_sides(menus: &mut Menus, setup: &mut MatchSetup, owner: Device) {
+    setup.seats.clear();
+    setup.users.clear();
+    menus.joined = vec![owner];
+    menus.user_setup = UserSetup::pickup(owner);
+    menus.push(Page::Sides, 0);
+}
+
+/// User Setup's name states for single-player modes (League Challenge, Street
+/// School): the seated controller opens directly on "Enter Name" (state 2).
 fn begin_names(menus: &mut Menus, setup: &mut MatchSetup) {
     let n = setup.seats.len();
     setup.users.resize(n, None);
-    menus.user_stages = vec![UserStage::START; n];
+    menus.user_setup = UserSetup::from_seats(&setup.seats, &[], false);
     menus.push(Page::Users, 0);
 }
 
-/// Whether every column is ready (`FUN_00298210`: then each shows
-/// "Continue" and the help line changes).
-fn all_ready(menus: &Menus, setup: &MatchSetup) -> bool {
-    !setup.seats.is_empty()
-        && menus.user_stages.len() >= setup.seats.len()
-        && menus.user_stages[..setup.seats.len()]
-            .iter()
-            .all(|&s| s == UserStage::Ready)
-}
-
-/// The saved names seat `k` may pick: every user's, except names the
-/// other seats hold.
-fn saved_names(story: &story::Story, setup: &MatchSetup, k: usize) -> Vec<String> {
-    let taken: Vec<&String> = setup
-        .users
+/// The saved names column `col` may pick: every user's, except names held by
+/// the other active columns.
+fn saved_names_for_col(story: &story::Story, user_setup: &UserSetup, col: usize) -> Vec<String> {
+    let taken: Vec<&String> = user_setup
+        .columns
         .iter()
         .enumerate()
-        .filter(|&(j, u)| j != k && u.is_some())
-        .filter_map(|(_, u)| u.as_ref())
+        .filter(|&(j, c)| j != col && c.device.is_some())
+        .filter_map(|(_, c)| c.user.as_ref())
         .collect();
     story
         .records
@@ -9118,133 +9278,242 @@ fn user_setup_cheat_mode(school_user_setup: bool, league_user_setup: bool, watch
     }
 }
 
-/// Only seated controllers whose User Setup column is `Ready` may enter cheats.
-fn user_seat_ready(seats: &[(Device, usize)], stages: &[UserStage], device: Device) -> bool {
-    seats
-        .iter()
-        .position(|&(d, _)| d == device)
-        .and_then(|k| stages.get(k))
-        .is_some_and(|&s| s == UserStage::Ready)
+/// Only joined controllers whose User Setup column is `Ready` may enter cheats.
+fn user_seat_ready(user_setup: &UserSetup, device: Device) -> bool {
+    user_setup
+        .column_of(device)
+        .is_some_and(|k| user_setup.columns[k].stage == UserStage::Ready)
 }
 
-/// The keyboard opens for seat `k`, its cursor on DONE over the default
+/// The keyboard opens for column `col`, its cursor on DONE over the default
 /// name (`FUN_0023c7b8`).
-fn begin_typing(menus: &mut Menus, typing: &mut Typing, k: usize) {
-    menus.naming = Some(k);
+fn begin_typing(menus: &mut Menus, typing: &mut Typing, col: usize) {
+    menus.naming = Some(col);
     menus.new_name.clear();
     typing.field = Some(Field::UserName);
     typing.key = (crate::typing::NAME_KEYBOARD.len() - 1, 0);
-    if let Some(s) = menus.user_stages.get_mut(k) {
-        *s = UserStage::Typing;
+    if let Some(c) = menus.user_setup.columns.get_mut(col) {
+        c.stage = UserStage::Typing;
     }
 }
 
-/// User Setup's keys: the highlighted column answers up, down, confirm and
-/// back as the original's column widget does (`FUN_00245b88`); left and
-/// right move between columns (the rewrite's own, where the original's
-/// columns each answer only their controller).
+/// Per-controller input snapshot for one tick of simultaneous User Setup.
+#[derive(Clone, Copy, Debug, Default)]
+struct UserPress {
+    step: i32,
+    vert: i32,
+    confirm: bool,
+    back: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UserSetupOutcome {
+    Active,
+    Advance,
+    Leave,
+}
+
+/// Simultaneous per-controller User Setup transition (`FUN_00245b88`,
+/// `FUN_00298210`, `FUN_00297c40`): each joined controller drives only its own
+/// column; unjoined controllers join an empty column on Confirm in Pick Up
+/// mode; at most [`MAX_PER_SIDE`] (2) controllers may occupy each side.
+fn step_user_setup(
+    menus: &mut Menus,
+    setup: &mut MatchSetup,
+    story: &story::Story,
+    typing: &mut Typing,
+    presses: &[(Device, UserPress)],
+) -> UserSetupOutcome {
+    let ready_before = menus.user_setup.all_ready();
+    let pick_sides = menus.user_setup.pick_sides;
+    let mut advance = false;
+    let mut leave = false;
+
+    for &(device, p) in presses {
+        let Some(k) = menus.user_setup.column_of(device) else {
+            if pick_sides && p.confirm {
+                if let Some(free) = menus
+                    .user_setup
+                    .columns
+                    .iter()
+                    .position(|c| c.device.is_none())
+                {
+                    menus.user_setup.columns[free] = UserColumn {
+                        device: Some(device),
+                        side: None,
+                        user: None,
+                        stage: UserStage::Sides,
+                    };
+                    if !menus.joined.contains(&device) {
+                        menus.joined.push(device);
+                    }
+                }
+            } else if p.back && !menus.user_setup.columns.iter().any(|c| c.device.is_some()) {
+                leave = true;
+            }
+            continue;
+        };
+
+        let stage = menus.user_setup.columns[k].stage;
+        match stage {
+            UserStage::Idle => {}
+            UserStage::Sides => {
+                let move_dir = p.step + p.vert;
+                if move_dir != 0 {
+                    let now = match menus.user_setup.columns[k].side {
+                        Some(1) => -1,
+                        Some(_) => 1,
+                        None => 0,
+                    };
+                    let next = (now + move_dir.signum()).clamp(-1, 1);
+                    if next == 0 {
+                        menus.user_setup.columns[k].side = None;
+                    } else {
+                        let target = usize::from(next < 0);
+                        if menus.user_setup.side_count(target, Some(k)) < MAX_PER_SIDE {
+                            menus.user_setup.columns[k].side = Some(target);
+                        } else {
+                            menus.cue = Some(crate::audio::cue::MENU_REFUSE);
+                        }
+                    }
+                } else if p.confirm {
+                    if menus.user_setup.columns[k].side.is_some() {
+                        menus.user_setup.columns[k].stage = UserStage::START;
+                    } else {
+                        // X on the hidden middle row (`FUN_00245b88` -> sound 6).
+                        menus.cue = Some(crate::audio::cue::MENU_REFUSE);
+                    }
+                } else if p.back {
+                    // State 13 (`FUN_00298210`): back out of User Setup.
+                    leave = true;
+                }
+            }
+            UserStage::Ask { yes } => {
+                if p.vert != 0 {
+                    menus.user_setup.columns[k].stage = UserStage::Ask { yes: !yes };
+                } else if p.confirm {
+                    if !yes {
+                        menus.user_setup.columns[k].user = None;
+                        menus.user_setup.columns[k].stage = UserStage::Guest;
+                    } else {
+                        let names = saved_names_for_col(story, &menus.user_setup, k);
+                        if names.is_empty() {
+                            if menus.naming.is_none() {
+                                begin_typing(menus, typing, k);
+                            }
+                        } else {
+                            menus.user_setup.columns[k].stage = UserStage::Pick { at: 0, first: 0 };
+                        }
+                    }
+                } else if p.back {
+                    menus.user_setup.columns[k].user = None;
+                    if pick_sides {
+                        menus.user_setup.columns[k].stage = UserStage::Sides;
+                    } else {
+                        leave = true;
+                    }
+                }
+            }
+            UserStage::Pick { at, first } => {
+                let names = saved_names_for_col(story, &menus.user_setup, k);
+                let rows = names.len() + 1;
+                let (mut at, first) = clamp_pick(at, first, rows);
+                if p.vert < 0 && at > 0 {
+                    at -= 1;
+                }
+                if p.vert > 0 && at + 1 < rows {
+                    at += 1;
+                }
+                let (at, first) = clamp_pick(at, first, rows);
+                menus.user_setup.columns[k].stage = UserStage::Pick { at, first };
+                if p.confirm {
+                    if at == 0 {
+                        if menus.naming.is_none() {
+                            begin_typing(menus, typing, k);
+                        }
+                    } else {
+                        menus.user_setup.columns[k].user = Some(names[at - 1].clone());
+                        menus.user_setup.columns[k].stage = UserStage::Named;
+                    }
+                } else if p.back {
+                    menus.user_setup.columns[k].stage = UserStage::START;
+                }
+            }
+            UserStage::Typing => {}
+            UserStage::Named | UserStage::Guest => {
+                if p.confirm {
+                    menus.user_setup.columns[k].stage = UserStage::Ready;
+                } else if p.back {
+                    menus.user_setup.columns[k].user = None;
+                    menus.user_setup.columns[k].stage = UserStage::START;
+                }
+            }
+            UserStage::Ready => {
+                if p.confirm && ready_before {
+                    advance = true;
+                } else if p.back {
+                    menus.user_setup.columns[k].stage =
+                        if menus.user_setup.columns[k].user.is_some() {
+                            UserStage::Named
+                        } else {
+                            UserStage::Guest
+                        };
+                }
+            }
+        }
+    }
+
+    menus.user_setup.sync_to(setup);
+
+    if leave {
+        UserSetupOutcome::Leave
+    } else if advance && menus.user_setup.all_ready() {
+        UserSetupOutcome::Advance
+    } else {
+        UserSetupOutcome::Active
+    }
+}
+
+/// Simultaneous per-controller User Setup navigation (`Page::Sides` and
+/// `Page::Users`).
 #[allow(clippy::too_many_arguments)]
-fn users_navigate(
+fn user_setup_navigate(
     input: &MenuInput,
     menus: &mut Menus,
     setup: &mut MatchSetup,
     save: &mut story::Save,
     disc: &Disc,
     typing: &mut Typing,
-    _message: &mut Message,
     cheats: &mut crate::cheats::Settings,
+    devices: &[Device],
 ) {
-    let n = setup.seats.len();
-    if setup.users.len() < n {
-        setup.users.resize(n, None);
-    }
-    if menus.user_stages.len() != n {
-        menus.user_stages.resize(n, UserStage::START);
-    }
-    let cursor = menus.top().1.min(n.saturating_sub(1));
-    *menus.cursor() = cursor;
-    let step = i32::from(input.right()) - i32::from(input.left());
-    if step != 0 && n > 1 {
-        *menus.cursor() = (cursor as i32 + step).rem_euclid(n as i32) as usize;
-        return;
-    }
-    let Some(stage) = menus.user_stages.get(cursor).copied() else {
-        if input.back() {
+    let presses: Vec<(Device, UserPress)> = devices
+        .iter()
+        .copied()
+        .map(|d| {
+            (
+                d,
+                UserPress {
+                    step: input.step_of(d),
+                    vert: input.vertical_of(d),
+                    confirm: input.confirm_of(d),
+                    back: input.back_of(d),
+                },
+            )
+        })
+        .collect();
+    match step_user_setup(menus, setup, &save.story, typing, &presses) {
+        UserSetupOutcome::Advance => after_user_setup(menus, setup, save, disc),
+        UserSetupOutcome::Leave => {
+            cheats.reset();
+            menus.league_user_setup = false;
+            menus.school_user_setup = false;
+            menus.user_setup = UserSetup::default();
+            setup.seats.clear();
+            setup.users.clear();
             menus.stack.pop();
         }
-        return;
-    };
-    let names = saved_names(&save.story, setup, cursor);
-    let (up, down, confirm, back) = (input.up(), input.down(), input.confirm(), input.back());
-    let ready_now = all_ready(menus, setup);
-    match stage {
-        UserStage::Ask { yes } => {
-            if up || down {
-                menus.user_stages[cursor] = UserStage::Ask { yes: !yes };
-            }
-            if confirm {
-                if !yes {
-                    setup.users[cursor] = None;
-                    menus.user_stages[cursor] = UserStage::Guest;
-                } else if names.is_empty() {
-                    begin_typing(menus, typing, cursor);
-                } else {
-                    menus.user_stages[cursor] = UserStage::Pick { at: 0, first: 0 };
-                }
-            } else if back {
-                // Back to the side chooser (the original's state 10).
-                cheats.reset();
-                menus.league_user_setup = false;
-                menus.school_user_setup = false;
-                menus.stack.pop();
-            }
-        }
-        UserStage::Pick { at, first } => {
-            let rows = names.len() + 1;
-            let (mut at, first) = clamp_pick(at, first, rows);
-            if up && at > 0 {
-                at -= 1;
-            }
-            if down && at + 1 < rows {
-                at += 1;
-            }
-            let (at, first) = clamp_pick(at, first, rows);
-            menus.user_stages[cursor] = UserStage::Pick { at, first };
-            if confirm {
-                if at == 0 {
-                    begin_typing(menus, typing, cursor);
-                } else {
-                    setup.users[cursor] = Some(names[at - 1].clone());
-                    menus.user_stages[cursor] = UserStage::Named;
-                }
-            } else if back {
-                menus.user_stages[cursor] = UserStage::START;
-            }
-        }
-        UserStage::Typing => {}
-        UserStage::Named | UserStage::Guest => {
-            if confirm {
-                menus.user_stages[cursor] = UserStage::Ready;
-                // On to the next column still to answer.
-                if let Some(next) = (0..n).find(|&k| menus.user_stages[k] != UserStage::Ready) {
-                    *menus.cursor() = next;
-                }
-            } else if back {
-                setup.users[cursor] = None;
-                menus.user_stages[cursor] = UserStage::START;
-            }
-        }
-        UserStage::Ready => {
-            if confirm && ready_now {
-                after_user_setup(menus, setup, save, disc);
-            } else if back {
-                menus.user_stages[cursor] = if setup.users[cursor].is_some() {
-                    UserStage::Named
-                } else {
-                    UserStage::Guest
-                };
-            }
-        }
+        UserSetupOutcome::Active => {}
     }
 }
 
@@ -9273,6 +9542,7 @@ fn after_user_setup(
     save: &mut story::Save,
     disc: &Disc,
 ) {
+    menus.user_setup.sync_to(setup);
     if menus.school_user_setup {
         menus.school_user_setup = false;
         crate::school::begin_for_setup(&mut save.story, setup);
@@ -9293,69 +9563,66 @@ fn after_user_setup(
     menus.push(Page::ChooseTeam, 0);
 }
 
-/// The four columns as the page shows them: on Choose Sides every
-/// controller's side chooser (a plugged controller that has not picked
-/// reads "Press START"), on the name page each seat's state; empty ports
-/// past them.
+/// The four User Setup columns and their per-column active (`lit`) flags:
+/// each joined column renders its own stage simultaneously, unjoined connected
+/// controllers show "Press START" in Pick Up mode, and unused ports show the
+/// empty-port message.
 fn user_columns<'a>(
-    page: Page,
     menus: &'a Menus,
-    setup: &'a MatchSetup,
     story: &'a story::Story,
     typed: Option<&'a (usize, crate::users::Typed<'a>)>,
-) -> Vec<crate::users::Column<'a>> {
+) -> (Vec<crate::users::Column<'a>>, [bool; 4]) {
     use crate::users::Column;
-    let go = all_ready(menus, setup);
-    (0..crate::users::COLUMNS.len())
+    let go = menus.user_setup.all_ready();
+    let mut unjoined = menus
+        .devices
+        .iter()
+        .copied()
+        .filter(|d| !menus.user_setup.has_device(*d));
+    let mut lit = [false; 4];
+    let columns = (0..crate::users::COLUMNS.len())
         .map(|k| {
-            if page == Page::Sides {
-                let Some(&device) = menus.devices.get(k) else {
-                    return Column::Empty { port: k + 1 };
-                };
-                match setup.seats.iter().find(|&&(d, _)| d == device) {
-                    Some(&(_, side)) => Column::Sides { side: Some(side) },
-                    None if menus.joined.contains(&device) => Column::Sides { side: None },
-                    None => Column::Idle,
+            let col = &menus.user_setup.columns[k];
+            if col.device.is_none() {
+                if menus.user_setup.pick_sides && unjoined.next().is_some() {
+                    return Column::Idle;
                 }
-            } else {
-                let Some(&(_, side)) = setup.seats.get(k) else {
-                    return Column::Empty { port: k + 1 };
-                };
-                let stage = menus
-                    .user_stages
-                    .get(k)
-                    .copied()
-                    .unwrap_or(UserStage::START);
-                match stage {
-                    UserStage::Ask { yes } => Column::Ask { yes },
-                    UserStage::Pick { at, first } => {
-                        let names = saved_names(story, setup, k);
-                        let (at, first) = clamp_pick(at, first, names.len() + 1);
-                        Column::Pick { names, at, first }
-                    }
-                    UserStage::Typing => match typed {
-                        Some((seat, t)) if *seat == k => Column::Typing(t),
-                        _ => Column::Ask { yes: true },
-                    },
-                    UserStage::Named => setup
-                        .users
-                        .get(k)
-                        .cloned()
-                        .flatten()
-                        .and_then(|n| story.records.user(&n))
-                        .and_then(|i| story.records.users.get(i))
-                        .map_or(Column::Guest, Column::Named),
-                    UserStage::Guest => Column::Guest,
-                    UserStage::Ready => Column::Ready { side, go },
+                return Column::Empty { port: k + 1 };
+            }
+            lit[k] = true;
+            match col.stage {
+                UserStage::Idle => Column::Idle,
+                UserStage::Sides => Column::Sides { side: col.side },
+                UserStage::Ask { yes } => Column::Ask { yes },
+                UserStage::Pick { at, first } => {
+                    let names = saved_names_for_col(story, &menus.user_setup, k);
+                    let (at, first) = clamp_pick(at, first, names.len() + 1);
+                    Column::Pick { names, at, first }
                 }
+                UserStage::Typing => match typed {
+                    Some((seat, t)) if *seat == k => Column::Typing(t),
+                    _ => Column::Ask { yes: true },
+                },
+                UserStage::Named => col
+                    .user
+                    .as_deref()
+                    .and_then(|n| story.records.user(n))
+                    .and_then(|i| story.records.users.get(i))
+                    .map_or(Column::Guest, Column::Named),
+                UserStage::Guest => Column::Guest,
+                UserStage::Ready => Column::Ready {
+                    side: col.side.unwrap_or(0),
+                    go,
+                },
             }
         })
-        .collect()
+        .collect();
+    (columns, lit)
 }
 
-/// Drops disconnected devices from `setup.seats` and removes their aligned
-/// entries (plus any stale trailing entries) from `setup.users` and
-/// `menus.user_stages`, remapping or clearing `menus.naming` / `typing.field`.
+/// Drops disconnected devices from `setup.seats`, `setup.users`, and
+/// `menus.user_setup`, clearing `menus.naming` / `typing.field` if the naming
+/// column disconnected.
 fn prune_disconnected_seats(
     setup: &mut MatchSetup,
     menus: &mut Menus,
@@ -9379,20 +9646,29 @@ fn prune_disconnected_seats(
         u += 1;
         keep
     });
-    let mut s = 0;
-    menus.user_stages.retain(|_| {
-        let keep = kept.get(s).copied().unwrap_or(false);
-        s += 1;
-        keep
-    });
-    if let Some(k) = menus.naming {
-        if kept.get(k).copied().unwrap_or(false) {
-            menus.naming = Some(kept[..k].iter().filter(|&&b| b).count());
-        } else {
-            menus.naming = None;
-            if typing.field == Some(Field::UserName) {
-                typing.field = None;
+    for (k, col) in menus.user_setup.columns.iter_mut().enumerate() {
+        if let Some(d) = col.device
+            && !devices.contains(&d)
+        {
+            *col = UserColumn::default();
+            if menus.naming == Some(k) {
+                menus.naming = None;
+                if typing.field == Some(Field::UserName) {
+                    typing.field = None;
+                }
             }
+        }
+    }
+    if let Some(k) = menus.naming
+        && menus
+            .user_setup
+            .columns
+            .get(k)
+            .is_none_or(|c| c.device.is_none())
+    {
+        menus.naming = None;
+        if typing.field == Some(Field::UserName) {
+            typing.field = None;
         }
     }
 }
@@ -10409,10 +10685,12 @@ mod tests {
         move_seat(&mut seats, Device::Keyboard, -1); // to Away
         move_seat(&mut seats, pad(1), 1); // pad 1 to Home
         assert_eq!(seats, vec![(Device::Keyboard, 1), (pad(1), 0)]);
-        for n in 2..=4 {
-            move_seat(&mut seats, pad(n), 1);
-        }
-        assert_eq!(seats.len(), MAX_SEATS, "a fifth waits for a free seat");
+        move_seat(&mut seats, pad(2), 1); // 2nd Home allowed
+        move_seat(&mut seats, pad(3), 1); // 3rd Home blocked (max 2 per side)
+        assert_eq!(seats.iter().filter(|&&(_, s)| s == 0).count(), MAX_PER_SIDE);
+        move_seat(&mut seats, pad(3), -1); // 2nd Away allowed
+        move_seat(&mut seats, pad(4), -1); // 5th blocked (4 total / 2 per side)
+        assert_eq!(seats.len(), crate::controls::MAX_SEATS);
         move_seat(&mut seats, Device::Keyboard, 1); // Away to CPU
         assert_eq!(seats[0], (pad(1), 0));
     }
@@ -11025,23 +11303,15 @@ mod tests {
                 .is_none()
         );
 
-        // Cheat chords are only accepted once the controller's seat is Ready.
-        let seats = [(Device::Keyboard, 0)];
-        assert!(!user_seat_ready(
-            &seats,
-            &[UserStage::START],
-            Device::Keyboard
-        ));
-        assert!(!user_seat_ready(
-            &seats,
-            &[UserStage::Pick { at: 0, first: 0 }],
-            Device::Keyboard
-        ));
-        assert!(user_seat_ready(
-            &seats,
-            &[UserStage::Ready],
-            Device::Keyboard
-        ));
+        // Cheat chords are only accepted once the controller's column is Ready.
+        let mut us = UserSetup::pickup(Device::Keyboard);
+        us.columns[0].side = Some(0);
+        us.columns[0].stage = UserStage::START;
+        assert!(!user_seat_ready(&us, Device::Keyboard));
+        us.columns[0].stage = UserStage::Pick { at: 0, first: 0 };
+        assert!(!user_seat_ready(&us, Device::Keyboard));
+        us.columns[0].stage = UserStage::Ready;
+        assert!(user_seat_ready(&us, Device::Keyboard));
     }
 
     #[test]
@@ -11099,7 +11369,25 @@ mod tests {
             actor_order: false,
         };
         let mut menus = Menus {
-            user_stages: vec![UserStage::Ready, UserStage::Typing, UserStage::Ready],
+            user_setup: UserSetup {
+                columns: [
+                    UserColumn {
+                        device: Some(Device::Pad(pad)),
+                        side: Some(0),
+                        user: Some("P1".into()),
+                        stage: UserStage::Ready,
+                    },
+                    UserColumn {
+                        device: Some(Device::Keyboard),
+                        side: Some(1),
+                        user: Some("P2".into()),
+                        stage: UserStage::Typing,
+                    },
+                    UserColumn::default(),
+                    UserColumn::default(),
+                ],
+                pick_sides: true,
+            },
             naming: Some(1),
             ..Default::default()
         };
@@ -11110,14 +11398,15 @@ mod tests {
         prune_disconnected_seats(&mut setup, &mut menus, &mut typing, &[Device::Keyboard]);
         assert_eq!(setup.seats, vec![(Device::Keyboard, 1)]);
         assert_eq!(setup.users, vec![Some("P2".into())]);
-        assert_eq!(menus.user_stages, vec![UserStage::Typing]);
-        assert_eq!(menus.naming, Some(0));
+        assert!(menus.user_setup.columns[0].device.is_none());
+        assert_eq!(menus.user_setup.columns[1].stage, UserStage::Typing);
+        assert_eq!(menus.naming, Some(1));
         assert_eq!(typing.field, Some(Field::UserName));
 
         prune_disconnected_seats(&mut setup, &mut menus, &mut typing, &[]);
         assert!(setup.seats.is_empty());
         assert!(setup.users.is_empty());
-        assert!(menus.user_stages.is_empty());
+        assert!(menus.user_setup.columns.iter().all(|c| c.device.is_none()));
         assert_eq!(menus.naming, None);
         assert_eq!(typing.field, None);
     }
@@ -11420,5 +11709,1032 @@ mod tests {
         prune_player_devices(&mut menus, &[Device::Keyboard]);
         assert_eq!(menus.players.sides[0].people, vec![Device::Keyboard]);
         assert!(menus.players.sides[1].people.is_empty());
+    }
+
+    fn dummy_setup() -> MatchSetup {
+        MatchSetup {
+            teams: [0, 1],
+            lineups: [[0, 1, 2], [3, 4, 5]],
+            court: String::new(),
+            rules: street_sim::Rules::default(),
+            seed: 0,
+            demo: false,
+            watch: false,
+            seats: Vec::new(),
+            users: Vec::new(),
+            online: false,
+            actor_order: false,
+        }
+    }
+
+    #[test]
+    fn user_setup_simultaneous_multi_controller_columns_and_independent_ready_back() {
+        let pad1 = Device::Pad(Entity::from_raw_u32(10).unwrap());
+        let mut menus = Menus::default();
+        let mut setup = dummy_setup();
+        let mut story = street_sim::story::Story::default();
+        story.records.add_user("ACE").unwrap();
+        let mut typing = Typing::default();
+
+        begin_user_setup_sides(&mut menus, &mut setup, Device::Keyboard);
+        menus.devices = vec![Device::Keyboard, pad1];
+
+        // Frame 1: Keyboard moves to Home (+1) while unjoined pad1 presses Confirm to join col 1.
+        let out = step_user_setup(
+            &mut menus,
+            &mut setup,
+            &story,
+            &mut typing,
+            &[
+                (
+                    Device::Keyboard,
+                    UserPress {
+                        vert: 1,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    pad1,
+                    UserPress {
+                        confirm: true,
+                        ..Default::default()
+                    },
+                ),
+            ],
+        );
+        assert_eq!(out, UserSetupOutcome::Active);
+        assert_eq!(menus.user_setup.columns[0].side, Some(0));
+        assert_eq!(menus.user_setup.columns[0].stage, UserStage::Sides);
+        assert_eq!(menus.user_setup.columns[1].device, Some(pad1));
+        assert_eq!(menus.user_setup.columns[1].side, None);
+        assert_eq!(menus.user_setup.columns[1].stage, UserStage::Sides);
+
+        // Frame 2: Keyboard confirms Home -> Ask while pad1 moves to Away (-1) simultaneously.
+        let out = step_user_setup(
+            &mut menus,
+            &mut setup,
+            &story,
+            &mut typing,
+            &[
+                (
+                    Device::Keyboard,
+                    UserPress {
+                        confirm: true,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    pad1,
+                    UserPress {
+                        vert: -1,
+                        ..Default::default()
+                    },
+                ),
+            ],
+        );
+        assert_eq!(out, UserSetupOutcome::Active);
+        assert_eq!(
+            menus.user_setup.columns[0].stage,
+            UserStage::Ask { yes: true }
+        );
+        assert_eq!(menus.user_setup.columns[1].side, Some(1));
+        assert_eq!(menus.user_setup.columns[1].stage, UserStage::Sides);
+
+        // Verify per-column lit flags light both active columns simultaneously.
+        let (_, lit) = user_columns(&menus, &story, None);
+        assert_eq!(lit, [true, true, false, false]);
+
+        // Frame 3: Keyboard opens Pick (Yes) while pad1 advances Sides -> Ask simultaneously.
+        step_user_setup(
+            &mut menus,
+            &mut setup,
+            &story,
+            &mut typing,
+            &[
+                (
+                    Device::Keyboard,
+                    UserPress {
+                        confirm: true,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    pad1,
+                    UserPress {
+                        confirm: true,
+                        ..Default::default()
+                    },
+                ),
+            ],
+        );
+        assert_eq!(
+            menus.user_setup.columns[0].stage,
+            UserStage::Pick { at: 0, first: 0 }
+        );
+        assert_eq!(
+            menus.user_setup.columns[1].stage,
+            UserStage::Ask { yes: true }
+        );
+
+        // Frame 4: Keyboard selects "ACE" (down -> at 1), pad1 flips Ask to No (Guest).
+        step_user_setup(
+            &mut menus,
+            &mut setup,
+            &story,
+            &mut typing,
+            &[
+                (
+                    Device::Keyboard,
+                    UserPress {
+                        vert: 1,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    pad1,
+                    UserPress {
+                        vert: 1,
+                        ..Default::default()
+                    },
+                ),
+            ],
+        );
+        step_user_setup(
+            &mut menus,
+            &mut setup,
+            &story,
+            &mut typing,
+            &[
+                (
+                    Device::Keyboard,
+                    UserPress {
+                        confirm: true,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    pad1,
+                    UserPress {
+                        confirm: true,
+                        ..Default::default()
+                    },
+                ),
+            ],
+        );
+        assert_eq!(menus.user_setup.columns[0].stage, UserStage::Named);
+        assert_eq!(menus.user_setup.columns[0].user.as_deref(), Some("ACE"));
+        assert_eq!(menus.user_setup.columns[1].stage, UserStage::Guest);
+
+        // Keyboard readies first: not all_ready yet while pad1 is still Guest.
+        let out = step_user_setup(
+            &mut menus,
+            &mut setup,
+            &story,
+            &mut typing,
+            &[(
+                Device::Keyboard,
+                UserPress {
+                    confirm: true,
+                    ..Default::default()
+                },
+            )],
+        );
+        assert_eq!(out, UserSetupOutcome::Active);
+        assert_eq!(menus.user_setup.columns[0].stage, UserStage::Ready);
+        assert!(!menus.user_setup.all_ready());
+
+        // Pad1 readies -> now all_ready, does not skip Continue on the same press.
+        let out = step_user_setup(
+            &mut menus,
+            &mut setup,
+            &story,
+            &mut typing,
+            &[(
+                pad1,
+                UserPress {
+                    confirm: true,
+                    ..Default::default()
+                },
+            )],
+        );
+        assert_eq!(out, UserSetupOutcome::Active);
+        assert!(menus.user_setup.all_ready());
+
+        // Keyboard backs out independently: Keyboard unreadies to Named while pad1 stays Ready.
+        let out = step_user_setup(
+            &mut menus,
+            &mut setup,
+            &story,
+            &mut typing,
+            &[(
+                Device::Keyboard,
+                UserPress {
+                    back: true,
+                    ..Default::default()
+                },
+            )],
+        );
+        assert_eq!(out, UserSetupOutcome::Active);
+        assert_eq!(menus.user_setup.columns[0].stage, UserStage::Named);
+        assert_eq!(menus.user_setup.columns[1].stage, UserStage::Ready);
+        assert!(!menus.user_setup.all_ready());
+
+        // Keyboard re-readies, then Confirm advances User Setup with both seats & users synced.
+        step_user_setup(
+            &mut menus,
+            &mut setup,
+            &story,
+            &mut typing,
+            &[(
+                Device::Keyboard,
+                UserPress {
+                    confirm: true,
+                    ..Default::default()
+                },
+            )],
+        );
+        let out = step_user_setup(
+            &mut menus,
+            &mut setup,
+            &story,
+            &mut typing,
+            &[(
+                pad1,
+                UserPress {
+                    confirm: true,
+                    ..Default::default()
+                },
+            )],
+        );
+        assert_eq!(out, UserSetupOutcome::Advance);
+        assert_eq!(setup.seats, vec![(Device::Keyboard, 0), (pad1, 1)]);
+        assert_eq!(setup.users, vec![Some("ACE".into()), None]);
+    }
+
+    #[test]
+    fn user_setup_enforces_max_two_controllers_per_side() {
+        let p1 = Device::Pad(Entity::from_raw_u32(11).unwrap());
+        let p2 = Device::Pad(Entity::from_raw_u32(12).unwrap());
+        let p3 = Device::Pad(Entity::from_raw_u32(13).unwrap());
+        let mut menus = Menus::default();
+        let mut setup = dummy_setup();
+        let story = street_sim::story::Story::default();
+        let mut typing = Typing::default();
+
+        begin_user_setup_sides(&mut menus, &mut setup, Device::Keyboard);
+        // Join p1, p2, p3 into columns 1..=3.
+        step_user_setup(
+            &mut menus,
+            &mut setup,
+            &story,
+            &mut typing,
+            &[
+                (
+                    p1,
+                    UserPress {
+                        confirm: true,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    p2,
+                    UserPress {
+                        confirm: true,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    p3,
+                    UserPress {
+                        confirm: true,
+                        ..Default::default()
+                    },
+                ),
+            ],
+        );
+
+        // Keyboard and p1 move to Home (side 0), filling Home at MAX_PER_SIDE (2).
+        step_user_setup(
+            &mut menus,
+            &mut setup,
+            &story,
+            &mut typing,
+            &[
+                (
+                    Device::Keyboard,
+                    UserPress {
+                        vert: 1,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    p1,
+                    UserPress {
+                        vert: 1,
+                        ..Default::default()
+                    },
+                ),
+            ],
+        );
+        assert_eq!(menus.user_setup.side_count(0, None), 2);
+
+        // p2 attempts to move to Home (3rd on side 0) -> blocked with MENU_REFUSE, stays None.
+        menus.cue = None;
+        step_user_setup(
+            &mut menus,
+            &mut setup,
+            &story,
+            &mut typing,
+            &[(
+                p2,
+                UserPress {
+                    vert: 1,
+                    ..Default::default()
+                },
+            )],
+        );
+        assert_eq!(menus.user_setup.columns[2].side, None);
+        assert_eq!(menus.cue, Some(crate::audio::cue::MENU_REFUSE));
+
+        // p2 and p3 CAN take Away (side 1), reaching 2 Home + 2 Away.
+        step_user_setup(
+            &mut menus,
+            &mut setup,
+            &story,
+            &mut typing,
+            &[
+                (
+                    p2,
+                    UserPress {
+                        vert: -1,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    p3,
+                    UserPress {
+                        vert: -1,
+                        ..Default::default()
+                    },
+                ),
+            ],
+        );
+        assert_eq!(menus.user_setup.side_count(0, None), 2);
+        assert_eq!(menus.user_setup.side_count(1, None), 2);
+        assert_eq!(setup.seats.len(), 4);
+    }
+
+    #[test]
+    fn commit_user_name_cancel_returns_to_prompt_without_creating_default_user() {
+        let save_path = std::env::temp_dir().join(format!(
+            "street-game-cancel-name-{}.dat",
+            std::process::id()
+        ));
+        let _save_guard = TempFileGuard(save_path.clone());
+        let mut save = story::Save {
+            path: save_path,
+            story: street_sim::story::Story::default(),
+            last_error: None,
+        };
+        let mut setup = dummy_setup();
+        let mut menus = Menus::default();
+        let mut message = Message::default();
+
+        menus.user_setup = UserSetup::from_seats(&[(Device::Keyboard, 0)], &[], false);
+        menus.user_setup.columns[0].stage = UserStage::Typing;
+        menus.new_name = "DRAFT".into();
+
+        // Cancel with no saved users -> returns to Ask { yes: true }, no user created.
+        commit_user_name(
+            0,
+            false,
+            &mut menus,
+            &mut save,
+            &mut setup,
+            &mut message,
+            None,
+        );
+        assert_eq!(menus.user_setup.columns[0].stage, UserStage::START);
+        assert!(save.story.records.users.is_empty());
+        assert!(menus.user_setup.columns[0].user.is_none());
+        assert!(menus.new_name.is_empty());
+
+        // Cancel with existing saved user -> returns to Pick { at: 0, first: 0 }, still no "PLAYER1".
+        save.story.records.add_user("ACE").unwrap();
+        menus.user_setup.columns[0].stage = UserStage::Typing;
+        commit_user_name(
+            0,
+            false,
+            &mut menus,
+            &mut save,
+            &mut setup,
+            &mut message,
+            None,
+        );
+        assert_eq!(
+            menus.user_setup.columns[0].stage,
+            UserStage::Pick { at: 0, first: 0 }
+        );
+        assert_eq!(save.story.records.users.len(), 1);
+        assert_eq!(save.story.records.users[0].name, "ACE");
+
+        // Confirmed DONE over empty buffer creates default "PLAYER1" and enters Named.
+        menus.user_setup.columns[0].stage = UserStage::Typing;
+        commit_user_name(
+            0,
+            true,
+            &mut menus,
+            &mut save,
+            &mut setup,
+            &mut message,
+            None,
+        );
+        assert_eq!(menus.user_setup.columns[0].stage, UserStage::Named);
+        assert_eq!(menus.user_setup.columns[0].user.as_deref(), Some("PLAYER1"));
+        assert!(save.story.records.user("PLAYER1").is_some());
+    }
+
+    struct TempFileGuard(std::path::PathBuf);
+
+    impl Drop for TempFileGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    /// Minimal valid 18-sector ISO9660 image in a temp file backing a disc-free
+    /// `Disc`. Declare the returned `TempFileGuard` *before* any `App`/`World`
+    /// owning the `Disc` so the file handle closes before unlinking on Windows.
+    fn test_disc(
+        tag: &str,
+        moves: Vec<street_assets::db::Move>,
+        cards: Vec<street_assets::db::Card>,
+    ) -> (TempFileGuard, Disc) {
+        let mut iso = vec![0u8; 18 * 2048];
+        let pvd = &mut iso[16 * 2048..17 * 2048];
+        pvd[0] = 1;
+        pvd[1..6].copy_from_slice(b"CD001");
+        let root = &mut pvd[156..190];
+        root[0] = 34;
+        root[2..6].copy_from_slice(&17u32.to_le_bytes());
+        root[10..14].copy_from_slice(&2048u32.to_le_bytes());
+        root[25] = 0x02;
+
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "street-game-test-{tag}-{}-{n}.iso",
+            std::process::id()
+        ));
+        std::fs::write(&path, &iso).expect("write temp iso");
+        let opened = street_assets::iso::Iso::open(&path).expect("open temp iso");
+        let players = (0..256).map(street_assets::roster_share::blank).collect();
+        let disc = Disc {
+            iso: opened,
+            players,
+            teams: Vec::new(),
+            courts: Vec::new(),
+            cards,
+            ball: (
+                street_assets::eagl::Model::default(),
+                std::collections::BTreeMap::new(),
+            ),
+            base_teams: 0,
+            poster: Vec::new(),
+            common: Vec::new(),
+            moves,
+            score: Vec::new(),
+            radio: Vec::new(),
+            nicknames: Vec::new(),
+            nickname_intro: Vec::new(),
+            nickname_flavor: Vec::new(),
+            intros: [Vec::new(), Vec::new(), Vec::new()],
+        };
+        (TempFileGuard(path), disc)
+    }
+
+    fn synthetic_moves() -> Vec<street_assets::db::Move> {
+        (0..93usize)
+            .map(|i| {
+                let (kind, level, cost) = match i {
+                    0..10 => (0, 2, 50),
+                    10..26 => (1, 2, 50),
+                    26..49 => (1, 3, 125),
+                    49..54 => (1, 4, 250),
+                    54..68 => (2, 2, 50),
+                    68..84 => (2, 3, 125),
+                    _ => (2, 4, 250),
+                };
+                street_assets::db::Move {
+                    index: i,
+                    name: format!("MOVE_{i}"),
+                    kind,
+                    level,
+                    cost,
+                    move_id: i as i16,
+                }
+            })
+            .collect()
+    }
+
+    fn test_menu_app(disc: Disc, save_path: std::path::PathBuf) -> App {
+        let mut app = App::new();
+        app.add_message::<AppExit>();
+        app.add_message::<bevy::input::keyboard::KeyboardInput>();
+        app.init_resource::<ButtonInput<KeyCode>>();
+        app.init_resource::<crate::pads::PadNav>();
+        app.init_resource::<Menus>();
+        app.insert_resource(dummy_setup());
+        app.insert_resource(disc);
+        app.insert_resource(story::Save {
+            path: save_path,
+            story: street_sim::story::Story::default(),
+            last_error: None,
+        });
+        app.init_resource::<story::Running>();
+        app.init_resource::<Message>();
+        app.init_resource::<NextState<Screen>>();
+        app.init_resource::<AudioSettings>();
+        app.init_resource::<crate::pads::PadSettings>();
+        app.init_resource::<options::Options>();
+        app.init_resource::<crate::audio::Sounds>();
+        app.init_resource::<ballers::Editing>();
+        app.init_resource::<ballers::Names>();
+        app.init_resource::<CheatEntries>();
+        app.init_resource::<crate::cheats::Settings>();
+        app.init_resource::<teams::TeamEditing>();
+        app.init_resource::<Typing>();
+        app.insert_resource(Look::empty());
+        app.init_resource::<crate::card::Card>();
+        app.add_systems(
+            Update,
+            (crate::typing::type_text, commit_name, navigate).chain(),
+        );
+        app
+    }
+
+    fn tap_key(app: &mut App, key: KeyCode) {
+        {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.reset_all();
+            keys.press(key);
+        }
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+    }
+
+    fn send_type_key(app: &mut App, key_code: KeyCode, logical_key: bevy::input::keyboard::Key) {
+        app.world_mut()
+            .write_message(bevy::input::keyboard::KeyboardInput {
+                key_code,
+                logical_key,
+                state: bevy::input::ButtonState::Pressed,
+                text: None,
+                repeat: false,
+                window: Entity::PLACEHOLDER,
+            });
+        app.update();
+    }
+
+    fn tap_pad(app: &mut App, pad_entity: Entity, button: GamepadButton) {
+        {
+            let mut pad = app.world_mut().get_mut::<Gamepad>(pad_entity).unwrap();
+            pad.digital_mut().reset_all();
+            pad.digital_mut().press(button);
+        }
+        app.update();
+        {
+            let mut pad = app.world_mut().get_mut::<Gamepad>(pad_entity).unwrap();
+            pad.digital_mut().reset_all();
+        }
+    }
+
+    #[test]
+    fn edit_baller_edit_moves_dp_ledger_and_save_dirty_transitions() {
+        use crate::cab_view::{CabAsk, Edit};
+        use crate::edit_moves::{self as em, Ask, Standing};
+        use street_sim::cab::OUTFITS;
+        use street_sim::story::{BALLER_RECORDS, CreatedBaller};
+
+        let (_iso_guard, disc) = test_disc("p0", synthetic_moves(), Vec::new());
+        let save_path =
+            std::env::temp_dir().join(format!("street-game-test-p0-{}.dat", std::process::id()));
+        let _save_guard = TempFileGuard(save_path.clone());
+        let mut app = test_menu_app(disc, save_path);
+
+        // Seed slot 0 (record 234) with 150 DP, build 0, outfit row 0 (free), shoes 0, default free moves.
+        let record = BALLER_RECORDS;
+        {
+            let mut b = CreatedBaller {
+                slot: 0,
+                first_name: "ACE".into(),
+                build: 0,
+                height_in: 69,
+                weight_lb: 200,
+                clothing: OUTFITS[0][0],
+                clothing_variant: 0,
+                shoes: 0,
+                hair_style: -1,
+                moves: em::FREE.map(<[u8]>::to_vec),
+                ..Default::default()
+            };
+            b.wardrobe = b.worn_wardrobe();
+            let mut save = app.world_mut().resource_mut::<story::Save>();
+            save.story.ballers.push(b);
+            save.story.credit_baller(record, 150);
+        }
+        {
+            let world = app.world_mut();
+            let story = world.resource::<story::Save>().story.clone();
+            world.resource_scope(|world, disc: Mut<Disc>| {
+                world.resource_scope(|world, mut editing: Mut<ballers::Editing>| {
+                    let mut menus = world.resource_mut::<Menus>();
+                    open_baller(0, &mut editing, &story, &disc, &mut menus);
+                });
+            });
+        }
+        assert_eq!(app.world().resource::<Menus>().top().0, Page::EditBaller(0));
+        assert!(!app.world().resource::<ballers::Editing>().dirty);
+
+        // Move down 7 rows to outfit row 7 (200 DP > 150 DP) -> CabAsk::Poor.
+        for _ in 0..7 {
+            tap_key(&mut app, KeyCode::ArrowDown);
+        }
+        tap_key(&mut app, KeyCode::Space);
+        assert!(matches!(
+            app.world().resource::<Menus>().cab_ask,
+            Some(CabAsk::Poor { .. })
+        ));
+        // Dismiss Poor.
+        tap_key(&mut app, KeyCode::Space);
+        assert_eq!(app.world().resource::<Menus>().top().0, Page::EditBaller(0));
+        assert_eq!(
+            app.world()
+                .resource::<story::Save>()
+                .story
+                .points_for(record),
+            150
+        );
+
+        // Move up 6 rows to outfit row 1 (50 DP <= 150 DP) -> CabAsk::Buy (No cancels, Yes buys).
+        for _ in 0..6 {
+            tap_key(&mut app, KeyCode::ArrowUp);
+        }
+        tap_key(&mut app, KeyCode::Space);
+        assert!(matches!(
+            app.world().resource::<Menus>().cab_ask,
+            Some(CabAsk::Buy { cost: 50, .. })
+        ));
+        assert_eq!(app.world().resource::<Menus>().top().1, 1); // Opens on No.
+        // No cancels.
+        tap_key(&mut app, KeyCode::Space);
+        assert_eq!(
+            app.world()
+                .resource::<story::Save>()
+                .story
+                .points_for(record),
+            150
+        );
+        assert!(!app.world().resource::<ballers::Editing>().dirty);
+
+        // Re-open Buy, ArrowUp -> Yes, Space -> immediate deduction to 100 DP & dirty == true.
+        tap_key(&mut app, KeyCode::Space);
+        tap_key(&mut app, KeyCode::ArrowUp);
+        tap_key(&mut app, KeyCode::Space);
+        assert_eq!(
+            app.world()
+                .resource::<story::Save>()
+                .story
+                .points_for(record),
+            100
+        );
+        assert!(app.world().resource::<ballers::Editing>().dirty);
+
+        // Make an uncommitted hair edit before opening Edit Moves so we verify move sync never leaks it.
+        tap_key(&mut app, KeyCode::KeyE); // Shoes
+        tap_key(&mut app, KeyCode::KeyE); // Hair
+        tap_key(&mut app, KeyCode::ArrowDown);
+        assert_eq!(
+            app.world()
+                .resource::<ballers::Editing>()
+                .baller
+                .as_ref()
+                .unwrap()
+                .hair_style,
+            0
+        );
+        assert_eq!(
+            app.world().resource::<story::Save>().story.ballers[0].hair_style,
+            -1
+        );
+
+        // KeyO opens Edit Moves (MoveSlots(0)); Space -> MovePick(0, 0) on row 16 (50 DP).
+        tap_key(&mut app, KeyCode::KeyO);
+        assert_eq!(app.world().resource::<Menus>().top().0, Page::MoveSlots(0));
+        tap_key(&mut app, KeyCode::Space);
+        assert_eq!(
+            app.world().resource::<Menus>().top().0,
+            Page::MovePick(0, 0)
+        );
+        tap_key(&mut app, KeyCode::Space);
+        assert_eq!(
+            app.world().resource::<Menus>().moves.ask,
+            Some(Ask::Buy { row: 16, cost: 50 })
+        );
+        // No cancels.
+        tap_key(&mut app, KeyCode::Space);
+        assert_eq!(
+            app.world()
+                .resource::<story::Save>()
+                .story
+                .points_for(record),
+            100
+        );
+        // Re-open Buy, ArrowUp -> Yes, Space -> deducts to 50 DP, syncs moves, old move 10 stays Owned, no hair leak.
+        tap_key(&mut app, KeyCode::Space);
+        tap_key(&mut app, KeyCode::ArrowUp);
+        tap_key(&mut app, KeyCode::Space);
+        assert_eq!(app.world().resource::<Menus>().top().0, Page::MoveSlots(0));
+        {
+            let save = app.world().resource::<story::Save>();
+            let disc = app.world().resource::<Disc>();
+            assert_eq!(save.story.points_for(record), 50);
+            let saved = &save.story.ballers[0];
+            assert!(saved.moves[1].contains(&16));
+            assert!(saved.unlocked.contains(&16));
+            assert_eq!(em::standing(disc, &save.story, saved, 10), Standing::Owned);
+            assert_eq!(
+                saved.hair_style, -1,
+                "uncommitted hair edit must not leak into story.ballers on move buy"
+            );
+        }
+
+        // R1 (KeyE) -> Cat 1 (Dunk Lvl 4), Space -> MovePick(1, 0), ArrowDown -> row 30 (125 DP) -> Ask::Poor.
+        tap_key(&mut app, KeyCode::KeyE);
+        assert_eq!(app.world().resource::<Menus>().top().0, Page::MoveSlots(1));
+        tap_key(&mut app, KeyCode::Space);
+        tap_key(&mut app, KeyCode::ArrowDown);
+        tap_key(&mut app, KeyCode::Space);
+        assert_eq!(
+            app.world().resource::<Menus>().moves.ask,
+            Some(Ask::Poor { row: 30 })
+        );
+        // Close Poor, leave MovePick and MoveSlots back to EditBaller(0).
+        tap_key(&mut app, KeyCode::Space);
+        tap_key(&mut app, KeyCode::Escape);
+        tap_key(&mut app, KeyCode::Escape);
+        assert_eq!(app.world().resource::<Menus>().top().0, Page::EditBaller(0));
+
+        // Switch to Edit::Shoes (L1 from Hair), hover unbought shoe row 1 without buying.
+        tap_key(&mut app, KeyCode::KeyQ);
+        assert_eq!(
+            Edit::at(app.world().resource::<Menus>().edit_panel),
+            Edit::Shoes
+        );
+        tap_key(&mut app, KeyCode::ArrowDown);
+        assert_ne!(
+            app.world()
+                .resource::<ballers::Editing>()
+                .baller
+                .as_ref()
+                .unwrap()
+                .shoes,
+            0
+        );
+
+        // Enter -> CabAsk::Exit (No cancels, Yes commits & saves & reverts unbought shoe).
+        tap_key(&mut app, KeyCode::Enter);
+        assert_eq!(app.world().resource::<Menus>().cab_ask, Some(CabAsk::Exit));
+        // No cancels.
+        tap_key(&mut app, KeyCode::Space);
+        assert_eq!(app.world().resource::<Menus>().top().0, Page::EditBaller(0));
+        // Yes saves.
+        tap_key(&mut app, KeyCode::Enter);
+        tap_key(&mut app, KeyCode::ArrowUp);
+        tap_key(&mut app, KeyCode::Space);
+        assert_ne!(app.world().resource::<Menus>().top().0, Page::EditBaller(0));
+        assert!(app.world().resource::<Menus>().card_request.is_some());
+        assert_eq!(
+            app.world()
+                .resource::<story::Save>()
+                .story
+                .points_for(record),
+            50
+        );
+        assert_eq!(
+            app.world().resource::<story::Save>().story.ballers[0].shoes,
+            0
+        );
+
+        // Re-open Edit Baller, hover unbought outfit row 3 without buying, Exit Yes -> card_request stays None!
+        app.world_mut().resource_mut::<Menus>().card_request = None;
+        {
+            let world = app.world_mut();
+            let story = world.resource::<story::Save>().story.clone();
+            world.resource_scope(|world, disc: Mut<Disc>| {
+                world.resource_scope(|world, mut editing: Mut<ballers::Editing>| {
+                    let mut menus = world.resource_mut::<Menus>();
+                    open_baller(0, &mut editing, &story, &disc, &mut menus);
+                });
+            });
+        }
+        tap_key(&mut app, KeyCode::ArrowDown);
+        tap_key(&mut app, KeyCode::ArrowDown);
+        tap_key(&mut app, KeyCode::Enter);
+        tap_key(&mut app, KeyCode::ArrowUp);
+        tap_key(&mut app, KeyCode::Space);
+        assert_ne!(app.world().resource::<Menus>().top().0, Page::EditBaller(0));
+        assert!(app.world().resource::<Menus>().card_request.is_none());
+        assert_eq!(
+            app.world()
+                .resource::<story::Save>()
+                .story
+                .points_for(record),
+            50
+        );
+        assert_eq!(
+            app.world().resource::<story::Save>().story.ballers[0].outfit_row(),
+            1
+        );
+    }
+
+    #[test]
+    fn create_baller_wizard_end_to_end_poor_cancel_and_commit() {
+        use crate::cab_view::{CabAsk, Step};
+        use bevy::input::keyboard::Key;
+
+        let (_iso_guard, disc) = test_disc("p2", synthetic_moves(), Vec::new());
+        let save_path =
+            std::env::temp_dir().join(format!("street-game-test-p2-{}.dat", std::process::id()));
+        let _save_guard = TempFileGuard(save_path.clone());
+        let mut app = test_menu_app(disc, save_path);
+        let pad = app.world_mut().spawn(Gamepad::default()).id();
+
+        // Start a female wizard (Build -> Look -> Hair -> Outfit -> Skills -> First -> Last -> Icon).
+        {
+            let world = app.world_mut();
+            world.resource_scope(|world, disc: Mut<Disc>| {
+                world.resource_scope(|world, mut editing: Mut<ballers::Editing>| {
+                    let mut menus = world.resource_mut::<Menus>();
+                    start_wizard(0, true, &mut editing, &disc, &mut menus);
+                });
+            });
+        }
+        assert_eq!(
+            app.world().resource::<Menus>().top().0,
+            Page::Wizard(0, Step::Build.index())
+        );
+
+        // Walk Build -> Look -> Hair -> Outfit -> Skills.
+        for expected in [Step::Look, Step::Hair, Step::Outfit, Step::Skills] {
+            tap_key(&mut app, KeyCode::Space);
+            assert_eq!(
+                app.world().resource::<Menus>().top().0,
+                Page::Wizard(0, expected.index())
+            );
+        }
+
+        // Overspend on Skills (6 bars = 2,100 DP > 1,500 DP), step back to Outfit, verify WizardPoor blocks advancing.
+        for _ in 0..6 {
+            tap_key(&mut app, KeyCode::ArrowRight);
+        }
+        assert!(
+            ballers::points_left(
+                app.world().resource::<ballers::Editing>(),
+                &app.world().resource::<story::Save>().story,
+            ) < 0
+        );
+        tap_key(&mut app, KeyCode::KeyQ); // Back to Outfit.
+        assert_eq!(
+            app.world().resource::<Menus>().top().0,
+            Page::Wizard(0, Step::Outfit.index())
+        );
+        tap_key(&mut app, KeyCode::Space);
+        assert_eq!(
+            app.world().resource::<Menus>().cab_ask,
+            Some(CabAsk::WizardPoor)
+        );
+        // Dismiss WizardPoor.
+        tap_key(&mut app, KeyCode::Space);
+        assert_eq!(
+            app.world().resource::<Menus>().top().0,
+            Page::Wizard(0, Step::Outfit.index())
+        );
+
+        // Reset wizard cleanly and walk Build -> Look -> Hair -> Outfit -> Skills -> CabFirst -> CabLast.
+        {
+            let world = app.world_mut();
+            world.resource_scope(|world, disc: Mut<Disc>| {
+                world.resource_scope(|world, mut editing: Mut<ballers::Editing>| {
+                    let mut menus = world.resource_mut::<Menus>();
+                    menus.stack.pop();
+                    start_wizard(0, true, &mut editing, &disc, &mut menus);
+                });
+            });
+        }
+        for expected in [
+            Step::Look,
+            Step::Hair,
+            Step::Outfit,
+            Step::Skills,
+            Step::First,
+        ] {
+            tap_key(&mut app, KeyCode::Space);
+            assert_eq!(
+                app.world().resource::<Menus>().top().0,
+                Page::Wizard(0, expected.index())
+            );
+        }
+        // Enter CabFirst typing on the next navigate tick.
+        app.update();
+        assert_eq!(
+            app.world().resource::<Typing>().field,
+            Some(Field::CabFirst)
+        );
+
+        // Confirm CabFirst via Enter -> opens CabLast.
+        send_type_key(&mut app, KeyCode::Enter, Key::Enter);
+        assert_eq!(app.world().resource::<Typing>().field, Some(Field::CabLast));
+        assert_eq!(
+            app.world().resource::<Menus>().top().0,
+            Page::Wizard(0, Step::Last.index())
+        );
+
+        // Cancel CabLast via GamepadButton::East -> returns to CabFirst.
+        tap_pad(&mut app, pad, GamepadButton::East);
+        assert_eq!(
+            app.world().resource::<Typing>().field,
+            Some(Field::CabFirst)
+        );
+        assert_eq!(
+            app.world().resource::<Menus>().top().0,
+            Page::Wizard(0, Step::First.index())
+        );
+
+        // Cancel CabFirst via GamepadButton::East -> returns to Skills with typing cleared.
+        tap_pad(&mut app, pad, GamepadButton::East);
+        assert_eq!(app.world().resource::<Typing>().field, None);
+        assert_eq!(
+            app.world().resource::<Menus>().top().0,
+            Page::Wizard(0, Step::Skills.index())
+        );
+        // Clear typing.ended frame latch so navigate accepts keys again.
+        app.update();
+
+        // Advance Skills -> CabFirst -> CabLast -> Icon -> Confirm (WizardAsk).
+        tap_key(&mut app, KeyCode::Space);
+        assert_eq!(
+            app.world().resource::<Menus>().top().0,
+            Page::Wizard(0, Step::First.index())
+        );
+        app.update();
+        assert_eq!(
+            app.world().resource::<Typing>().field,
+            Some(Field::CabFirst)
+        );
+        send_type_key(&mut app, KeyCode::Enter, Key::Enter);
+        assert_eq!(app.world().resource::<Typing>().field, Some(Field::CabLast));
+        send_type_key(&mut app, KeyCode::Enter, Key::Enter);
+        assert_eq!(app.world().resource::<Typing>().field, None);
+        assert_eq!(
+            app.world().resource::<Menus>().top().0,
+            Page::Wizard(0, Step::Icon.index())
+        );
+        app.update();
+
+        // Confirm Icon -> Page::WizardAsk(0) opening on CANCEL (row 2).
+        tap_key(&mut app, KeyCode::Space);
+        assert_eq!(
+            app.world().resource::<Menus>().top(),
+            (Page::WizardAsk(0), 2)
+        );
+
+        // Canceling Confirm leaves story.ballers unchanged.
+        tap_key(&mut app, KeyCode::Space);
+        assert_eq!(
+            app.world().resource::<Menus>().top().0,
+            Page::Wizard(0, Step::Icon.index())
+        );
+        assert!(
+            app.world()
+                .resource::<story::Save>()
+                .story
+                .ballers
+                .is_empty()
+        );
+
+        // Reopen Confirm, move up to YES (0), confirm -> commits new baller once & requests card save.
+        tap_key(&mut app, KeyCode::Space);
+        tap_key(&mut app, KeyCode::ArrowUp);
+        tap_key(&mut app, KeyCode::ArrowUp);
+        assert_eq!(
+            app.world().resource::<Menus>().top(),
+            (Page::WizardAsk(0), 0)
+        );
+        tap_key(&mut app, KeyCode::Space);
+        assert_eq!(app.world().resource::<story::Save>().story.ballers.len(), 1);
+        assert!(app.world().resource::<Menus>().card_request.is_some());
     }
 }
