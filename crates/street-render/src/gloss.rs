@@ -19,10 +19,11 @@
 //!   0x7f, so a map's alpha above 0x80 brightens what is under it and its
 //!   colour adds.
 //!
-//! [`GlossMaterial`] does both passes in one fragment: the unlit texture,
-//! then that blend in display space. The coordinate is taken per fragment
-//! from the interpolated normal, where the original interpolates the
-//! vertices' coordinates (the rewrite's own, on triangles a few pixels wide).
+//! [`GlossMaterial`] does both passes in one draw: the vertex shader
+//! computes the sphere-map coordinate per vertex and lets the rasteriser
+//! interpolate it across each triangle (matching the PS2 vertex loop), and
+//! the fragment shader blends the unlit texture with the specular map in
+//! display space.
 
 use bevy::{
     asset::{RenderAssetUsages, embedded_asset},
@@ -34,6 +35,28 @@ use bevy::{
     shader::ShaderRef,
 };
 use street_assets::court::SpecularMap;
+
+const SHADER_PATH: &str = "embedded://street_render/gloss.wesl";
+
+/// Sphere-map texture coordinate (`s`, `t`) from a view-space normal,
+/// matching the PS2 vertex microprograms (`Texture_ToonShade_Skin` /
+/// `Texture_ToonShade2_Skin` when `rigid` is `false`, `Texture_ToonShade3`
+/// when `rigid` is `true`).
+pub fn sphere_map_st(view_normal: Vec3, rigid: bool) -> Vec2 {
+    if !view_normal.is_finite() {
+        return Vec2::splat(0.49);
+    }
+    let v = Vec3::new(0.49 * view_normal.x, -0.49 * view_normal.y, view_normal.z);
+    if rigid {
+        Vec2::splat(0.49) + v.truncate()
+    } else {
+        let len_sq = v.dot(v);
+        if !len_sq.is_finite() {
+            return Vec2::splat(0.49);
+        }
+        Vec2::splat(0.49) + 0.49 * v.truncate() * len_sq.max(1e-12).sqrt().recip()
+    }
+}
 
 /// The second pass's map, beside the first pass's [`StandardMaterial`].
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
@@ -48,8 +71,12 @@ pub struct Gloss {
 }
 
 impl MaterialExtension for Gloss {
+    fn vertex_shader() -> ShaderRef {
+        SHADER_PATH.into()
+    }
+
     fn fragment_shader() -> ShaderRef {
-        "embedded://street_render/gloss.wesl".into()
+        SHADER_PATH.into()
     }
 }
 
@@ -272,5 +299,208 @@ mod tests {
         app.update();
         app.update();
         assert_eq!(app.world().resource::<Assets<GlossMaterial>>().len(), 0);
+    }
+
+    #[test]
+    fn sphere_map_st_matches_skinned_and_rigid_formulas() {
+        let approx = |a: Vec2, b: Vec2| (a - b).length() < 1e-6;
+
+        // Forward-facing view normal maps to the centre (0.49, 0.49) for both modes.
+        assert!(approx(sphere_map_st(Vec3::Z, false), Vec2::new(0.49, 0.49)));
+        assert!(approx(sphere_map_st(Vec3::Z, true), Vec2::new(0.49, 0.49)));
+
+        // Axis-aligned unit normals (+X -> (0.98, 0.49), +Y -> (0.49, 0.0) since t flips y).
+        assert!(approx(sphere_map_st(Vec3::X, false), Vec2::new(0.98, 0.49)));
+        assert!(approx(sphere_map_st(Vec3::X, true), Vec2::new(0.98, 0.49)));
+        assert!(approx(sphere_map_st(Vec3::Y, false), Vec2::new(0.49, 0.0)));
+        assert!(approx(sphere_map_st(Vec3::Y, true), Vec2::new(0.49, 0.0)));
+
+        // Unnormalised (2, 0, 0): skinned normalises v to 0.98, rigid stays unnormalised at 1.47.
+        assert!(approx(
+            sphere_map_st(Vec3::new(2.0, 0.0, 0.0), false),
+            Vec2::new(0.98, 0.49)
+        ));
+        assert!(approx(
+            sphere_map_st(Vec3::new(2.0, 0.0, 0.0), true),
+            Vec2::new(1.47, 0.49)
+        ));
+
+        // Oblique unit normal diverges between skinned (normalises scaled v) and rigid.
+        let oblique = Vec3::new(0.6, 0.0, 0.8);
+        let expected_rigid = Vec2::new(0.49 + 0.49 * 0.6, 0.49);
+        let v = Vec3::new(0.49 * 0.6, 0.0, 0.8);
+        let expected_skinned = Vec2::new(0.49 + 0.49 * v.x / v.length(), 0.49);
+        assert!(approx(sphere_map_st(oblique, true), expected_rigid));
+        assert!(approx(sphere_map_st(oblique, false), expected_skinned));
+        assert!((expected_rigid.x - expected_skinned.x).abs() > 0.1);
+    }
+
+    #[test]
+    fn sphere_map_st_handles_zero_and_non_finite_normals() {
+        let center = Vec2::splat(0.49);
+        assert_eq!(sphere_map_st(Vec3::ZERO, false), center);
+        assert_eq!(sphere_map_st(Vec3::ZERO, true), center);
+
+        for bad in [
+            Vec3::NAN,
+            Vec3::new(f32::NAN, 0.0, 1.0),
+            Vec3::new(f32::INFINITY, 0.0, 0.0),
+            Vec3::new(0.0, f32::NEG_INFINITY, 1.0),
+        ] {
+            assert_eq!(sphere_map_st(bad, false), center);
+            assert_eq!(sphere_map_st(bad, true), center);
+        }
+    }
+
+    #[test]
+    fn gloss_vertex_and_fragment_shaders_share_embedded_asset() {
+        let vert = Gloss::vertex_shader();
+        let frag = Gloss::fragment_shader();
+        assert!(matches!(
+            (&vert, &frag),
+            (ShaderRef::Path(vp), ShaderRef::Path(fp))
+                if vp == fp && vp.to_string() == SHADER_PATH
+        ));
+
+        let mat_vert = <GlossMaterial as Material>::vertex_shader();
+        let mat_frag = <GlossMaterial as Material>::fragment_shader();
+        assert!(matches!(
+            (&mat_vert, &mat_frag),
+            (ShaderRef::Path(vp), ShaderRef::Path(fp))
+                if vp == fp && vp.to_string() == SHADER_PATH
+        ));
+    }
+
+    #[test]
+    fn gloss_wesl_compiles_for_rigid_and_skinned_variants() {
+        use bevy::{
+            render::{RenderPlugin, settings::WgpuSettings},
+            shader::{Shader, ShaderCache, ShaderCacheError, ShaderCacheSource, ShaderDefVal},
+            window::ExitCondition,
+        };
+
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            bevy::time::TimePlugin,
+            TransformPlugin,
+            AssetPlugin::default(),
+            WindowPlugin {
+                primary_window: None,
+                exit_condition: ExitCondition::DontExit,
+                ..default()
+            },
+            RenderPlugin {
+                render_creation: WgpuSettings {
+                    backends: None,
+                    ..default()
+                }
+                .into(),
+                ..default()
+            },
+            ImagePlugin::default(),
+            bevy::mesh::MeshPlugin,
+            bevy::camera::CameraPlugin,
+            bevy::gizmos::GizmoPlugin,
+            bevy::light::LightPlugin,
+            bevy::core_pipeline::CorePipelinePlugin,
+            bevy::pbr::PbrPlugin {
+                gltf_enable_standard_materials: false,
+                ..default()
+            },
+        ));
+        plugin(&mut app);
+        app.finish();
+        app.cleanup();
+
+        let gloss_handle: Handle<Shader> = app.world().resource::<AssetServer>().load(SHADER_PATH);
+        let base_defs = || {
+            vec![
+                ShaderDefVal::from("MESH_PIPELINE"),
+                ShaderDefVal::from("VERTEX_OUTPUT_INSTANCE_INDEX"),
+                ShaderDefVal::from("VERTEX_POSITIONS"),
+                ShaderDefVal::from("VERTEX_NORMALS"),
+                ShaderDefVal::from("VERTEX_UVS"),
+                ShaderDefVal::from("VERTEX_UVS_A"),
+                ShaderDefVal::from("VERTEX_COLORS"),
+                ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 3),
+                ShaderDefVal::Int("SCREEN_SPACE_SPECULAR_TRANSMISSION_BLUR_TAPS".into(), 8),
+                ShaderDefVal::UInt("AVAILABLE_STORAGE_BUFFER_BINDINGS".into(), 8),
+                ShaderDefVal::Bool("AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3".into(), true),
+                ShaderDefVal::Bool("AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_6".into(), true),
+            ]
+        };
+
+        let mut cache = ShaderCache::new((), |_, source, _| match source {
+            ShaderCacheSource::Wgsl(wgsl) => Ok(wgsl),
+            ShaderCacheSource::SpirV(_) => panic!("expected WGSL output"),
+        });
+
+        let mut rigid_wgsl = None;
+        let mut last_err = None;
+        for _ in 0..100 {
+            app.update();
+            let shaders = app.world().resource::<Assets<Shader>>();
+            for (id, shader) in shaders.iter() {
+                cache.set_shader(id, shader.clone());
+            }
+            if shaders.contains(&gloss_handle) {
+                match cache.get(0, gloss_handle.id(), &base_defs()) {
+                    Ok(wgsl) => {
+                        rigid_wgsl = Some(wgsl);
+                        break;
+                    }
+                    Err(ShaderCacheError::ShaderImportNotYetAvailable) => {
+                        last_err = Some("ShaderImportNotYetAvailable".to_string());
+                    }
+                    Err(err) => panic!("rigid gloss.wesl failed to compile: {err}"),
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        // Rigid (e.g. ball)
+        let rigid_wgsl = rigid_wgsl.unwrap_or_else(|| {
+            panic!(
+                "embedded gloss.wesl and Bevy shader imports should load (last_err={last_err:?})"
+            )
+        });
+        assert!(rigid_wgsl.contains("@vertex"));
+        assert!(rigid_wgsl.contains("@fragment"));
+        assert!(rigid_wgsl.contains("gloss_st"));
+
+        // Skinned (e.g. players, storage buffer skins)
+        let mut skinned_defs = base_defs();
+        skinned_defs.push(ShaderDefVal::from("SKINNED"));
+        let skinned_wgsl = cache
+            .get(1, gloss_handle.id(), &skinned_defs)
+            .expect("skinned gloss.wesl should compile");
+        assert!(skinned_wgsl.contains("@vertex"));
+        assert!(skinned_wgsl.contains("@fragment"));
+
+        // Skinned with uniform buffer skins + morph targets + visibility range dither
+        // + alpha-mask discard + secondary UVs + tangents + compressed vertex attributes
+        let mut full_defs = base_defs();
+        full_defs.push(ShaderDefVal::from("SKINNED"));
+        full_defs.push(ShaderDefVal::from("SKINS_USE_UNIFORM_BUFFERS"));
+        full_defs.push(ShaderDefVal::from("MORPH_TARGETS"));
+        full_defs.push(ShaderDefVal::from("VISIBILITY_RANGE_DITHER"));
+        full_defs.push(ShaderDefVal::from("MAY_DISCARD"));
+        full_defs.push(ShaderDefVal::from("VERTEX_UVS_B"));
+        full_defs.push(ShaderDefVal::from("VERTEX_TANGENTS"));
+        full_defs.push(ShaderDefVal::from("VERTEX_POSITIONS_COMPRESSED"));
+        full_defs.push(ShaderDefVal::from("VERTEX_NORMALS_COMPRESSED"));
+        let _full_wgsl = cache
+            .get(2, gloss_handle.id(), &full_defs)
+            .expect("skinned+morph+dither+compressed gloss.wesl should compile");
+
+        // Mesh without VERTEX_NORMALS
+        let no_normals_defs: Vec<_> = base_defs()
+            .into_iter()
+            .filter(|d| !matches!(d, ShaderDefVal::Bool(k, _) if k == "VERTEX_NORMALS"))
+            .collect();
+        let _no_normals_wgsl = cache
+            .get(3, gloss_handle.id(), &no_normals_defs)
+            .expect("no-normals gloss.wesl should compile");
     }
 }

@@ -5,6 +5,13 @@ its version's part.
 
 ## Unreleased
 
+- **Compute gloss sphere-map UVs per vertex in `gloss.wesl` (`street-render/src/{gloss.rs,gloss.wesl}`).**
+  Moved gloss sphere-map UV projection into the `gloss.wesl` vertex stage via
+  `@location(8) gloss_st` (matching `Texture_ToonShade_Skin` and
+  `Texture_ToonShade3` in `docs/TRACE.md`), added finite/zero-safe
+  `gloss::sphere_map_st`, and added `ShaderCache` compilation tests covering
+  rigid, skinned, morph/dither/compressed, and no-normal variants.
+
 - **Harden `street-sim` core bounds, resets, replay state, and block/pass invariants (`street-sim/src/{advanced,ball,block,contact,crowd,dribble,lib,ordinary,passing,replay,stats,street,trick}.rs`).**
   Hardened `advanced::wrap_frame`, `ball` `steepen_entry`/`forecast` caps,
   `block_test` teammate guard and `block_deflect` ordering,
