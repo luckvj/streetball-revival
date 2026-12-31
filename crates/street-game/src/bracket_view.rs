@@ -426,7 +426,7 @@ fn won_path(class: u32, kind: u8, row: usize, side: usize) -> Vec<u32> {
 
 /// `XAFESCRN` sheet 0's images the bracket and map screens draw, cut and
 /// recoloured once.
-#[derive(Resource)]
+#[derive(Resource, Default)]
 pub struct ScreenArt {
     /// The sheet's images by number.
     pub sheet: Vec<Handle<Image>>,
@@ -621,8 +621,9 @@ pub fn frame(image: &Handle<Image>, [x, y, w, h]: [u32; 4], at: Vec2) -> Piece {
     )
 }
 
-/// A line of text placed by a layout element's alignment (bit 0 centred
-/// across, bit 2 centred up and down), squeezed to `room` if wider.
+/// A line of text placed by a layout element's alignment (`align & 3`:
+/// 0 left, 1 centred, 2 right; bit 2 centred up and down), squeezed to
+/// `room` if wider.
 #[allow(clippy::too_many_arguments)]
 pub fn text(
     out: &mut Vec<Piece>,
@@ -637,10 +638,10 @@ pub fn text(
     align: u8,
     room: Option<f32>,
 ) {
-    let across = if align & 1 != 0 {
-        Align::Centre
-    } else {
-        Align::Left
+    let across = match align & 3 {
+        1 => Align::Centre,
+        2 => Align::Right,
+        _ => Align::Left,
     };
     let Some(mut p) = labels.text(look, images, font, s, colour, shadow, at, across) else {
         return;
@@ -659,10 +660,10 @@ pub fn text(
         && p.rect.width() > room
     {
         let s = room / p.rect.width();
-        let pivot = if across == Align::Centre {
-            at.x
-        } else {
-            p.rect.min.x
+        let pivot = match across {
+            Align::Left => p.rect.min.x,
+            Align::Centre => at.x,
+            Align::Right => p.rect.max.x,
         };
         p.rect.min.x = pivot + (p.rect.min.x - pivot) * s;
         p.rect.max.x = pivot + (p.rect.max.x - pivot) * s;
@@ -887,6 +888,23 @@ pub fn page_pieces(
     story: &street_sim::story::Story,
     disc: &crate::setup::Disc,
 ) -> Vec<Piece> {
+    page_pieces_at(page, cursor, look, labels, images, art, story, disc, 0)
+}
+
+/// Same as [`page_pieces`], with front-end update `ticks` for pulsing focused
+/// map/city labels.
+#[allow(clippy::too_many_arguments)]
+pub fn page_pieces_at(
+    page: crate::menu::Page,
+    cursor: usize,
+    look: &Look,
+    labels: &mut look::Labels,
+    images: &mut Assets<Image>,
+    art: &ScreenArt,
+    story: &street_sim::story::Story,
+    disc: &crate::setup::Disc,
+    ticks: u64,
+) -> Vec<Piece> {
     use crate::menu::Page;
     match page {
         Page::Bracket(ev) => {
@@ -906,8 +924,10 @@ pub fn page_pieces(
             let name = |e: Entrant| entrant_name(e, &b, look, &you, &disc.teams);
             pieces(look, labels, images, art, &b, &name, cursor)
         }
-        Page::Story => crate::map_view::map(look, labels, images, art, story, disc, cursor),
-        Page::City(c) => crate::map_view::city(look, labels, images, art, story, disc, c, cursor),
+        Page::Story => crate::map_view::map(look, labels, images, art, story, disc, cursor, ticks),
+        Page::City(c) => {
+            crate::map_view::city(look, labels, images, art, story, disc, c, cursor, ticks)
+        }
         _ => Vec::new(),
     }
 }
@@ -1054,5 +1074,82 @@ mod tests {
         assert_eq!(step_prompt(0, -1, true), 2);
         assert_eq!(step_prompt(1, 0, true), 0);
         assert_eq!(step_prompt(5, 1, true), 2);
+    }
+
+    #[test]
+    fn text_supports_right_alignment_and_squeezes_around_right_edge() {
+        use std::collections::{BTreeMap, HashMap};
+        use street_assets::font::{Font, Glyph};
+
+        let mut glyphs = BTreeMap::new();
+        for ch in ['A', 'B', 'C', 'D', 'E'] {
+            glyphs.insert(
+                ch,
+                Glyph {
+                    x: 0,
+                    y: 0,
+                    width: 10,
+                    height: 12,
+                    advance: 10,
+                    x_offset: 0,
+                    top: 0,
+                },
+            );
+        }
+        let mut look = Look::empty();
+        look.fonts.push(Font {
+            line_height: 16,
+            text_height: 12,
+            width: 10,
+            height: 12,
+            coverage: vec![255; 120],
+            glyphs,
+            kerning: HashMap::new(),
+        });
+        let mut labels = look::Labels::default();
+        let mut images = Assets::<Image>::default();
+        let at = Vec2::new(200.0, 50.0);
+
+        // Unconstrained right alignment places the glyph right edge at `at.x`
+        // (with Font::render's 4 px side padding extending to `at.x + 4`).
+        let mut out = Vec::new();
+        text(
+            &mut out,
+            &look,
+            &mut labels,
+            &mut images,
+            0,
+            "ABCDE",
+            [255; 4],
+            None,
+            at,
+            2,
+            None,
+        );
+        assert_eq!(out.len(), 1);
+        let right_edge = out[0].rect.max.x;
+        let full_width = out[0].rect.width();
+        assert!((right_edge - (at.x + 4.0)).abs() < 1e-4);
+        assert!((full_width - 58.0).abs() < 1e-4);
+
+        // Squeezed right alignment pivots around `p.rect.max.x`, preserving the right edge.
+        out.clear();
+        text(
+            &mut out,
+            &look,
+            &mut labels,
+            &mut images,
+            0,
+            "ABCDE",
+            [255; 4],
+            None,
+            at,
+            2,
+            Some(25.0),
+        );
+        assert_eq!(out.len(), 1);
+        assert!((out[0].rect.max.x - right_edge).abs() < 1e-4);
+        assert!((out[0].rect.min.x - (right_edge - 25.0)).abs() < 1e-4);
+        assert!((out[0].rect.width() - 25.0).abs() < 1e-4);
     }
 }

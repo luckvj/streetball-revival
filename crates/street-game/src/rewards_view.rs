@@ -292,7 +292,12 @@ pub fn step_grid(s: &mut State, count: usize, d_row: i32, d_col: i32) -> bool {
         return false;
     }
     let at = s.index() as i64;
-    let mut to = at + i64::from(d_col) + i64::from(d_row) * cols as i64;
+    let delta = if d_row != 0 {
+        i64::from(d_row) * cols as i64
+    } else {
+        i64::from(d_col)
+    };
+    let mut to = at + delta;
     if to < 0 {
         return false;
     }
@@ -328,8 +333,8 @@ pub fn step_trophy(s: &mut State, dir: i32) -> bool {
 }
 
 /// A price as the strings write `%1N` ("2,000").
-fn grouped(n: i32) -> String {
-    let digits = n.unsigned_abs().to_string();
+fn grouped(n: u32) -> String {
+    let digits = n.to_string();
     let mut out = String::new();
     for (k, c) in digits.chars().enumerate() {
         if k > 0 && (digits.len() - k).is_multiple_of(3) {
@@ -337,7 +342,20 @@ fn grouped(n: i32) -> String {
         }
         out.push(c);
     }
-    if n < 0 { format!("-{out}") } else { out }
+    out
+}
+
+/// Clamps the close-up index `view` into `0..count`, returning `None` when no
+/// viewable cards exist.
+fn closeup_index(view: usize, count: usize) -> Option<usize> {
+    (count > 0).then(|| view.min(count - 1))
+}
+
+/// Whether an earned trophy column slot should render its static picture
+/// (`art.trophies[k]`): always on the Trophies tab, and on card tabs whenever
+/// the column movie (`XLP0009`) is unavailable.
+fn show_static_trophy_slot(tab: usize, won: bool, has_column_film: bool) -> bool {
+    won && (tab == TROPHIES || !has_column_film)
 }
 
 /// A card's description in the questions (`FUN_002c4dd8`: "Reward #%1d %2s
@@ -387,7 +405,7 @@ pub fn help(look: &Look, story: &Story, disc: &crate::setup::Disc, s: &State) ->
     }
     look.text("poster.txt", HELP_BASE[s.tab] + s.index())
         .unwrap_or("")
-        .replace("%1N", &grouped(i32::from(card.cost)))
+        .replace("%1N", &grouped(u32::try_from(card.cost).unwrap_or(0)))
 }
 
 /// What Cross on the focused card does.
@@ -442,7 +460,7 @@ pub fn ask(look: &Look, story: &Story, disc: &crate::setup::Disc, s: &State) -> 
         let words = look
             .text("poster.txt", 4)
             .unwrap_or("Use %1N Reward Points to Unlock %2s?")
-            .replace("%1N", &grouped(i32::from(card.cost)))
+            .replace("%1N", &grouped(u32::try_from(card.cost).unwrap_or(0)))
             .replace("%2s", &what);
         Some(Ask::Unlock {
             card: card.id,
@@ -619,6 +637,9 @@ pub fn pieces(
     let poster = |k: usize| look.text("poster.txt", k).unwrap_or("").to_owned();
     if let Some(v) = s.view {
         let all = viewable(story, disc);
+        let Some(v) = closeup_index(v, all.len()) else {
+            return out;
+        };
         // The card on the close-up's backdrop (its rays and stars), the
         // place between the arrows; a turning card gives up its width.
         if let Some((image, size, squeeze)) = big
@@ -734,10 +755,9 @@ pub fn pieces(
         .as_ref()
         .and_then(|h| images.get(h))
         .map(|i| i.size().as_vec2());
-    if s.tab != TROPHIES
-        && won.iter().any(|&w| w)
-        && let (Some(image), Some(size)) = (film.as_ref(), film_size)
-    {
+    let has_column_film =
+        s.tab != TROPHIES && won.iter().any(|&w| w) && film.is_some() && film_size.is_some();
+    if has_column_film && let (Some(image), Some(size)) = (film.as_ref(), film_size) {
         out.push(Piece::new(
             image.clone(),
             Rect::from_corners(COLUMN_MOVIE, COLUMN_MOVIE + size),
@@ -776,7 +796,7 @@ pub fn pieces(
                     Rect::from_center_size(at, ra.star.1),
                 ));
             }
-        } else if s.tab == TROPHIES
+        } else if show_static_trophy_slot(s.tab, won[k], has_column_film)
             && let Some(picture) = art.trophies.get(k)
         {
             let size = SLOT_FRAME_SIZE[k];
@@ -954,7 +974,7 @@ pub fn pieces(
             ));
         }
         if !rewards::card_owned(story, card) {
-            let words = poster(1).replace("%1N", &grouped(i32::from(card.cost)));
+            let words = poster(1).replace("%1N", &grouped(u32::try_from(card.cost).unwrap_or(0)));
             outlined(
                 &mut out,
                 labels,
@@ -997,7 +1017,7 @@ pub fn pieces(
             look,
             images,
             2,
-            &grouped(story.reward_points as i32),
+            &grouped(story.reward_points),
             GOLD,
             value_at,
             4,
@@ -1113,9 +1133,42 @@ mod tests {
 
     #[test]
     fn prices_group_their_thousands() {
+        assert_eq!(grouped(0), "0");
         assert_eq!(grouped(500), "500");
         assert_eq!(grouped(2000), "2,000");
         assert_eq!(grouped(10_000), "10,000");
+        assert_eq!(grouped(u32::MAX), "4,294,967,295");
+    }
+
+    #[test]
+    fn step_grid_diagonal_press_never_skips_two_rows() {
+        // Right edge of row 0 (index 3, 4 columns, 9 cards): down-right goes to row 1 (index 7),
+        // not row 2 (index 8).
+        let mut s = at(0, 3);
+        assert!(step_grid(&mut s, 9, 1, 1));
+        assert_eq!(s.index(), 7);
+
+        // From row 1 right edge onto short row 2: down-right still lands on index 8.
+        assert!(step_grid(&mut s, 9, 1, 1));
+        assert_eq!(s.index(), 8);
+
+        // Left edge of row 2 (index 8): up-left goes to row 1 (index 4), not row 0 (index 3).
+        assert!(step_grid(&mut s, 9, -1, -1));
+        assert_eq!(s.index(), 4);
+    }
+
+    #[test]
+    fn closeup_index_and_static_trophy_fallback_behave_safely() {
+        assert_eq!(closeup_index(0, 0), None);
+        assert_eq!(closeup_index(5, 0), None);
+        assert_eq!(closeup_index(0, 3), Some(0));
+        assert_eq!(closeup_index(5, 3), Some(2));
+
+        assert!(!show_static_trophy_slot(0, false, false));
+        assert!(show_static_trophy_slot(0, true, false));
+        assert!(!show_static_trophy_slot(0, true, true));
+        assert!(show_static_trophy_slot(TROPHIES, true, false));
+        assert!(show_static_trophy_slot(TROPHIES, true, true));
     }
 
     #[test]

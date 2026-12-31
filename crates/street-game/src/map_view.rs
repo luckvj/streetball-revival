@@ -295,8 +295,46 @@ const REP_FILL_STEP: f32 = 19.0;
 /// The US picture's place (`FUN_002a03c0`: (120, 113)).
 const USA_AT: Vec2 = Vec2::new(120.0, 113.0);
 
+/// Draws a focused city's name lines, pulsing their alpha with `ticks`.
+#[allow(clippy::too_many_arguments)]
+fn city_name_pieces(
+    out: &mut Vec<Piece>,
+    look: &Look,
+    labels: &mut look::Labels,
+    images: &mut Assets<Image>,
+    name: &str,
+    at: Vec2,
+    spacing: f32,
+    align: u8,
+    ticks: u64,
+) {
+    let from = out.len();
+    for (k, line) in name.split("\\n").enumerate() {
+        let at = at + Vec2::new(0.0, spacing * k as f32);
+        // The names are row widgets (kind 19), lit while their
+        // city is: 0xfbac00 (`FUN_0021c590`).
+        text(
+            out,
+            look,
+            labels,
+            images,
+            fonts::TITLE_SMALL,
+            line.trim(),
+            colours::ROW_LIT,
+            Some((NAME_SHADOW, NAME_SHADOW)),
+            at,
+            align,
+            None,
+        );
+    }
+    let pulse = f32::from(look::row_pulse(ticks)) / 255.0;
+    for p in &mut out[from..] {
+        p.colour = p.colour.with_alpha(p.colour.alpha() * pulse);
+    }
+}
+
 /// The map's pieces (`Page::Story`): `cursor` the row of the city
-/// highlighted ([`ROW_CITY`]).
+/// highlighted ([`ROW_CITY`]), pulsing its name alpha with `ticks`.
 #[allow(clippy::too_many_arguments)]
 pub fn map(
     look: &Look,
@@ -306,6 +344,30 @@ pub fn map(
     progress: &sim::Story,
     disc: &Disc,
     cursor: usize,
+    ticks: u64,
+) -> Vec<Piece> {
+    map_with_players(
+        look,
+        labels,
+        images,
+        a,
+        progress,
+        &disc.players,
+        cursor,
+        ticks,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn map_with_players(
+    look: &Look,
+    labels: &mut look::Labels,
+    images: &mut Assets<Image>,
+    a: &ScreenArt,
+    progress: &sim::Story,
+    players: &[street_assets::db::Player],
+    cursor: usize,
+    ticks: u64,
 ) -> Vec<Piece> {
     let mut out = Vec::new();
     let Some(layout) = look.layouts.iter().find(|l| l.class == CLASS) else {
@@ -334,27 +396,12 @@ pub fn map(
             && let Some(&t) = e.texts().first()
             && let Some(name) = look.text("mapscreen.txt", usize::from(t & 0xff))
         {
-            for (k, line) in name.split("\\n").enumerate() {
-                let at = at + Vec2::new(0.0, spacing * k as f32);
-                // The names are row widgets (kind 19), lit while their
-                // city is: 0xfbac00 (`FUN_0021c590`).
-                text(
-                    &mut out,
-                    look,
-                    labels,
-                    images,
-                    fonts::TITLE_SMALL,
-                    line.trim(),
-                    colours::ROW_LIT,
-                    Some((NAME_SHADOW, NAME_SHADOW)),
-                    at,
-                    e.align,
-                    None,
-                );
-            }
+            city_name_pieces(
+                &mut out, look, labels, images, name, at, spacing, e.align, ticks,
+            );
         }
     }
-    readout(&mut out, look, labels, images, a, layout, progress, disc);
+    readout(&mut out, look, labels, images, a, layout, progress, players);
     // The two prompts (`FUN_002a14f8` sets element 0x21's to "Select City",
     // 0x1c0b; element 0x22 keeps the layout's "Edit Baller"), each after its
     // button (the kind-29 icons: Cross, action 0, and Circle, 3).
@@ -424,14 +471,14 @@ fn readout(
     a: &ScreenArt,
     layout: &street_assets::font::Layout,
     progress: &sim::Story,
-    disc: &Disc,
+    players: &[street_assets::db::Player],
 ) {
     let pale = colours::PALE;
     let words = |i: usize, plain: &str| look.text("mapscreen.txt", i).unwrap_or(plain).to_owned();
     let star = progress
         .crew
         .first()
-        .and_then(|&r| disc.players.get(usize::from(r)));
+        .and_then(|&r| players.get(usize::from(r)));
     let (first, last) = star.map_or((String::new(), String::new()), |p| {
         (p.first_name.clone(), p.last_name.clone())
     });
@@ -515,7 +562,7 @@ fn readout(
         p.rect.max.x = bar_at.x + REP_BAR_WIDTH;
         out.push(p);
     }
-    let points = (progress.reputation - sim::REP_LEVEL_SIZE * level as i16).clamp(0, 10);
+    let points = reputation_bar_points(progress.reputation, level);
     if points > 0 {
         let min = at + REP_FILL_AT;
         let mut fill = Piece::new(
@@ -530,6 +577,13 @@ fn readout(
     }
 }
 
+/// Reputation bar fill points within `level` (0..=10), guarded against
+/// underflow on negative or extreme reputation values.
+fn reputation_bar_points(reputation: i16, level: usize) -> i16 {
+    reputation
+        .saturating_sub(sim::REP_LEVEL_SIZE.saturating_mul(level as i16))
+        .clamp(0, 10)
+}
 /// One city's courts, each with the events in its two slots.
 pub fn rows(city: usize) -> Vec<[Option<usize>; 2]> {
     MARKERS
@@ -570,7 +624,8 @@ pub fn city_step(city: usize, cursor: usize, dx: i32, dy: i32) -> Option<usize> 
 }
 
 /// A city's events (`Page::City`): `cursor` indexes the city's events as
-/// [`crate::story::city_rows`] lists them.
+/// [`crate::story::city_rows`] lists them, pulsing the focused court's name
+/// alpha with `ticks`.
 #[allow(clippy::too_many_arguments)]
 pub fn city(
     look: &Look,
@@ -581,6 +636,34 @@ pub fn city(
     disc: &Disc,
     city: usize,
     cursor: usize,
+    ticks: u64,
+) -> Vec<Piece> {
+    city_with_tables(
+        look,
+        labels,
+        images,
+        a,
+        progress,
+        &disc.players,
+        &disc.courts,
+        city,
+        cursor,
+        ticks,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn city_with_tables(
+    look: &Look,
+    labels: &mut look::Labels,
+    images: &mut Assets<Image>,
+    a: &ScreenArt,
+    progress: &sim::Story,
+    players: &[street_assets::db::Player],
+    courts: &[street_assets::db::Court],
+    city: usize,
+    cursor: usize,
+    ticks: u64,
 ) -> Vec<Piece> {
     let mut out = Vec::new();
     let Some(layout) = look.layouts.iter().find(|l| l.class == CLASS) else {
@@ -646,7 +729,7 @@ pub fn city(
         // The court's name (from the first slot's event).
         let first = slots.iter().flatten().next().copied();
         if let Some(ev) = first
-            && let Some(court) = disc.courts.get(usize::from(EVENTS[ev].court))
+            && let Some(court) = courts.get(usize::from(EVENTS[ev].court))
         {
             // Row widgets (`FUN_0021c590`): lit 0xfbac00, idle 0x88a0be, a
             // locked court's disabled at half brightness (+0x5a 0x7f).
@@ -657,6 +740,7 @@ pub fn city(
             } else {
                 half(colours::ROW)
             };
+            let from = out.len();
             text(
                 &mut out,
                 look,
@@ -670,6 +754,12 @@ pub fn city(
                 0,
                 Some(205.0),
             );
+            if focused {
+                let pulse = f32::from(look::row_pulse(ticks)) / 255.0;
+                for p in &mut out[from..] {
+                    p.colour = p.colour.with_alpha(p.colour.alpha() * pulse);
+                }
+            }
         }
         // The picked event's second line: its kind (`mapscreen.txt` 19..23),
         // or "Locked" (25), in the row colour.
@@ -742,7 +832,7 @@ pub fn city(
     }
     // The read-out stays under the list; the first prompt reads "Play
     // Game" (0x1c0c, `FUN_002a14f8`).
-    readout(&mut out, look, labels, images, a, layout, progress, disc);
+    readout(&mut out, look, labels, images, a, layout, progress, players);
     let play = look.text_id(0x1c0c).unwrap_or("Play Game").to_owned();
     prompts(&mut out, look, labels, images, layout, &play);
     out
@@ -873,5 +963,120 @@ mod tests {
             }
             assert_eq!(city_event_row(city, 999), None);
         }
+    }
+
+    #[test]
+    fn reputation_bar_points_saturates_on_extreme_reputation() {
+        assert_eq!(reputation_bar_points(0, 0), 0);
+        assert_eq!(reputation_bar_points(15, 1), 4);
+        assert_eq!(reputation_bar_points(i16::MIN, 0), 0);
+        assert_eq!(reputation_bar_points(i16::MIN, 5), 0);
+        assert_eq!(reputation_bar_points(i16::MAX, 5), 10);
+    }
+
+    #[test]
+    fn map_and_city_focused_names_pulse_with_ticks() {
+        use std::collections::{BTreeMap, HashMap};
+        use street_assets::font::{Element, Font, Glyph, Layout};
+
+        let mut glyphs = BTreeMap::new();
+        for ch in ('A'..='Z').chain('a'..='z').chain([' ']) {
+            glyphs.insert(
+                ch,
+                Glyph {
+                    x: 0,
+                    y: 0,
+                    width: 8,
+                    height: 12,
+                    advance: 8,
+                    x_offset: 0,
+                    top: 0,
+                },
+            );
+        }
+        let font = Font {
+            line_height: 16,
+            text_height: 12,
+            width: 8,
+            height: 12,
+            coverage: vec![255; 96],
+            glyphs,
+            kerning: HashMap::new(),
+        };
+        let pack_xy = |x: u16, y: u16| u32::from(x) | (u32::from(y) << 16);
+        let node = |id: u32, x: u16, y: u16| Element {
+            id,
+            kind: 10,
+            align: 0,
+            props: BTreeMap::from([(3, pack_xy(x, y))]),
+        };
+        let mut look = Look::empty();
+        look.fonts = vec![font; 7];
+        look.layouts.push(Layout {
+            class: CLASS,
+            elements: vec![node(1, 100, 100), node(21, 300, 120), node(22, 300, 180)],
+        });
+        let art = ScreenArt::default();
+        let story = sim::Story::default();
+        let courts: Vec<street_assets::db::Court> = (0..16)
+            .map(|i| street_assets::db::Court {
+                index: i,
+                name: format!("Court{i}"),
+                location: String::new(),
+                id: String::new(),
+                unknown: 0,
+                tier_mix: [0.0; 5],
+            })
+            .collect();
+        let mut labels = look::Labels::default();
+        let mut images = Assets::<Image>::default();
+
+        // City name on the map pulses at ticks = 26 (min pulse = 125 / 255).
+        let expected = f32::from(look::row_pulse(26)) / 255.0;
+        let mut city_name_out = Vec::new();
+        city_name_pieces(
+            &mut city_name_out,
+            &look,
+            &mut labels,
+            &mut images,
+            "New\\nYork",
+            Vec2::new(120.0, 120.0),
+            16.0,
+            0,
+            26,
+        );
+        assert_eq!(city_name_out.len(), 2);
+        for p in &city_name_out {
+            assert!(
+                (p.colour.alpha() - expected).abs() < 1e-4,
+                "focused city name should pulse to {expected}"
+            );
+        }
+
+        // Focused court name pulses on the city page while unfocused court names stay full alpha.
+        let city_pieces = city_with_tables(
+            &look,
+            &mut labels,
+            &mut images,
+            &art,
+            &story,
+            &[],
+            &courts,
+            0,
+            0,
+            26,
+        );
+        assert!(
+            city_pieces
+                .iter()
+                .any(|p| (p.colour.alpha() - expected).abs() < 1e-4),
+            "focused court name should pulse to {expected}"
+        );
+        assert!(
+            city_pieces
+                .iter()
+                .any(|p| (p.colour.alpha() - 1.0).abs() < 1e-4),
+            "unfocused court name should remain full alpha"
+        );
     }
 }

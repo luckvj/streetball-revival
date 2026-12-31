@@ -183,24 +183,26 @@ impl Picker {
         let mut row = self.row as i32 + dy;
         let mut first = self.first;
         if row < 0 {
-            if first == 0 {
-                return;
-            }
-            first -= 1;
+            first = first.saturating_sub(1);
             row = 0;
         }
         if row >= ROWS_SHOWN as i32 {
-            if (first + ROWS_SHOWN) * COLUMNS >= len {
-                return;
+            if (first + ROWS_SHOWN) * COLUMNS < len {
+                first += 1;
             }
-            first += 1;
             row = ROWS_SHOWN as i32 - 1;
         }
-        let row = row as usize;
-        let start = (first + row) * COLUMNS;
-        if start >= len {
-            return;
+        let last_row = (len - 1) / COLUMNS;
+        let mut row = row as usize;
+        if first + row > last_row {
+            if first > last_row {
+                first = last_row;
+                row = 0;
+            } else {
+                row = last_row - first;
+            }
         }
+        let start = (first + row) * COLUMNS;
         self.first = first;
         self.row = row;
         self.col = col.min(len - 1 - start);
@@ -281,6 +283,52 @@ fn place_lines(
     }
 }
 
+/// The category row on [`CATEGORY_NODE`]: My Team's pulses in `0xfbac00`,
+/// the crew's sits idle in `0x88a0be` (`FUN_0027e458`).
+#[allow(clippy::too_many_arguments)]
+fn category_header(
+    out: &mut Vec<Piece>,
+    look: &Look,
+    labels: &mut look::Labels,
+    images: &mut Assets<Image>,
+    layout: &street_assets::font::Layout,
+    mode: Mode,
+    title: &str,
+    ticks: u64,
+) {
+    if let Some(at) = choose::element(layout, CATEGORY_NODE).and_then(choose::spot) {
+        let colour = if mode == Mode::Crew {
+            colours::ROW
+        } else {
+            colours::ROW_LIT
+        };
+        let height = look
+            .fonts
+            .get(fonts::LIST)
+            .map_or(20.0, |f| f.text_height as f32);
+        // The row widget's text sits with its middle on the node and 13
+        // under it (measured against `bal_crew.png`).
+        let from = out.len();
+        place_lines(
+            out,
+            labels,
+            look,
+            images,
+            fonts::LIST,
+            &[title],
+            colour,
+            at + Vec2::new(0.0, 13.0 - height / 2.0),
+            Align::Centre,
+        );
+        if mode == Mode::MyTeam {
+            let pulse = f32::from(look::row_pulse(ticks)) / 255.0;
+            for p in &mut out[from..] {
+                p.colour = p.colour.with_alpha(p.colour.alpha() * pulse);
+            }
+        }
+    }
+}
+
 /// The screen's pieces over its layout (the title, the help line and the
 /// Help legend come with it).
 pub fn pieces(
@@ -303,35 +351,12 @@ pub fn pieces(
     let p = view.picker;
     let list = &view.category.players;
     let spot = |id: u32| choose::element(layout, id).and_then(choose::spot);
-    // The category's row: My Team's in 0xfbac00 between L1 and R1, the
-    // crew's in the row widget's idle 0x88a0be (`FUN_0027e458`).
-    if let Some(at) = spot(CATEGORY_NODE) {
-        let title = look
-            .text("createteam.txt", view.category.title)
-            .unwrap_or("");
-        let colour = if view.mode == Mode::Crew {
-            colours::ROW
-        } else {
-            colours::ROW_LIT
-        };
-        let height = look
-            .fonts
-            .get(fonts::LIST)
-            .map_or(20.0, |f| f.text_height as f32);
-        // The row widget's text sits with its middle on the node and 13
-        // under it (measured against `bal_crew.png`).
-        place_lines(
-            &mut out,
-            labels,
-            look,
-            images,
-            fonts::LIST,
-            &[title],
-            colour,
-            at + Vec2::new(0.0, 13.0 - height / 2.0),
-            Align::Centre,
-        );
-    }
+    let title = look
+        .text("createteam.txt", view.category.title)
+        .unwrap_or("");
+    category_header(
+        &mut out, look, labels, images, layout, view.mode, title, ticks,
+    );
     if view.mode == Mode::MyTeam {
         for (k, &id) in SIDE_ARROWS.iter().enumerate() {
             if let Some(at) = spot(id) {
@@ -776,26 +801,31 @@ fn rule(gm: &crate::boards::Gm, width: f32, y: f32) -> Piece {
     line
 }
 
-/// Breaks `text` into lines no wider than `width` in `font`.
+/// Breaks `text` into lines no wider than `width` in `font`, preserving
+/// explicit `\n` and `\\n` line breaks.
 fn wrap(look: &Look, font: usize, text: &str, width: f32) -> Vec<String> {
     let Some(f) = look.fonts.get(font) else {
-        return vec![text.to_owned()];
+        return text
+            .replace("\\n", "\n")
+            .split('\n')
+            .map(str::to_owned)
+            .collect();
     };
     let mut lines = Vec::new();
-    let mut line = String::new();
-    for word in text.split_whitespace() {
-        let next = if line.is_empty() {
-            word.to_owned()
-        } else {
-            format!("{line} {word}")
-        };
-        if f.measure(&next) as f32 > width && !line.is_empty() {
-            lines.push(std::mem::replace(&mut line, word.to_owned()));
-        } else {
-            line = next;
+    for para in text.replace("\\n", "\n").split('\n') {
+        let mut line = String::new();
+        for word in para.split_whitespace() {
+            let next = if line.is_empty() {
+                word.to_owned()
+            } else {
+                format!("{line} {word}")
+            };
+            if f.measure(&next) as f32 > width && !line.is_empty() {
+                lines.push(std::mem::replace(&mut line, word.to_owned()));
+            } else {
+                line = next;
+            }
         }
-    }
-    if !line.is_empty() {
         lines.push(line);
     }
     lines
@@ -1149,5 +1179,139 @@ mod tests {
         assert_eq!(p.category, 0);
         p.turn(-1, &cats);
         assert_eq!(p.category, 2);
+    }
+
+    #[test]
+    fn picker_step_updates_col_on_diagonal_press_at_top_bottom_and_single_row() {
+        // Top row: up-right clamps row to 0 and still advances col.
+        let mut p = Picker::default();
+        p.step(1, -1, 12);
+        assert_eq!((p.first, p.row, p.col), (0, 0, 1));
+
+        // Bottom row: down-right clamps first/row and still advances col within the short row.
+        p.first = 1;
+        p.row = 1;
+        p.col = 0;
+        p.step(1, 1, 12);
+        assert_eq!((p.first, p.row, p.col), (1, 1, 1));
+
+        // Single-row list (len <= COLUMNS): down-right clamps to row 0 and still moves col.
+        let mut single = Picker::default();
+        single.step(1, 1, 3);
+        assert_eq!((single.first, single.row, single.col), (0, 0, 1));
+    }
+
+    #[test]
+    fn wrap_preserves_explicit_newline_and_escaped_newline_breaks() {
+        use std::collections::{BTreeMap, HashMap};
+        use street_assets::font::{Font, Glyph};
+
+        let mut glyphs = BTreeMap::new();
+        for ch in ('a'..='z').chain([' ']) {
+            glyphs.insert(
+                ch,
+                Glyph {
+                    x: 0,
+                    y: 0,
+                    width: 10,
+                    height: 12,
+                    advance: 10,
+                    x_offset: 0,
+                    top: 0,
+                },
+            );
+        }
+        let mut look = Look::empty();
+        look.fonts.push(Font {
+            line_height: 16,
+            text_height: 12,
+            width: 10,
+            height: 12,
+            coverage: vec![255; 120],
+            glyphs,
+            kerning: HashMap::new(),
+        });
+
+        assert_eq!(
+            wrap(&look, 0, "one two\\nthree\\n\\nfour five", 500.0),
+            vec!["one two", "three", "", "four five"]
+        );
+        assert_eq!(
+            wrap(&look, 0, "aa bb cc\ndd ee", 50.0),
+            vec!["aa bb", "cc", "dd ee"]
+        );
+    }
+
+    #[test]
+    fn category_header_pulses_in_my_team_mode_only() {
+        use std::collections::{BTreeMap, HashMap};
+        use street_assets::font::{Element, Font, Glyph, Layout};
+
+        let mut glyphs = BTreeMap::new();
+        for ch in ('A'..='Z').chain('a'..='z').chain([' ']) {
+            glyphs.insert(
+                ch,
+                Glyph {
+                    x: 0,
+                    y: 0,
+                    width: 8,
+                    height: 12,
+                    advance: 8,
+                    x_offset: 0,
+                    top: 0,
+                },
+            );
+        }
+        let font = Font {
+            line_height: 16,
+            text_height: 12,
+            width: 8,
+            height: 12,
+            coverage: vec![255; 96],
+            glyphs,
+            kerning: HashMap::new(),
+        };
+        let mut look = Look::empty();
+        look.fonts = vec![font.clone(), font.clone(), font];
+        let layout = Layout {
+            class: CLASS,
+            elements: vec![Element {
+                id: CATEGORY_NODE,
+                kind: 10,
+                align: 0,
+                props: BTreeMap::from([(3, 200u32 | (100u32 << 16))]),
+            }],
+        };
+        let mut labels = look::Labels::default();
+        let mut images = Assets::<Image>::default();
+
+        let mut my_team = Vec::new();
+        category_header(
+            &mut my_team,
+            &look,
+            &mut labels,
+            &mut images,
+            &layout,
+            Mode::MyTeam,
+            "League Players",
+            26,
+        );
+        assert_eq!(my_team.len(), 1);
+        let expected = f32::from(look::row_pulse(26)) / 255.0;
+        assert!((my_team[0].colour.alpha() - expected).abs() < 1e-4);
+
+        let mut crew = Vec::new();
+        category_header(
+            &mut crew,
+            &look,
+            &mut labels,
+            &mut images,
+            &layout,
+            Mode::Crew,
+            "League Players",
+            26,
+        );
+        assert_eq!(crew.len(), 1);
+        assert!((crew[0].colour.alpha() - 1.0).abs() < 1e-4);
     }
 }

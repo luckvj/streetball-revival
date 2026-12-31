@@ -35,10 +35,10 @@ const STAR_GAP: f32 = 20.0;
 
 /// The layout class of an event's intro.
 pub fn class(ev: usize) -> u32 {
-    match EVENTS[ev].kind {
-        EventKind::Pickup => 49,
-        EventKind::Tournament => 50,
-        EventKind::StreetChallenge => 51,
+    match EVENTS.get(ev).map(|row| row.kind) {
+        Some(EventKind::Tournament) => 50,
+        Some(EventKind::StreetChallenge) => 51,
+        Some(EventKind::Pickup) | None => 49,
     }
 }
 
@@ -46,10 +46,13 @@ pub fn class(ev: usize) -> u32 {
 /// `tourneyintro.txt` 0, `streetchallengeintro.txt` 0; `FUN_002d1570`
 /// sets element 6 to 0x1501 "Be A Legend" on court 10).
 pub fn title_id(ev: usize) -> u16 {
-    match EVENTS[ev].kind {
+    let Some(row) = EVENTS.get(ev) else {
+        return 0x1300;
+    };
+    match row.kind {
         EventKind::Pickup => 0x1300,
         EventKind::Tournament => 0x1400,
-        EventKind::StreetChallenge if EVENTS[ev].court == LEGEND_COURT => 0x1501,
+        EventKind::StreetChallenge if row.court == LEGEND_COURT => 0x1501,
         EventKind::StreetChallenge => 0x1500,
     }
 }
@@ -58,8 +61,11 @@ pub fn title_id(ev: usize) -> u16 {
 /// (0x1302 + court), `0x493e58` (0x1404 + court) or `0x492618` (0x1505 +
 /// court).
 pub fn story_id(ev: usize) -> u16 {
-    let court = EVENTS[ev].court;
-    match EVENTS[ev].kind {
+    let Some(row) = EVENTS.get(ev) else {
+        return 0x1302;
+    };
+    let court = row.court;
+    match row.kind {
         EventKind::Pickup => 0x1302 + court,
         EventKind::Tournament => 0x1404 + court,
         EventKind::StreetChallenge => 0x1505 + court,
@@ -69,7 +75,8 @@ pub fn story_id(ev: usize) -> u16 {
 /// A street challenge's rule (element 5, the table at `0x492630`: 0x1510
 /// + court).
 pub fn rule_id(ev: usize) -> Option<u16> {
-    (EVENTS[ev].kind == EventKind::StreetChallenge).then(|| 0x1510 + EVENTS[ev].court)
+    let row = EVENTS.get(ev)?;
+    (row.kind == EventKind::StreetChallenge).then(|| 0x1510 + row.court)
 }
 
 /// The progress line (element 3). `FUN_002be518`: "Progress: %1d/%2d at
@@ -80,9 +87,11 @@ pub fn rule_id(ev: usize) -> Option<u16> {
 /// else 0x1504 of the target once cleared (0 before), the target and the
 /// name.
 pub fn progress_line(look: &Look, story: &Story, ev: usize, court: &str) -> String {
-    let row = &EVENTS[ev];
+    let Some(row) = EVENTS.get(ev) else {
+        return String::new();
+    };
     let target = i32::from(row.target.max(0));
-    let tally = i32::from(story.progress[ev]);
+    let tally = i32::from(story.progress.get(ev).copied().unwrap_or(0));
     let format = |id: u16, plain: &str, first: i32| {
         look.text_id(id)
             .unwrap_or(plain)
@@ -164,7 +173,22 @@ pub fn pieces(
     story: &Story,
     ev: usize,
 ) -> Vec<Piece> {
+    pieces_with_courts(look, labels, images, &art.courts, &disc.courts, story, ev)
+}
+
+fn pieces_with_courts(
+    look: &Look,
+    labels: &mut look::Labels,
+    images: &mut Assets<Image>,
+    court_art: &[Option<crate::art::CourtArt>],
+    courts: &[street_assets::db::Court],
+    story: &Story,
+    ev: usize,
+) -> Vec<Piece> {
     let mut out = Vec::new();
+    let Some(row) = EVENTS.get(ev) else {
+        return out;
+    };
     let Some(layout) = look.layouts.iter().find(|l| l.class == class(ev)) else {
         return out;
     };
@@ -179,13 +203,13 @@ pub fn pieces(
             .and_then(|e| e.position())
             .map(|(x, y)| Vec2::new(f32::from(x), f32::from(y)))
     };
-    let court_index = EVENTS[ev].court;
-    let court = disc.courts.get(usize::from(court_index));
+    let court_index = row.court;
+    let court = courts.get(usize::from(court_index));
     let name = court.map_or_else(String::new, |c| c.name.clone());
     // The picture, centred on element 2.
     if let (Some(at), Some(picture)) = (
         point(2),
-        art.courts
+        court_art
             .get(usize::from(court_index))
             .and_then(|c| c.as_ref())
             .and_then(|c| c.picture.clone()),
@@ -314,5 +338,24 @@ mod tests {
             progress_line(&look, &story, 12, "Soul in the Hole"),
             "You have not completed this Street Challenge."
         );
+    }
+
+    #[test]
+    fn out_of_bounds_event_returns_safe_fallbacks() {
+        let look = Look::empty();
+        let story = Story::default();
+        let mut labels = look::Labels::default();
+        let mut images = Assets::<Image>::default();
+        for oob in [EVENTS.len(), usize::MAX] {
+            assert_eq!(class(oob), 49);
+            assert_eq!(title_id(oob), 0x1300);
+            assert_eq!(story_id(oob), 0x1302);
+            assert_eq!(rule_id(oob), None);
+            assert_eq!(progress_line(&look, &story, oob, "Court"), "");
+            assert!(
+                pieces_with_courts(&look, &mut labels, &mut images, &[], &[], &story, oob)
+                    .is_empty()
+            );
+        }
     }
 }

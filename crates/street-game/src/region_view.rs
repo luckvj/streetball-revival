@@ -125,6 +125,19 @@ fn element_at(layout: &Layout, id: u32) -> Option<Vec2> {
     choose::element(layout, id).and_then(choose::spot)
 }
 
+fn label_colour(e: &street_assets::font::Element, bright: bool) -> [u8; 4] {
+    let mut colour = e
+        .props
+        .get(&10)
+        .map_or(colours::CREAM, |&c| street_assets::font::argb(c));
+    if !bright {
+        for c in &mut colour[..3] {
+            *c = (u16::from(*c) * 0x7f / 0xff) as u8;
+        }
+    }
+    colour
+}
+
 /// The screen's pieces over its layout (the title, the help line and the
 /// Help legend come with it).
 pub fn pieces(
@@ -133,6 +146,35 @@ pub fn pieces(
     images: &mut Assets<Image>,
     art: &Art,
     disc: &Disc,
+    view: &View,
+    ticks: u64,
+) -> Vec<Piece> {
+    pieces_with_tables(
+        look,
+        labels,
+        images,
+        &art.courts,
+        &art.logos,
+        &art.logos_big,
+        &disc.courts,
+        &disc.teams,
+        &|t| crate::chooseteam::meters(disc, usize::from(t)),
+        view,
+        ticks,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pieces_with_tables(
+    look: &Look,
+    labels: &mut look::Labels,
+    images: &mut Assets<Image>,
+    court_art: &[Option<crate::art::CourtArt>],
+    logos: &[Handle<Image>],
+    logos_big: &[Option<(Handle<Image>, Vec2)>],
+    courts: &[street_assets::db::Court],
+    teams: &[street_assets::db::Team],
+    meters_of: &dyn Fn(u16) -> [u8; 3],
     view: &View,
     ticks: u64,
 ) -> Vec<Piece> {
@@ -151,7 +193,7 @@ pub fn pieces(
     // The region: its court's picture, its arrows while it is picked, its
     // name and its court's.
     // The region list is disabled while a team is picked.
-    if let (Some(at), Some(Some(court))) = (element_at(layout, PICTURE), art.courts.get(view.court))
+    if let (Some(at), Some(Some(court))) = (element_at(layout, PICTURE), court_art.get(view.court))
         && let Some(picture) = &court.picture
     {
         let mut p = Piece::new(picture.clone(), Rect::from_center_size(at, PICTURE_SIZE));
@@ -181,21 +223,13 @@ pub fn pieces(
             && let Some(at) = choose::spot(e)
         {
             let font = e.props.get(&13).map_or(fonts::LIST, |&f| f as usize);
-            let mut colour = e
-                .props
-                .get(&10)
-                .map_or(colours::CREAM, |&c| street_assets::font::argb(c));
-            if !bright {
-                for c in &mut colour[..3] {
-                    *c = (u16::from(*c) * 0x7f / 0xff) as u8;
-                }
-            }
+            let colour = label_colour(e, bright);
             choose::place(out, labels, look, images, font, s, colour, at, e.align);
         }
     };
     let region = look.text("choosergn.txt", 7 + view.region).unwrap_or("");
     text(&mut out, labels, images, REGION, region, true);
-    if let Some(court) = disc.courts.get(view.court) {
+    if let Some(court) = courts.get(view.court) {
         text(&mut out, labels, images, COURT, &court.name, true);
     }
     // The right panel: the Vol. 2 logo, or the focused team's.
@@ -211,11 +245,10 @@ pub fn pieces(
                 }
             }
             Some(team) => {
-                if let Some((image, size)) = disc
-                    .teams
+                if let Some((image, size)) = teams
                     .get(usize::from(team))
                     .and_then(|t| usize::try_from(t.logo).ok())
-                    .and_then(|l| art.logos_big.get(l))
+                    .and_then(|l| logos_big.get(l))
                     .and_then(|l| l.as_ref())
                 {
                     out.push(Piece::new(image.clone(), Rect::from_center_size(at, *size)));
@@ -223,14 +256,14 @@ pub fn pieces(
             }
         }
     }
-    if let Some(t) = shown.and_then(|t| disc.teams.get(usize::from(t))) {
+    if let Some(t) = shown.and_then(|t| teams.get(usize::from(t))) {
         text(&mut out, labels, images, TEAM_NAME, &t.full_name(), true);
     }
-    let levels = shown.map_or([0; 3], |t| crate::chooseteam::meters(disc, usize::from(t)));
+    let levels = shown.map_or([0; 3], meters_of);
     for (k, &id) in METERS.iter().enumerate() {
         if let Some(at) = element_at(layout, id) {
             for mut p in crate::chooseteam::meter(pm, at, levels[k]) {
-                p.colour = tint(!picking_region);
+                p.colour = tint(shown.is_some());
                 out.push(p);
             }
         }
@@ -240,7 +273,7 @@ pub fn pieces(
             .and_then(|e| e.props.get(&14))
             .and_then(|&t| look.text_id(t as u16))
         {
-            text(&mut out, labels, images, id, word, !picking_region);
+            text(&mut out, labels, images, id, word, shown.is_some());
         }
     }
     // The tiles, the checks, the boss's card and the cursor.
@@ -253,13 +286,12 @@ pub fn pieces(
             Vec2::new(node.x, node.y - TILE.height() / 2.0),
             Vec2::new(node.x + TILE.width(), node.y + TILE.height() / 2.0),
         );
-        if let Some(logo) = disc
-            .teams
+        if let Some(logo) = teams
             .get(usize::from(team))
             .and_then(|t| usize::try_from(t.logo).ok())
-            .and_then(|l| art.logos.get(l))
+            .and_then(|l| logos.get(l))
         {
-            let mut p = Piece::part(logo.clone(), TILE, rect);
+            let mut p = Piece::new(logo.clone(), rect);
             p.colour = tint(!picking_region);
             out.push(p);
         }
@@ -277,11 +309,10 @@ pub fn pieces(
     }
     if let Some(node) = element_at(layout, BOSS) {
         let boss_beaten = view.beaten.get(view.teams.len()) == Some(&true);
-        let (image, size) = match disc
-            .teams
+        let (image, size) = match teams
             .get(usize::from(view.boss))
             .and_then(|t| usize::try_from(t.logo).ok())
-            .and_then(|l| art.logos_big.get(l))
+            .and_then(|l| logos_big.get(l))
             .and_then(|l| l.as_ref())
         {
             Some((logo, size)) if boss_beaten => (logo.clone(), *size),
@@ -374,5 +405,193 @@ mod tests {
             ..locked
         };
         assert_eq!(shown_team(&beaten), Some(40));
+    }
+
+    #[test]
+    fn locked_boss_dims_zeroed_meters_and_tiles_use_whole_logo_image() {
+        use std::collections::{BTreeMap, HashMap};
+        use street_assets::font::{Element, Font, Glyph};
+
+        let mut images = Assets::<Image>::default();
+        let h = |images: &mut Assets<Image>| images.add(Image::default());
+        let meter_frame = h(&mut images);
+        let team_logo = h(&mut images);
+        let pm = look::PrematchArt {
+            arrow_up: h(&mut images),
+            arrow_down: h(&mut images),
+            arrow_size: Vec2::splat(16.0),
+            arrow_left: h(&mut images),
+            arrow_right: h(&mut images),
+            arrow_side_size: Vec2::splat(16.0),
+            pad_icon: h(&mut images),
+            pad_icon_size: Vec2::splat(16.0),
+            tab_wide: std::array::from_fn(|_| h(&mut images)),
+            tab_wide_size: Vec2::splat(16.0),
+            corner: std::array::from_fn(|_| h(&mut images)),
+            corner_size: Vec2::splat(16.0),
+            line: std::array::from_fn(|_| h(&mut images)),
+            tabs: std::array::from_fn(|_| h(&mut images)),
+            tabs_size: Vec2::splat(16.0),
+            cursor_wide: h(&mut images),
+            cursor_wide_size: Vec2::splat(16.0),
+            cursor: h(&mut images),
+            cursor_size: Vec2::splat(16.0),
+            cursor_court: h(&mut images),
+            cursor_court_size: Vec2::splat(16.0),
+            name_star: h(&mut images),
+            name_star_size: Vec2::splat(16.0),
+            meter: [
+                meter_frame.clone(),
+                h(&mut images),
+                h(&mut images),
+                h(&mut images),
+            ],
+            meter_frame_size: Vec2::new(80.0, 12.0),
+            meter_fill_size: Vec2::new(10.0, 8.0),
+            meter_fill_levels: std::array::from_fn(|_| h(&mut images)),
+            badge: h(&mut images),
+            badge_size: Vec2::splat(16.0),
+            tile_back: Vec::new(),
+            tile_back_size: Vec2::splat(16.0),
+            tile_frame: h(&mut images),
+            tile_size: Vec2::splat(16.0),
+            tile_mystery: h(&mut images),
+            tile_mystery_size: Vec2::splat(16.0),
+            check: h(&mut images),
+            check_size: Vec2::splat(16.0),
+            tile_back_small: Vec::new(),
+            tile_back_small_size: Vec2::splat(16.0),
+            tile_frame_small: h(&mut images),
+            tile_small_size: Vec2::splat(16.0),
+            star_card: h(&mut images),
+            star_card_size: Vec2::new(55.0, 53.0),
+            vol2: None,
+        };
+        let mut glyphs = BTreeMap::new();
+        for ch in ('A'..='Z').chain('a'..='z').chain([' ']) {
+            glyphs.insert(
+                ch,
+                Glyph {
+                    x: 0,
+                    y: 0,
+                    width: 8,
+                    height: 12,
+                    advance: 8,
+                    x_offset: 0,
+                    top: 0,
+                },
+            );
+        }
+        let font = Font {
+            line_height: 16,
+            text_height: 12,
+            width: 8,
+            height: 12,
+            coverage: vec![255; 96],
+            glyphs,
+            kerning: HashMap::new(),
+        };
+        let pack_xy = |x: u16, y: u16| u32::from(x) | (u32::from(y) << 16);
+        let mut look = Look::empty();
+        look.fonts = vec![font.clone(), font.clone(), font];
+        look.prematch = Some(pm);
+        let word_elem = Element {
+            id: WORDS[0],
+            kind: 4,
+            align: 0,
+            props: BTreeMap::from([(3, pack_xy(350, 160)), (14, 0)]),
+        };
+        look.layouts.push(Layout {
+            class: CLASS,
+            elements: vec![
+                Element {
+                    id: METERS[0],
+                    kind: 20,
+                    align: 0,
+                    props: BTreeMap::from([(3, pack_xy(400, 160))]),
+                },
+                word_elem.clone(),
+                Element {
+                    id: TILES[0],
+                    kind: 10,
+                    align: 0,
+                    props: BTreeMap::from([(3, pack_xy(350, 260))]),
+                },
+            ],
+        });
+
+        let teams_db = vec![street_assets::db::Team {
+            index: 0,
+            name: "Team".into(),
+            city: "City".into(),
+            nickname: "Nick".into(),
+            roster: Vec::new(),
+            logo: 0,
+        }];
+        let logos = vec![team_logo.clone()];
+        let region_teams = [0u16];
+        let mut labels = look::Labels::default();
+
+        // Focusing a locked boss leaves `shown` as None: zeroed meters must be dimmed,
+        // and the ordinary team's tile must be a full `Piece::new` (`source == None`).
+        let locked_view = View {
+            region: 0,
+            teams: &region_teams,
+            boss: 0,
+            court: 0,
+            beaten: vec![false, false],
+            focus: Some(1),
+        };
+        let locked_pieces = pieces_with_tables(
+            &look,
+            &mut labels,
+            &mut images,
+            &[],
+            &logos,
+            &[],
+            &[],
+            &teams_db,
+            &|_| [3, 3, 3],
+            &locked_view,
+            0,
+        );
+        let meter_piece = locked_pieces
+            .iter()
+            .find(|p| p.image == meter_frame)
+            .expect("meter frame piece");
+        assert_eq!(
+            meter_piece.colour,
+            Color::srgb(DISABLED, DISABLED, DISABLED)
+        );
+        let tile_piece = locked_pieces
+            .iter()
+            .find(|p| p.image == team_logo)
+            .expect("team tile piece");
+        assert_eq!(tile_piece.source, None);
+        assert!(label_colour(&word_elem, false)[0] < label_colour(&word_elem, true)[0]);
+
+        // Focusing an ordinary team lights up the meters at full brightness.
+        let open_view = View {
+            focus: Some(0),
+            ..locked_view
+        };
+        let open_pieces = pieces_with_tables(
+            &look,
+            &mut labels,
+            &mut images,
+            &[],
+            &logos,
+            &[],
+            &[],
+            &teams_db,
+            &|_| [3, 3, 3],
+            &open_view,
+            0,
+        );
+        let meter_piece = open_pieces
+            .iter()
+            .find(|p| p.image == meter_frame)
+            .expect("meter frame piece");
+        assert_eq!(meter_piece.colour, Color::srgb(1.0, 1.0, 1.0));
     }
 }

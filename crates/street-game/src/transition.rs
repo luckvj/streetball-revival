@@ -697,8 +697,9 @@ pub struct Transition {
     injected: Vec<Press>,
     /// The movie's sound, due at this time.
     sound: Option<(f64, i32)>,
-    /// The overlay to remove once the state the movie led to has drawn.
-    lift: Option<Entity>,
+    /// The overlays to remove once the state the movie led to has drawn
+    /// (or when a new transition interrupts one still playing).
+    lift: Vec<Entity>,
     /// A Start the change's check took, for the next update.
     skip: Option<Skip>,
     /// A title has stood (the front end's `+0x6c`, set as the first
@@ -780,6 +781,9 @@ impl Transition {
 
     /// Starts `change` at `now`.
     pub fn begin(&mut self, change: Change, now: f64) {
+        if let Phase::Playing { overlay, .. } = self.phase {
+            self.lift.push(overlay);
+        }
         self.queue.clear();
         self.skip = None;
         if change.whoosh {
@@ -935,7 +939,7 @@ pub fn advance(
     if t.idle() {
         t.clock += f64::from(time.delta_secs());
     }
-    if let Some(overlay) = t.lift.take() {
+    for overlay in t.lift.drain(..) {
         commands.entity(overlay).despawn();
     }
     if let (Some((at, k)), Some(mut sfx)) = (t.sound, sfx)
@@ -1182,7 +1186,9 @@ fn arrive(
         t.titled = true;
     }
     t.armed = false;
-    t.lift = overlay;
+    if let Some(overlay) = overlay {
+        t.lift.push(overlay);
+    }
     t.phase = Phase::Arriving { since: now, change };
 }
 
@@ -1813,5 +1819,53 @@ mod tests {
         t.record_starts = true;
         t.begin(Change::new(0x03, 0x05, Kind::Forward, false, None), 2.5);
         assert_eq!(t.starts, vec![2.5]);
+    }
+
+    #[test]
+    fn begin_interrupting_playing_queues_and_despawns_overlay_on_advance() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>();
+        app.insert_resource(State::new(Screen::Menu));
+        app.init_resource::<NextState<Screen>>();
+        app.init_resource::<Time<Real>>();
+        let overlay_a = app.world_mut().spawn_empty().id();
+        let overlay_b = app.world_mut().spawn_empty().id();
+
+        let empty_reel = || Reel {
+            names: Vec::new(),
+            index: 0,
+            clip: None,
+            next: None,
+            due: 0.0,
+            ended: None,
+            boot: false,
+        };
+        let mut t = Transition {
+            phase: Phase::Playing {
+                reel: empty_reel(),
+                overlay: overlay_a,
+                change: Change::new(0x03, 0x05, Kind::Forward, false, None),
+            },
+            ..Default::default()
+        };
+        t.begin(Change::new(0x05, 0x06, Kind::Forward, false, None), 1.0);
+        assert_eq!(t.lift, vec![overlay_a]);
+
+        // A second interruption before advance runs must retain both overlays.
+        t.phase = Phase::Playing {
+            reel: empty_reel(),
+            overlay: overlay_b,
+            change: Change::new(0x05, 0x06, Kind::Forward, false, None),
+        };
+        t.begin(Change::new(0x06, 0x03, Kind::Back, false, None), 2.0);
+        assert_eq!(t.lift, vec![overlay_a, overlay_b]);
+
+        app.insert_resource(t);
+        app.add_systems(Update, advance);
+        app.update();
+
+        assert!(app.world().get_entity(overlay_a).is_err());
+        assert!(app.world().get_entity(overlay_b).is_err());
+        assert!(app.world().resource::<Transition>().lift.is_empty());
     }
 }

@@ -93,8 +93,42 @@ fn static_words(
     }
 }
 
-/// `words` on element `e` by its font, colour (prop 10) and anchor, a line
-/// at a time.
+/// Top y of a `lines`-line text block anchored at `at_y` with `align`
+/// (`(align >> 2) & 3`: 0 top, 1 middle, 2 bottom).
+fn block_top_y(at_y: f32, align: u8, lines: usize, text_height: f32, line_height: f32) -> f32 {
+    let block_h = if lines == 0 {
+        0.0
+    } else {
+        text_height + line_height * (lines - 1) as f32
+    };
+    at_y - match (align >> 2) & 3 {
+        1 => block_h / 2.0,
+        2 => block_h,
+        _ => 0.0,
+    }
+}
+
+/// Visual centre of a single-line text box of `(width, text_height)` anchored
+/// at `at` by `align` (matching `event_intro::anchored`).
+fn text_middle(at: Vec2, align: u8, width: f32, text_height: f32) -> Vec2 {
+    let top_left = at
+        - Vec2::new(
+            match align & 3 {
+                1 => width / 2.0,
+                2 => width,
+                _ => 0.0,
+            },
+            match (align >> 2) & 3 {
+                1 => text_height / 2.0,
+                2 => text_height,
+                _ => 0.0,
+            },
+        );
+    top_left + Vec2::new(width, text_height) / 2.0
+}
+
+/// `words` on element `e` by its font, colour (prop 10) and anchor, with
+/// multi-line block height anchored once.
 fn write(
     out: &mut Vec<Piece>,
     labels: &mut look::Labels,
@@ -109,8 +143,13 @@ fn write(
         .props
         .get(&10)
         .map_or(colours::CREAM, |&c| street_assets::font::argb(c));
-    let line = look.fonts.get(font).map_or(20.0, |f| f.line_height as f32);
-    for (k, l) in words.split('\n').enumerate() {
+    let (line_height, text_height) = look.fonts.get(font).map_or((20.0, 20.0), |f| {
+        (f.line_height as f32, f.text_height as f32)
+    });
+    let lines: Vec<&str> = words.split('\n').collect();
+    let top_y = block_top_y(at.y, e.align, lines.len(), text_height, line_height);
+    let horiz = e.align & 3;
+    for (k, l) in lines.iter().enumerate() {
         place(
             out,
             labels,
@@ -119,8 +158,8 @@ fn write(
             font,
             l.trim_start(),
             colour,
-            at + Vec2::new(0.0, line * k as f32),
-            e.align,
+            Vec2::new(at.x, top_y + line_height * k as f32),
+            horiz,
         );
     }
 }
@@ -186,12 +225,20 @@ pub fn pieces(
         place(
             &mut out, labels, look, images, font, &name, colour, at, e.align,
         );
-        let width = look
-            .fonts
-            .get(font)
-            .map_or(0.0, |f| f.measure(&name) as f32);
-        star(&mut out, look, at + Vec2::new(width / 2.0 + 14.0, 0.0));
-        star(&mut out, look, at - Vec2::new(width / 2.0 + 14.0, 0.0));
+        let (width, text_height) = look.fonts.get(font).map_or((0.0, 0.0), |f| {
+            (f.measure(&name) as f32, f.text_height as f32)
+        });
+        let middle = text_middle(at, e.align, width, text_height);
+        star(
+            &mut out,
+            look,
+            Vec2::new(middle.x + width / 2.0 + 14.0, middle.y),
+        );
+        star(
+            &mut out,
+            look,
+            Vec2::new(middle.x - width / 2.0 - 14.0, middle.y),
+        );
     }
     let text = |k: usize, or: &str| look.text("bealegendend.txt", k).unwrap_or(or).to_owned();
     let values = [
@@ -230,5 +277,110 @@ mod tests {
     fn the_boards_take_their_constructors_layouts_and_backdrops() {
         assert_eq!((class_of(0), backdrop_of(0)), (0x3b, 0x14));
         assert_eq!((class_of(1), backdrop_of(1)), (0x3c, 0x10));
+    }
+
+    #[test]
+    fn write_centers_multiline_block_once_and_legend_stars_follow_align_middle_y() {
+        use std::collections::{BTreeMap, HashMap};
+        use street_assets::font::{Element, Font, Glyph};
+
+        let mut glyphs = BTreeMap::new();
+        for ch in ('A'..='Z').chain('a'..='z').chain([' ']) {
+            glyphs.insert(
+                ch,
+                Glyph {
+                    x: 0,
+                    y: 0,
+                    width: 10,
+                    height: 16,
+                    advance: 10,
+                    x_offset: 0,
+                    top: 0,
+                },
+            );
+        }
+        let font = Font {
+            line_height: 24,
+            text_height: 16,
+            width: 10,
+            height: 16,
+            coverage: vec![255; 160],
+            glyphs,
+            kerning: HashMap::new(),
+        };
+        let pack_xy = |x: u16, y: u16| u32::from(x) | (u32::from(y) << 16);
+
+        // Multi-line middle-anchored block (align = 1 | 4): 2 lines -> block_h = 16 + 24 = 40.
+        // Centered on y = 200: line 0 top = 180, line 1 top = 204 (bottom = 220, midpoint = 200).
+        let mut look = Look::empty();
+        look.fonts = vec![font.clone(), font.clone(), font.clone(), font];
+        let mut labels = look::Labels::default();
+        let mut images = Assets::<Image>::default();
+        let elem = Element {
+            id: 1,
+            kind: 4,
+            align: 1 | 4,
+            props: BTreeMap::from([(3, pack_xy(320, 200)), (13, 2)]),
+        };
+        let mut out = Vec::new();
+        write(
+            &mut out,
+            &mut labels,
+            &look,
+            &mut images,
+            &elem,
+            "LineA\nLineB",
+        );
+        assert_eq!(out.len(), 2);
+        assert!((out[0].rect.min.y - 180.0).abs() < 1e-4);
+        assert!((out[1].rect.min.y - 204.0).abs() < 1e-4);
+        let block_mid = (out[0].rect.min.y + (out[1].rect.min.y + 16.0)) / 2.0;
+        assert!((block_mid - 200.0).abs() < 1e-4);
+
+        // Bottom-anchored 2-line block (align = 1 | 8): line 1 text bottom sits at y = 200.
+        let mut bottom_elem = elem.clone();
+        bottom_elem.align = 1 | 8;
+        let mut out_b = Vec::new();
+        write(
+            &mut out_b,
+            &mut labels,
+            &look,
+            &mut images,
+            &bottom_elem,
+            "LineA\nLineB",
+        );
+        assert_eq!(out_b.len(), 2);
+        assert!(((out_b[1].rect.min.y + 16.0) - 200.0).abs() < 1e-4);
+
+        // Be A Legend element 0 with top-anchored align (align = 1, valign = 0):
+        // stars must sit at middle_y = at.y + text_height / 2 = 100 + 8 = 108.
+        let board = Board {
+            reward_points: 0,
+            baller: ("ACE".into(), String::new()),
+            wins: 10,
+            losses: 2,
+            reputation: 5,
+            streets: (3, 3),
+        };
+        for (align, expected_y) in [(1u8, 108.0f32), (1 | 4, 100.0), (1 | 8, 92.0)] {
+            look.layouts.clear();
+            look.layouts.push(Layout {
+                class: LEGEND_CLASS,
+                elements: vec![Element {
+                    id: 0,
+                    kind: 4,
+                    align,
+                    props: BTreeMap::from([(3, pack_xy(320, 100)), (13, 3)]),
+                }],
+            });
+            let ps = pieces(&look, &mut labels, &mut images, 1, &board);
+            // 1 text piece + 2 star pieces.
+            assert_eq!(ps.len(), 3);
+            assert!((ps[1].rect.center().y - expected_y).abs() < 1e-4);
+            assert!((ps[2].rect.center().y - expected_y).abs() < 1e-4);
+            // "ACE" is 30 px wide -> stars at 320 ± (15 + 14) = 349 and 291.
+            assert!((ps[1].rect.center().x - 349.0).abs() < 1e-4);
+            assert!((ps[2].rect.center().x - 291.0).abs() < 1e-4);
+        }
     }
 }

@@ -5,6 +5,17 @@ its version's part.
 
 ## Unreleased
 
+- **Polish front-end views, alignment, pulsing, and bounds safety (`street-game/src/{bracket_view,completed_view,create_team,event_intro,map_view,region_view,rewards_view,transition}.rs`).**
+  Added right-alignment squeezing in `bracket_view`, single-pass multiline
+  centering and legend-star middle alignment in `completed_view`, diagonal
+  column stepping, explicit/escaped newline wrapping, and my-team header
+  pulsing in `create_team`, out-of-bounds event fallbacks in `event_intro`,
+  saturating reputation bars and focused name pulsing in `map_view`, locked
+  boss meter dimming and full-logo tiling in `region_view`, safe diagonal
+  grid stepping, grouped numbers, and closeup/static-trophy guards in
+  `rewards_view`, and queued overlay cleanup on interrupted transitions in
+  `transition.rs`.
+
 - **Harden player ticks/glide, snapshot `Option` tags and `snap_hold`, and expose native live/ball queries (`street-sim/src/{lib,player,snapshot}.rs`).**
   Saturated action ticks and `shot_tail_over` and guarded zero-release glide/
   unscripted dunk math against `NaN` in `player.rs`; rejected invalid `Option`
