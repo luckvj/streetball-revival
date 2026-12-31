@@ -153,6 +153,14 @@ pub struct LoadingArt {
     pub star_lit: (Handle<Image>, Vec2),
 }
 
+/// The controller page's name (`contconfig.txt` 12 Offense, 13 Defense).
+fn controls_page_name(look: &Look, view: u8) -> String {
+    let i = usize::from(view.min(1));
+    look.text("contconfig.txt", [12, 13][i])
+        .unwrap_or(["Offense", "Defense"][i])
+        .to_owned()
+}
+
 /// The screen's pieces for its stage.
 #[allow(clippy::too_many_arguments)]
 pub fn pieces(
@@ -264,10 +272,7 @@ pub fn pieces(
             out.push(Piece::new(b, Rect::new(0.0, 0.0, 640.0, 480.0)));
         }
         // The page's name between its stars.
-        let name = look
-            .text("contconfig.txt", [12, 13][usize::from(view.min(1))])
-            .unwrap_or("Offense")
-            .to_owned();
+        let name = controls_page_name(look, view);
         crate::choose::place(
             &mut out,
             labels,
@@ -569,5 +574,13 @@ mod tests {
         assert_eq!(lit_stars(2200.0), 2);
         assert_eq!(lit_stars(4400.0), 3);
         assert_eq!(lit_stars(1e9), 12);
+    }
+
+    #[test]
+    fn controls_page_fallback_names_match_offense_and_defense() {
+        let look = Look::empty();
+        assert_eq!(controls_page_name(&look, 0), "Offense");
+        assert_eq!(controls_page_name(&look, 1), "Defense");
+        assert_eq!(controls_page_name(&look, 2), "Defense");
     }
 }

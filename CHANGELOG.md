@@ -5,6 +5,17 @@ its version's part.
 
 ## Unreleased
 
+- **Fix front-end screens, label alpha cache thrashing, and sanitized boot save reload (`street-game/src/{boot,credits,loading,loading_view,movie,options_view,school_menu,score_view,trax_view}.rs`).**
+  Sanitized boot/retry save reload and synced created ballers and teams into
+  `Disc` plus guarded real-time dialog pulse clocks in `boot.rs`; prevented
+  `Labels::text` alpha cache thrashing on pulsing/fading lines across
+  `credits`, `options_view`, `score_view`, and `trax_view`; guarded loading
+  strip composition and special-cover ordering in `loading.rs`; matched
+  offense/defense controls page fallback names in `loading_view.rs`; held
+  the final movie frame for one frame before looping in `movie.rs`; and
+  guarded category scale zero-height plus full-alpha RGB dimming in
+  `school_menu.rs`.
+
 - **Polish front-end views, alignment, pulsing, and bounds safety (`street-game/src/{bracket_view,completed_view,create_team,event_intro,map_view,region_view,rewards_view,transition}.rs`).**
   Added right-alignment squeezing in `bracket_view`, single-pass multiline
   centering and legend-star middle alignment in `completed_view`, diagonal

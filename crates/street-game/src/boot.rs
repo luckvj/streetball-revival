@@ -186,6 +186,78 @@ fn start(
     };
 }
 
+/// Re-reads `save.path` for the boot card check (including Retry after a
+/// failed load), updating `boot.holds` and reloading `save.story`. When `sync`
+/// supplies the disc's `(cards, players, base_teams, moves)`, the loaded story
+/// is sanitized, updated with `trophy_rewards()`, and repaired for card unlocks
+/// before replacing `save.story`. Without `sync`, an already-loaded
+/// `Holds::Data` story is preserved so a pre-sanitized story is never replaced
+/// with an unsanitized copy.
+fn read_boot_save_with(
+    save: &mut crate::story::Save,
+    boot: &mut Boot,
+    sync: Option<(&[street_assets::db::Card], usize, usize, usize)>,
+) -> bool {
+    match std::fs::read(&save.path) {
+        Ok(bytes) => match street_sim::story::Story::read(&bytes) {
+            Some(mut story) => {
+                if let Some((cards, players, base_teams, moves)) = sync {
+                    story.sanitize(players, base_teams, moves);
+                    story.trophy_rewards();
+                    crate::rewards::repair_card_unlocks_for(cards, &mut story);
+                    save.story = story;
+                } else if boot.holds == Some(Holds::Data) {
+                    save.story.trophy_rewards();
+                } else {
+                    story.trophy_rewards();
+                    save.story = story;
+                }
+                boot.holds = Some(Holds::Data);
+                true
+            }
+            None => {
+                boot.holds = Some(Holds::Damaged);
+                false
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            boot.holds = Some(Holds::Nothing);
+            false
+        }
+        Err(_) => {
+            boot.holds = Some(Holds::Damaged);
+            false
+        }
+    }
+}
+
+/// Re-reads `save.path` for the boot card check, sanitizing against `disc` and
+/// syncing created ballers/teams into `disc` when present.
+fn read_boot_save(save: &mut crate::story::Save, boot: &mut Boot, disc: Option<&mut Disc>) -> bool {
+    let ok = match disc.as_deref() {
+        Some(d) => read_boot_save_with(
+            save,
+            boot,
+            Some((&d.cards, d.players.len(), d.base_teams, d.moves.len())),
+        ),
+        None => read_boot_save_with(save, boot, None),
+    };
+    if ok && let Some(d) = disc {
+        crate::ballers::apply_all(d, &save.story);
+        crate::teams::apply_all(d, &save.story);
+    }
+    ok
+}
+
+/// Computes `(bar_t, dialog_ticks)` from real elapsed time and active picture
+/// hold: the progress bar scales across `hold` (guarded against zero), while
+/// the memory-card dialog ticks advance at real 60 Hz.
+fn boot_clocks(elapsed: f64, hold: f64) -> (f64, u64) {
+    let real_t = elapsed.max(0.0);
+    let bar_t = real_t * PICTURE_SECONDS / hold.max(1e-6);
+    (bar_t, (real_t * 60.0) as u64)
+}
+
 /// The picture's time, then the card's check (`FUN_0029dc18`: Checking,
 /// then Loading and "Load successful." for a file, "No game
 /// data found" without one), then the title through its first transition,
@@ -199,6 +271,7 @@ fn run(
     mut card: ResMut<card::Card>,
     input: MenuInput,
     mut save: ResMut<crate::story::Save>,
+    mut disc: Option<ResMut<Disc>>,
     opts: Res<crate::options::Options>,
     mut next: ResMut<NextState<Screen>>,
     mut transition: ResMut<crate::transition::Transition>,
@@ -218,11 +291,17 @@ fn run(
     };
     card::keys(flow, &input, f64::from(time.delta_secs()));
     match flow.work() {
-        // The file was read as the game started; the card says how.
-        Some(card::Work::Read) => flow.read(holds == Holds::Data),
+        Some(card::Work::Read) => {
+            let ok = read_boot_save(&mut save, &mut boot, disc.as_deref_mut());
+            flow.read(ok);
+        }
         Some(card::Work::Reset) => {
             save.story = Default::default();
             save.story.trophy_rewards();
+            if let Some(d) = disc.as_deref_mut() {
+                crate::ballers::apply_all(d, &save.story);
+                crate::teams::apply_all(d, &save.story);
+            }
         }
         Some(card::Work::Write) => card::write(flow, &mut save),
         None => {}
@@ -255,9 +334,10 @@ fn draw(
     mut panels: Local<crate::boards::Panels>,
     mut slots: Query<(&look::Slot, &mut ImageNode, &mut Node, &mut Visibility)>,
 ) {
-    // The bar fills across the hold in use, at the original's shape.
+    // The bar fills across the hold in use, at the original's shape, while
+    // the card dialogs pulse on real 60 Hz time.
     let hold = crate::pace::hold(PICTURE_SECONDS, crate::pace::BOOT);
-    let t = (time.elapsed_secs_f64() - boot.since) * PICTURE_SECONDS / hold;
+    let (t, dialog_ticks) = boot_clocks(time.elapsed_secs_f64() - boot.since, hold);
     let mut pieces = Vec::new();
     if let Some(picture) = &boot.picture {
         pieces.push(Piece::new(picture.clone(), PICTURE_AT));
@@ -282,7 +362,7 @@ fn draw(
             &mut panels,
             flow,
             0.0,
-            (t * 60.0) as u64,
+            dialog_ticks,
         ));
     }
     look::show(&mut commands, &mut slots, &pieces, Screen::Boot);
@@ -306,5 +386,145 @@ mod tests {
         assert_eq!(bar_width(13.6), BAR_WIDTH);
         // Never past 0.95 of the whole before the packages are in.
         assert!(bar_width(12.55) <= 0.95 * BAR_WIDTH);
+    }
+
+    #[test]
+    fn boot_clocks_pulse_dialogs_in_real_time_and_guard_zero_hold() {
+        // Under the fast 1.0 s boot hold, the bar scales by PICTURE_SECONDS
+        // while dialog ticks stay at real 60 Hz (not 13.62x faster).
+        let (bar_t, ticks) = boot_clocks(0.5, crate::pace::BOOT);
+        assert!((bar_t - 0.5 * PICTURE_SECONDS).abs() < 1e-6);
+        assert_eq!(ticks, 30);
+
+        let (zero_bar, zero_ticks) = boot_clocks(0.5, 0.0);
+        assert!(zero_bar.is_finite());
+        assert_eq!(bar_width(zero_bar), BAR_WIDTH);
+        assert_eq!(zero_ticks, 30);
+
+        let (neg_bar, neg_ticks) = boot_clocks(-2.0, crate::pace::BOOT);
+        assert_eq!(neg_bar, 0.0);
+        assert_eq!(neg_ticks, 0);
+    }
+
+    #[test]
+    fn read_boot_save_reprobes_file_on_retry_and_reloads_story() {
+        let path = std::env::temp_dir().join(format!(
+            "street-boot-retry-{}-{}.dat",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let _ = std::fs::remove_file(&path);
+        let mut save = crate::story::Save {
+            path: path.clone(),
+            story: Default::default(),
+            last_error: None,
+        };
+        let mut boot = Boot {
+            holds: Some(Holds::Damaged),
+            ..Default::default()
+        };
+
+        // Missing file updates holds to Nothing and fails.
+        assert!(!read_boot_save(&mut save, &mut boot, None));
+        assert_eq!(boot.holds, Some(Holds::Nothing));
+
+        // Corrupt file updates holds to Damaged and fails.
+        std::fs::write(&path, b"corrupt").unwrap();
+        assert!(!read_boot_save(&mut save, &mut boot, None));
+        assert_eq!(boot.holds, Some(Holds::Damaged));
+
+        // Retry after replacing with a valid save reloads story and runs trophy_rewards.
+        let mut valid = street_sim::story::Story {
+            reward_points: 777,
+            school: (1 << 26) - 1,
+            ..Default::default()
+        };
+        std::fs::write(&path, valid.write()).unwrap();
+        assert!(read_boot_save(&mut save, &mut boot, None));
+        assert_eq!(boot.holds, Some(Holds::Data));
+        assert_eq!(save.story.reward_points, 777);
+        valid.trophy_rewards();
+        assert_eq!(save.story.school_trophy, valid.school_trophy);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn read_boot_save_sanitizes_out_of_range_entries_and_repairs_card_unlocks() {
+        let path = std::env::temp_dir().join(format!(
+            "street-boot-sanitize-{}-{}.dat",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let _ = std::fs::remove_file(&path);
+
+        let mut dirty = street_sim::story::Story {
+            reward_points: 500,
+            crew: vec![5, 999],
+            unlocked_players: vec![10, 999],
+            unlocked_teams: vec![2, 999],
+            league_roster: vec![0, 1, 999],
+            ..Default::default()
+        };
+        std::fs::write(&path, dirty.write()).unwrap();
+
+        let cards = [street_assets::db::Card {
+            id: 15,
+            category: 1,
+            index: 6,
+            cost: 0,
+            poster: 0,
+            param: -1,
+        }];
+
+        // Retry reload (`Holds::Damaged` -> `Holds::Data`) sanitizes out-of-range
+        // entries and repairs legend card unlocks.
+        let mut save = crate::story::Save {
+            path: path.clone(),
+            story: Default::default(),
+            last_error: None,
+        };
+        let mut boot = Boot {
+            holds: Some(Holds::Damaged),
+            ..Default::default()
+        };
+        assert!(read_boot_save_with(
+            &mut save,
+            &mut boot,
+            Some((&cards, 200, 40, 100)),
+        ));
+        assert_eq!(boot.holds, Some(Holds::Data));
+        assert_eq!(save.story.crew, vec![5]);
+        assert!(save.story.league_roster.is_empty());
+        assert!(!save.story.unlocked_teams.contains(&999));
+        assert!(save.story.unlocked_teams.contains(&2));
+        assert!(save.story.unlocked_teams.contains(&29));
+        assert!(!save.story.unlocked_players.contains(&999));
+        assert!(save.story.unlocked_players.contains(&10));
+        assert!(save.story.unlocked_players.contains(&168));
+
+        // Normal boot (`Holds::Data`) with `sync` also produces the sanitized
+        // and card-repaired story rather than raw disk data.
+        assert!(read_boot_save_with(
+            &mut save,
+            &mut boot,
+            Some((&cards, 200, 40, 100)),
+        ));
+        assert!(!save.story.unlocked_players.contains(&999));
+        assert!(save.story.unlocked_players.contains(&168));
+
+        // Without `sync`, an already-loaded `Holds::Data` story is preserved
+        // rather than overwritten with an unsanitized copy from disk.
+        dirty.sanitize(200, 40, 100);
+        save.story = dirty.clone();
+        assert!(read_boot_save(&mut save, &mut boot, None));
+        assert!(!save.story.unlocked_players.contains(&999));
+        assert_eq!(save.story.crew, vec![5]);
+
+        let _ = std::fs::remove_file(&path);
     }
 }

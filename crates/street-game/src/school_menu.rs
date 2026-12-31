@@ -310,6 +310,22 @@ pub fn count_line(gm: &Gm, done: u32) -> String {
         .replacen("%2d", &RECORDS.len().to_string(), 1)
 }
 
+/// Scale factor fitting font 2's text into list 73's [`CATEGORY_HEIGHT`].
+fn category_scale(text_height: u32) -> f32 {
+    CATEGORY_HEIGHT / text_height.max(1) as f32
+}
+
+/// Scales RGB channels by `bright` while keeping full alpha (`0xff`) so dimmed
+/// rows in [`State::Again`] do not double-dim their text.
+fn dim_rgb(colour: [u8; 4], bright: f32) -> [u8; 4] {
+    [
+        (f32::from(colour[0]) * bright) as u8,
+        (f32::from(colour[1]) * bright) as u8,
+        (f32::from(colour[2]) * bright) as u8,
+        0xff,
+    ]
+}
+
 /// The menu's pieces, back to front.
 #[allow(clippy::too_many_arguments)]
 pub fn pieces(
@@ -460,7 +476,7 @@ pub fn pieces(
             images,
         };
         let style = crate::hud::TextStyle {
-            scale: CATEGORY_HEIGHT / f.text_height as f32,
+            scale: category_scale(f.text_height),
             ..crate::hud::TextStyle::plain(2, look::colours::ROW_LIT)
         };
         w.text(
@@ -511,7 +527,7 @@ pub fn pieces(
             ROW_WRAP,
         );
         let colour = if lit { look::colours::ROW_LIT } else { STEEL };
-        let colour = colour.map(|c| (f32::from(c) * bright) as u8);
+        let colour = if dim { dim_rgb(colour, bright) } else { colour };
         let mut w = crate::hud::Writer {
             labels,
             look,
@@ -720,5 +736,18 @@ mod tests {
         m.open_on(12, 0);
         assert_eq!((m.category, m.row, m.top), (2, 0, 0));
         assert!(all_done((1 << 26) - 1) && !all_done((1 << 26) - 2));
+    }
+
+    #[test]
+    fn dimmed_rows_keep_full_alpha_and_category_scale_guards_zero_height() {
+        let bright = f32::from(crate::pause::DISABLED_BRIGHTNESS) / 255.0;
+        let dimmed = dim_rgb(STEEL, bright);
+        assert_eq!(dimmed[3], 0xff);
+        assert!(dimmed[0] < STEEL[0] && dimmed[1] < STEEL[1] && dimmed[2] < STEEL[2]);
+
+        let zero = category_scale(0);
+        assert!(zero.is_finite());
+        assert_eq!(zero, CATEGORY_HEIGHT);
+        assert!((category_scale(20) - CATEGORY_HEIGHT / 20.0).abs() < 1e-6);
     }
 }

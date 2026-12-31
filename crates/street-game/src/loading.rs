@@ -315,21 +315,11 @@ impl LoadingCards {
                 _ => 11,
             };
             let shown = match career.special {
-                None => {
-                    self.last_cover = by;
-                    by
-                }
-                Some(special) if self.last_cover == 0xff => {
+                Some(special) if by <= 3 || self.last_cover == by => special,
+                _ => {
                     if by > 3 {
                         self.last_cover = by;
-                        by
-                    } else {
-                        special
                     }
-                }
-                Some(special) if self.last_cover == by => special,
-                Some(_) => {
-                    self.last_cover = by;
                     by
                 }
             };
@@ -363,16 +353,12 @@ impl LoadingCards {
     }
 }
 
-/// Reads picture `k` and puts its strips together (the top 640x480 shows),
-/// or the HD pack's picture when one is set and has it.
-pub fn picture(disc: &mut Disc, images: &mut Assets<Image>, k: usize) -> Option<Handle<Image>> {
-    let index = big::read_index(&mut disc.iso, ARCHIVE).ok()?;
-    let entry = index.get(k)?;
-    let bytes = big::read_entry(&mut disc.iso, ARCHIVE, entry).ok()?;
-    let sheet = ssh::parse(&bytes).ok()?;
+/// Stitches up to ten 128x256 loading-screen strips into a 640x512 picture,
+/// ignoring truncated source pixels cleanly.
+fn compose_strips(textures: &[ssh::Texture]) -> ssh::Texture {
     let (w, h) = (640usize, 512usize);
     let mut rgba = vec![0u8; w * h * 4];
-    for (i, t) in sheet.textures.iter().take(10).enumerate() {
+    for (i, t) in textures.iter().take(10).enumerate() {
         let (x0, y0) = ((i % 5) * 128, (i / 5) * 256);
         for y in 0..t.height as usize {
             let row = y0 + y;
@@ -386,17 +372,29 @@ pub fn picture(disc: &mut Disc, images: &mut Assets<Image>, k: usize) -> Option<
                 }
                 let s = (y * t.width as usize + x) * 4;
                 let d = (row * w + col) * 4;
-                rgba[d..d + 4].copy_from_slice(&t.rgba[s..s + 4]);
+                if let Some(px) = t.rgba.get(s..s + 4) {
+                    rgba[d..d + 4].copy_from_slice(px);
+                }
             }
         }
     }
-    let whole = ssh::Texture {
+    ssh::Texture {
         name: String::new(),
         width: w as u32,
         height: h as u32,
         rgba,
         indices: None,
-    };
+    }
+}
+
+/// Reads picture `k` and puts its strips together (the top 640x480 shows),
+/// or the HD pack's picture when one is set and has it.
+pub fn picture(disc: &mut Disc, images: &mut Assets<Image>, k: usize) -> Option<Handle<Image>> {
+    let index = big::read_index(&mut disc.iso, ARCHIVE).ok()?;
+    let entry = index.get(k)?;
+    let bytes = big::read_entry(&mut disc.iso, ARCHIVE, entry).ok()?;
+    let sheet = ssh::parse(&bytes).ok()?;
+    let whole = compose_strips(&sheet.textures);
     let shown = street_render::hires::picture(k, &whole).unwrap_or(whole);
     Some(images.add(top(shown)))
 }
@@ -598,5 +596,44 @@ mod tests {
         }
         assert_eq!(Mode::Legend.kind(), Kind::Card);
         assert_eq!(Mode::PickUp.kind(), Kind::PickUp);
+    }
+
+    #[test]
+    fn special_cover_shows_after_early_progress_covers_and_truncated_strips_do_not_panic() {
+        // `FUN_0029a670`: early covers (by <= 3) do not stamp `+0x1b`, so
+        // winning tournament 1 after seeing progress 0/20 still shows cover 4.
+        let mut c = LoadingCards::default();
+        let plain = |progress| Career {
+            progress,
+            special: None,
+            done: false,
+        };
+        let won = |progress, special| Career {
+            progress,
+            special: Some(special),
+            done: false,
+        };
+        assert_eq!(c.back(Mode::Legend, 0, plain(0)), Back::Picture(35));
+        assert_eq!(c.back(Mode::Legend, 0, plain(20)), Back::Picture(37));
+        assert_eq!(c.last_cover, 0xff);
+        assert_eq!(c.back(Mode::Legend, 0, won(20, 4)), Back::Picture(39));
+        assert_eq!(c.back(Mode::Legend, 0, won(50, 4)), Back::Picture(39));
+        assert_eq!(c.last_cover, 0xff);
+        // Reaching cover 6 (by > 3) shows cover 6 once and records `+0x1b = 6`.
+        assert_eq!(c.back(Mode::Legend, 0, won(140, 4)), Back::Picture(41));
+        assert_eq!(c.last_cover, 6);
+        assert_eq!(c.back(Mode::Legend, 0, won(140, 4)), Back::Picture(39));
+
+        // Truncated strip RGBA is handled safely without panicking.
+        let truncated = ssh::Texture {
+            name: String::new(),
+            width: 128,
+            height: 256,
+            rgba: vec![0xaa, 0xbb, 0xcc, 0xff, 0x11, 0x22],
+            indices: None,
+        };
+        let composed = compose_strips(&[truncated]);
+        assert_eq!(&composed.rgba[0..4], &[0xaa, 0xbb, 0xcc, 0xff]);
+        assert_eq!(&composed.rgba[4..8], &[0, 0, 0, 0]);
     }
 }

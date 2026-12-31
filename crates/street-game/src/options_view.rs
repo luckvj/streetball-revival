@@ -70,12 +70,9 @@ pub fn pieces(
     let mut out = Vec::new();
     let nodes = nodes(layout);
     let font = 2;
-    // The focused row's words pulse as the row widgets' do (`look::row_pulse`).
-    let lit_colour = {
-        let mut c = colours::ROW_LIT;
-        c[3] = look::row_pulse(s.ticks);
-        c
-    };
+    // The focused row's words pulse via piece alpha (`look::row_pulse`) while
+    // keeping opaque label textures cached across frames.
+    let pulse = f32::from(look::row_pulse(s.ticks)) / 255.0;
     for k in 0..SHOWN {
         let at = s.top + k;
         if at >= options::ROWS {
@@ -85,19 +82,31 @@ pub fn pieces(
             break;
         };
         let lit = at == s.cursor;
-        let colour = if lit { lit_colour } else { colours::ROW };
+        let colour = if lit { colours::ROW_LIT } else { colours::ROW };
         let words = options::label(at)
             .and_then(|i| look.text("options.txt", i))
             .unwrap_or("Option");
+        let label_start = out.len();
         place(
             &mut out, labels, look, images, font, words, colour, label_at, 0,
         );
+        if lit {
+            for p in &mut out[label_start..] {
+                p.colour = p.colour.with_alpha(p.colour.alpha() * pulse);
+            }
+        }
         match options::value(at, s.settings, s.sound, s.difficulty) {
             Some(Value::Words(i, plain)) => {
                 let words = look.text("options.txt", i).unwrap_or(plain);
+                let value_start = out.len();
                 place(
                     &mut out, labels, look, images, font, words, colour, value_at, 1,
                 );
+                if lit {
+                    for p in &mut out[value_start..] {
+                        p.colour = p.colour.with_alpha(p.colour.alpha() * pulse);
+                    }
+                }
                 if lit && let Some(pm) = look.prematch.as_ref() {
                     let middle = value_at.y
                         + look
@@ -161,6 +170,100 @@ mod tests {
         assert_eq!(
             crate::cab_view::scrolled(0, options::row::EXIT, options::ROWS, SHOWN),
             options::ROWS - SHOWN
+        );
+    }
+
+    #[test]
+    fn focused_option_row_reuses_cached_labels_across_pulse_ticks() {
+        let mut glyphs = std::collections::BTreeMap::new();
+        for c in ' '..='~' {
+            glyphs.insert(
+                c,
+                street_assets::font::Glyph {
+                    x: 0,
+                    y: 0,
+                    width: 4,
+                    height: 8,
+                    advance: 6,
+                    x_offset: 0,
+                    top: 0,
+                },
+            );
+        }
+        let font = street_assets::font::Font {
+            line_height: 16,
+            text_height: 14,
+            width: 8,
+            height: 8,
+            coverage: vec![0xff; 64],
+            glyphs,
+            kerning: std::collections::HashMap::new(),
+        };
+        let mut look = Look::empty();
+        look.fonts = vec![font; 3];
+        let mut elements = Vec::new();
+        for k in 0..(2 * SHOWN) {
+            let mut props = std::collections::BTreeMap::new();
+            props.insert(3, ((100 + k as u32 * 20) << 16) | 92);
+            props.insert(33, 55);
+            props.insert(34, k as u32);
+            elements.push(street_assets::font::Element {
+                id: 75 + k as u32,
+                kind: 10,
+                align: 0,
+                props,
+            });
+        }
+        let layout = Layout {
+            class: CLASS,
+            elements,
+        };
+        let settings = Settings::default();
+        let sound = AudioSettings::default();
+        let mut labels = look::Labels::default();
+        let mut images = Assets::<Image>::default();
+        let first = pieces(
+            &look,
+            &mut labels,
+            &mut images,
+            &layout,
+            &Shown {
+                settings: &settings,
+                sound: &sound,
+                difficulty: Difficulty::Medium,
+                cursor: 0,
+                top: 0,
+                ticks: 0,
+            },
+        );
+        let images_after_first = images.len();
+        let tick_b = (1u64..120)
+            .find(|&t| look::row_pulse(t) != look::row_pulse(0))
+            .unwrap();
+        let second = pieces(
+            &look,
+            &mut labels,
+            &mut images,
+            &layout,
+            &Shown {
+                settings: &settings,
+                sound: &sound,
+                difficulty: Difficulty::Medium,
+                cursor: 0,
+                top: 0,
+                ticks: tick_b,
+            },
+        );
+        assert!(first.len() >= 2 && first.len() == second.len());
+        assert_eq!(first[0].image, second[0].image);
+        assert_eq!(first[1].image, second[1].image);
+        assert_eq!(images.len(), images_after_first);
+        assert!((first[0].colour.alpha() - f32::from(look::row_pulse(0)) / 255.0).abs() < 1e-6);
+        assert!(
+            (second[0].colour.alpha() - f32::from(look::row_pulse(tick_b)) / 255.0).abs() < 1e-6
+        );
+        assert!(
+            (second[1].colour.alpha() - f32::from(look::row_pulse(tick_b)) / 255.0).abs() < 1e-6
         );
     }
 }

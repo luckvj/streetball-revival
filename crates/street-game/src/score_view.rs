@@ -293,8 +293,7 @@ pub fn pieces(
             .and_then(crate::choose::spot),
     ) {
         let words = look.text("score.txt", t.name).unwrap_or("High Scores");
-        let mut colour = look::colours::ROW_LIT;
-        colour[3] = look::row_pulse(ticks);
+        let start = out.len();
         place(
             &mut out,
             labels,
@@ -302,10 +301,14 @@ pub fn pieces(
             images,
             FONT,
             words,
-            colour,
+            look::colours::ROW_LIT,
             node,
             1 | 4,
         );
+        let pulse = f32::from(look::row_pulse(ticks)) / 255.0;
+        for p in &mut out[start..] {
+            p.colour = p.colour.with_alpha(p.colour.alpha() * pulse);
+        }
     }
     look::shoulder_tabs(&mut out, look, layout, (3, 5), (4, 6));
     for c in cells(look, records, tab) {
@@ -344,5 +347,69 @@ mod tests {
         assert_eq!(figure_text(500_000), "500,000");
         assert_eq!(figure_text(4), "4");
         assert_eq!(figure_text(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn score_tab_reuses_cached_label_across_pulse_ticks() {
+        let mut glyphs = std::collections::BTreeMap::new();
+        for c in ' '..='~' {
+            glyphs.insert(
+                c,
+                street_assets::font::Glyph {
+                    x: 0,
+                    y: 0,
+                    width: 4,
+                    height: 8,
+                    advance: 6,
+                    x_offset: 0,
+                    top: 0,
+                },
+            );
+        }
+        let font = street_assets::font::Font {
+            line_height: 16,
+            text_height: 14,
+            width: 8,
+            height: 8,
+            coverage: vec![0xff; 64],
+            glyphs,
+            kerning: std::collections::HashMap::new(),
+        };
+        let mut look = Look::empty();
+        look.fonts = vec![font; 2];
+        let mut props = std::collections::BTreeMap::new();
+        props.insert(3, (106u32 << 16) | 320);
+        props.insert(33, 1);
+        let layout = Layout {
+            class: CLASS,
+            elements: vec![street_assets::font::Element {
+                id: 2,
+                kind: 10,
+                align: 0,
+                props,
+            }],
+        };
+        let records = Records::default();
+        let mut labels = look::Labels::default();
+        let mut images = Assets::<Image>::default();
+        let first = pieces(&look, &mut labels, &mut images, &layout, &records, FIRST, 0);
+        let count = images.len();
+        let tick_b = (1u64..120)
+            .find(|&t| look::row_pulse(t) != look::row_pulse(0))
+            .unwrap();
+        let second = pieces(
+            &look,
+            &mut labels,
+            &mut images,
+            &layout,
+            &records,
+            FIRST,
+            tick_b,
+        );
+        assert_eq!(first[0].image, second[0].image);
+        assert_eq!(images.len(), count);
+        assert!(
+            (second[0].colour.alpha() - f32::from(look::row_pulse(tick_b)) / 255.0).abs() < 1e-6
+        );
     }
 }

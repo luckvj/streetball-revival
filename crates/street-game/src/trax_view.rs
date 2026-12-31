@@ -172,23 +172,29 @@ pub fn pieces(
 ) -> Vec<Piece> {
     let mut out = Vec::new();
     let all = rows(o);
-    let mut lit_colour = colours::ROW_LIT;
-    lit_colour[3] = look::row_pulse(ticks);
+    let pulse = f32::from(look::row_pulse(ticks)) / 255.0;
     for (k, &row) in all.iter().enumerate().skip(top).take(SHOWN) {
         let y = FIRST_Y + (k - top) as f32 * STEP;
         let lit = k == cursor;
-        let colour = if lit { lit_colour } else { colours::ROW };
+        let colour = if lit { colours::ROW_LIT } else { colours::ROW };
         let (words, font) = label(look, row);
         let lines: Vec<&str> = words.split("\\n").map(str::trim).collect();
         let height = look.fonts.get(font).map_or(20.0, |f| f.line_height as f32);
         let block = height * (lines.len() as f32 - 1.0);
+        let label_start = out.len();
         for (j, line) in lines.iter().enumerate() {
             let at = Vec2::new(LABEL_X, y - block / 2.0 + j as f32 * height);
             place(&mut out, labels, look, images, font, line, colour, at, 4);
         }
+        if lit {
+            for p in &mut out[label_start..] {
+                p.colour = p.colour.with_alpha(p.colour.alpha() * pulse);
+            }
+        }
         let Some((both, shown)) = choices(look, o, row) else {
             continue;
         };
+        let value_start = out.len();
         place(
             &mut out,
             labels,
@@ -200,6 +206,11 @@ pub fn pieces(
             Vec2::new(VALUE_X, y),
             2 | 4,
         );
+        if lit {
+            for p in &mut out[value_start..] {
+                p.colour = p.colour.with_alpha(p.colour.alpha() * pulse);
+            }
+        }
         if lit && let (Some(pm), Some(f)) = (look.prematch.as_ref(), look.fonts.get(2)) {
             let wide = both.iter().map(|s| f.measure(s) as f32).fold(0.0, f32::max);
             for (image, x) in [
@@ -268,5 +279,54 @@ mod tests {
         step(&mut o, Row::Song { label: 21, bit: 3 });
         assert_eq!(o.songs_off & 8, 8 & !Settings::default().songs_off);
         assert_eq!(help(Row::Rotation), 41);
+    }
+
+    #[test]
+    fn focused_trax_row_reuses_cached_labels_across_pulse_ticks() {
+        let mut glyphs = std::collections::BTreeMap::new();
+        for c in ' '..='~' {
+            glyphs.insert(
+                c,
+                street_assets::font::Glyph {
+                    x: 0,
+                    y: 0,
+                    width: 4,
+                    height: 8,
+                    advance: 6,
+                    x_offset: 0,
+                    top: 0,
+                },
+            );
+        }
+        let font = street_assets::font::Font {
+            line_height: 16,
+            text_height: 14,
+            width: 8,
+            height: 8,
+            coverage: vec![0xff; 64],
+            glyphs,
+            kerning: std::collections::HashMap::new(),
+        };
+        let mut look = Look::empty();
+        look.fonts = vec![font; 3];
+        let o = Settings::default();
+        let mut labels = look::Labels::default();
+        let mut images = Assets::<Image>::default();
+        let first = pieces(&look, &mut labels, &mut images, &o, 0, 0, 0);
+        let count = images.len();
+        let tick_b = (1u64..120)
+            .find(|&t| look::row_pulse(t) != look::row_pulse(0))
+            .unwrap();
+        let second = pieces(&look, &mut labels, &mut images, &o, 0, 0, tick_b);
+        assert!(first.len() >= 2 && first.len() == second.len());
+        assert_eq!(first[0].image, second[0].image);
+        assert_eq!(first[1].image, second[1].image);
+        assert_eq!(images.len(), count);
+        assert!(
+            (second[0].colour.alpha() - f32::from(look::row_pulse(tick_b)) / 255.0).abs() < 1e-6
+        );
+        assert!(
+            (second[1].colour.alpha() - f32::from(look::row_pulse(tick_b)) / 255.0).abs() < 1e-6
+        );
     }
 }

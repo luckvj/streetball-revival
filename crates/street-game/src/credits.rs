@@ -348,9 +348,9 @@ impl Roll {
             };
             let n = l.row.map_or(1, |r| self.rows[r].cells.len());
             let (font, mut colour) = style(l.style);
-            colour[3] = l.alpha;
+            colour[3] = 0xff;
             let (x, align) = across(l.style, l.cell, n);
-            if let Some(p) = labels.text(
+            if let Some(mut p) = labels.text(
                 look,
                 images,
                 font,
@@ -360,6 +360,8 @@ impl Roll {
                 Vec2::new(x, l.y),
                 align,
             ) {
+                let a = f32::from(l.alpha) / 255.0;
+                p.colour = p.colour.with_alpha(p.colour.alpha() * a);
                 out.push(p);
             }
         }
@@ -581,5 +583,68 @@ mod tests {
         let mut bad_slice = vec![0xc0, 0xfb, 0, 0, 0, 1];
         bad_slice.extend([0, 0, 0x20, 0, 0, 4, 0]);
         assert_eq!(entries(&bad_slice), None);
+    }
+
+    fn test_look() -> Look {
+        let mut glyphs = std::collections::BTreeMap::new();
+        for c in ' '..='~' {
+            glyphs.insert(
+                c,
+                street_assets::font::Glyph {
+                    x: 0,
+                    y: 0,
+                    width: 4,
+                    height: 8,
+                    advance: 6,
+                    x_offset: 0,
+                    top: 0,
+                },
+            );
+        }
+        let font = street_assets::font::Font {
+            line_height: 16,
+            text_height: 14,
+            width: 8,
+            height: 8,
+            coverage: vec![0xff; 64],
+            glyphs,
+            kerning: std::collections::HashMap::new(),
+        };
+        let mut look = Look::empty();
+        look.fonts = vec![font; 6];
+        look
+    }
+
+    #[test]
+    fn fading_credit_lines_reuse_cached_label_texture_across_alpha() {
+        let look = test_look();
+        let mut labels = look::Labels::default();
+        let mut images = Assets::<Image>::default();
+        let mut roll = Roll::new(
+            Team::NuFx,
+            vec![Row {
+                style: u16::from(b'H'),
+                cells: vec!["DESIGN".into()],
+            }],
+        );
+        roll.lines.push(Line {
+            row: Some(0),
+            cell: 1,
+            style: u16::from(b'H'),
+            y: 300.0,
+            height: 14.0,
+            alpha: 64,
+        });
+        let first = roll.pieces(&look, &mut labels, &mut images, None);
+        assert_eq!(first.len(), 1);
+        let count_after_first = images.len();
+
+        roll.lines[0].alpha = 200;
+        let second = roll.pieces(&look, &mut labels, &mut images, None);
+        assert_eq!(second.len(), 1);
+        assert_eq!(first[0].image, second[0].image);
+        assert_eq!(images.len(), count_after_first);
+        assert!((first[0].colour.alpha() - 64.0 / 255.0).abs() < 1e-6);
+        assert!((second[0].colour.alpha() - 200.0 / 255.0).abs() < 1e-6);
     }
 }

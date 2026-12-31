@@ -57,6 +57,9 @@ struct Playing {
     /// the original's player's does, even if decoding lags behind.
     frames_total: usize,
     ended: bool,
+    /// When the movie reached its last frame (`ended` first became true),
+    /// so [`run_film`] lets the final frame stand one full frame before looping.
+    ended_at: Option<f64>,
 }
 
 /// The film room: a move's clip in a menu panel. Set `want` to the clip to
@@ -216,6 +219,7 @@ fn decode(
         ahead: None,
         frames_total,
         ended: false,
+        ended_at: None,
     };
     Some((playing, sound))
 }
@@ -304,6 +308,7 @@ impl TransitionClip {
                 ahead: None,
                 frames_total: 1,
                 ended: true,
+                ended_at: None,
             },
             shown: false,
             sound: None,
@@ -316,6 +321,7 @@ impl TransitionClip {
 fn step(p: &mut Playing, now: f64, images: &mut Assets<Image>) -> bool {
     if !p.rate.is_finite() || p.rate <= 0.0 {
         p.ended = true;
+        p.ended_at.get_or_insert(now);
         return false;
     }
     let due = ((now - p.started) * f64::from(p.rate)) as usize;
@@ -329,6 +335,7 @@ fn step(p: &mut Playing, now: f64, images: &mut Assets<Image>) -> bool {
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     p.ended = true;
+                    p.ended_at.get_or_insert(now);
                     break;
                 }
             },
@@ -342,6 +349,7 @@ fn step(p: &mut Playing, now: f64, images: &mut Assets<Image>) -> bool {
     // The last frame's time reached: over, on the clock.
     if p.frames_total > 0 && due.saturating_add(1) >= p.frames_total {
         p.ended = true;
+        p.ended_at.get_or_insert(now);
     }
     if let Some(rgba) = show
         && let Some(mut img) = images.get_mut(&p.image)
@@ -350,6 +358,22 @@ fn step(p: &mut Playing, now: f64, images: &mut Assets<Image>) -> bool {
         return true;
     }
     false
+}
+
+fn frame_duration(rate: f32) -> f64 {
+    if rate.is_finite() && rate > 0.0 {
+        1.0 / f64::from(rate)
+    } else {
+        1.0 / crate::transition::MOVIE_RATE
+    }
+}
+
+/// Whether an ended film-room loop has held its final frame for one full frame
+/// duration (matching `transition.rs`), ready to reopen cleanly.
+fn should_reopen(p: &Playing, now: f64) -> bool {
+    p.ended
+        && p.ended_at
+            .is_none_or(|at| now - at >= frame_duration(p.rate))
 }
 
 /// The film room's clip: started when asked for, looped, stopped when not
@@ -382,8 +406,11 @@ fn run_film(
         return;
     }
     let same = film.playing.as_ref().map(|(path, _)| path) == film.want.as_ref();
-    let ended = film.playing.as_ref().is_some_and(|(_, p)| p.ended);
-    if !same || ended {
+    let reopen = film
+        .playing
+        .as_ref()
+        .is_some_and(|(_, p)| should_reopen(p, now));
+    if !same || reopen {
         let picture = match film.playing.take() {
             Some((_, p)) if same => Picture::Reuse(p.image),
             _ => Picture::Fresh(CLEAR),
@@ -500,9 +527,66 @@ mod tests {
                 ahead: None,
                 frames_total: 10,
                 ended: false,
+                ended_at: None,
             };
             assert!(!step(&mut p, 1.0, &mut images));
             assert!(p.ended);
+            assert_eq!(p.ended_at, Some(1.0));
         }
+    }
+
+    #[test]
+    fn run_film_holds_final_frame_for_one_movie_frame_before_looping() {
+        let mut images = Assets::<Image>::default();
+        let (tx, rx) = sync_channel(4);
+        tx.send((0, vec![10; 4])).unwrap();
+        tx.send((1, vec![20; 4])).unwrap();
+        tx.send((2, vec![30; 4])).unwrap();
+        let rate = crate::transition::MOVIE_RATE as f32;
+        let frame_dt = 1.0 / f64::from(rate);
+        let handle = blank(&mut images, 1, 1, CLEAR);
+        let path = "/MOVIES/LOOP.NFX".to_owned();
+        let mut film = FilmRoom {
+            want: Some(path.clone()),
+            playing: Some((
+                path,
+                Playing {
+                    frames: Mutex::new(rx),
+                    image: handle.clone(),
+                    rate,
+                    started: 0.0,
+                    ahead: None,
+                    frames_total: 3,
+                    ended: false,
+                    ended_at: None,
+                },
+            )),
+            failed: None,
+        };
+        let reads = std::cell::Cell::new(0usize);
+        let mut read = |_: &str| {
+            reads.set(reads.get() + 1);
+            None
+        };
+
+        // Final frame becomes due at 2 * frame_dt: displays frame 2 and stamps ended_at.
+        let end_t = 2.0 * frame_dt;
+        run_film(&mut film, &mut read, &mut images, end_t);
+        assert_eq!(reads.get(), 0);
+        assert_eq!(
+            images.get(&handle).unwrap().data.as_deref(),
+            Some(&[30; 4][..])
+        );
+        assert!(film.playing.as_ref().unwrap().1.ended);
+        assert_eq!(film.playing.as_ref().unwrap().1.ended_at, Some(end_t));
+
+        // Half a movie frame later (one 60 Hz render frame): must NOT reopen yet.
+        run_film(&mut film, &mut read, &mut images, end_t + frame_dt * 0.5);
+        assert_eq!(reads.get(), 0);
+        assert!(film.playing.is_some());
+
+        // One full movie frame later: now reopens the loop.
+        run_film(&mut film, &mut read, &mut images, end_t + frame_dt);
+        assert_eq!(reads.get(), 1);
     }
 }
