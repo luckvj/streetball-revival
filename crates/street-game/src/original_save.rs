@@ -184,7 +184,11 @@ pub fn import(bytes: &[u8], disc: &Disc) -> Result<Import, String> {
     }
     notes.push("League Challenge progress imported separately for each user name; guest progress is not stored in original user records. Original team IDs and packed region flags are retained with each profile.".into());
     notes.push("Street School's 33 result nibbles, 26 signed launch counters and completion payout flag imported separately for each user. Shared lifetime School trophy follows the original game record.".into());
-    import_scores(original.section(Section::HighScores), &mut story);
+    import_scores(
+        original.section(Section::HighScores),
+        &disc.nicknames,
+        &mut story,
+    );
     let mut mapped_stars = Vec::new();
     for career_index in 0..10 {
         let bytes = original.career(career_index).expect("fixed section");
@@ -405,6 +409,9 @@ fn gamecube_scalar_fields(gci: &GciSave) -> Result<Ps2Save, String> {
     let scores = source(Section::HighScores)?;
     let target = result.section_mut(Section::HighScores);
     target.copy_from_slice(scores);
+    for row in 0..5 {
+        swap16(target, scores, row * 28 + 18);
+    }
     for row in 0..95 {
         for field in [20, 24] {
             swap32(target, scores, row * 28 + field);
@@ -576,14 +583,14 @@ fn baller_from_original(bytes: &[u8], slot: u8) -> CreatedBaller {
         build: half(bytes, 0x96).clamp(0, 5) as u8,
         height_in: half(bytes, 0x4c).clamp(60, 92) as u8,
         weight_lb: half(bytes, 0x4e).clamp(100, 350) as u16,
-        look: half(bytes, 0x9a).max(0) as u8,
-        hair_style: half(bytes, 0xa8) as i8,
-        hair_color: half(bytes, 0xaa).max(0) as u8,
-        facial_hair_style: half(bytes, 0xac) as i8,
-        facial_hair_color: half(bytes, 0xae).max(0) as u8,
-        clothing: (clothing & 0x3fff) as u8,
+        look: half(bytes, 0x9a).clamp(0, 255) as u8,
+        hair_style: half(bytes, 0xa8).clamp(-1, 30) as i8,
+        hair_color: half(bytes, 0xaa).clamp(0, 255) as u8,
+        facial_hair_style: half(bytes, 0xac).clamp(-1, 30) as i8,
+        facial_hair_color: half(bytes, 0xae).clamp(0, 255) as u8,
+        clothing: (clothing & 0x3fff).min(255) as u8,
         clothing_variant: ((clothing >> 14).min(2)) as u8,
-        shoes: half(bytes, 0xa6).max(0) as u8,
+        shoes: half(bytes, 0xa6).clamp(0, street_assets::db::SHOE_STYLES as i16 - 1) as u8,
         skills: [0, 2, 4, 5, 6, 7, 3]
             .map(|rating| half(bytes, 0x5c + rating * 2).clamp(0, 99) as u8),
         moves,
@@ -609,7 +616,7 @@ fn fill_bracket(bracket: &mut Bracket, bytes: &[u8]) {
     }
 }
 
-fn import_scores(bytes: &[u8], story: &mut Story) {
+fn import_scores(bytes: &[u8], nicknames: &[street_assets::db::Nickname], story: &mut Story) {
     for index in 0..5 {
         let row = &bytes[index * 28..(index + 1) * 28];
         let name = [text(&row[..9]), text(&row[9..18])]
@@ -617,11 +624,14 @@ fn import_scores(bytes: &[u8], story: &mut Story) {
             .trim()
             .to_owned();
         if !name.is_empty() {
+            let nickname = usize::try_from(half(row, 18))
+                .ok()
+                .and_then(|i| nicknames.get(i))
+                .map(|n| n.name.clone())
+                .unwrap_or_default();
             story.records.legends.push(Legend {
                 name,
-                // The nickname's id (+0x12, -1 for none) needs the disc's
-                // names; the rows the executable starts with have none.
-                nickname: String::new(),
+                nickname,
                 wins: word(row, 20),
                 losses: word(row, 24),
             });
@@ -704,7 +714,7 @@ pub fn default_scores(elf: &[u8]) -> Option<Vec<u8>> {
 /// rewrite keeps them.
 pub fn default_records(elf: &[u8]) -> Option<street_sim::records::Records> {
     let mut story = Story::default();
-    import_scores(&default_scores(elf)?, &mut story);
+    import_scores(&default_scores(elf)?, &[], &mut story);
     Some(story.records)
 }
 
@@ -1681,5 +1691,82 @@ mod tests {
         let (six, note) = pad_team_roster("SIX", &[1, 2, 3, 4, 5, 6], 10);
         assert_eq!(six, [1, 2, 3, 4, 5]);
         assert!(note.unwrap().contains("kept the first 5"));
+    }
+
+    #[test]
+    fn import_scores_resolves_legend_nickname_indices_and_gci_swaps_them() {
+        let nicknames = [
+            street_assets::db::Nickname {
+                id: 1,
+                name: "Splash".into(),
+                skill: None,
+            },
+            street_assets::db::Nickname {
+                id: 4,
+                name: "Sky".into(),
+                skill: None,
+            },
+        ];
+        let mut bytes = vec![0u8; 64 + 7 * 8192];
+        bytes[..4].copy_from_slice(b"GNZE");
+        bytes[4..6].copy_from_slice(b"69");
+        let name = &street_assets::save::GCI_FILENAME;
+        bytes[8..8 + name.len()].copy_from_slice(name);
+        bytes[0x38..0x3a].copy_from_slice(&7u16.to_be_bytes());
+        const OFFSETS: [usize; 6] = [0x3200, 0x3600, 0x3800, 0x4400, 0x5c00, 0xda00];
+        for (i, (&offset, &len)) in OFFSETS
+            .iter()
+            .zip(street_assets::save::SECTION_LENGTHS.iter())
+            .enumerate()
+        {
+            let payload_at = 64 + offset;
+            let footer = 0xdeadfadeu32 + len as u32;
+            bytes[payload_at + len..payload_at + len + 4].copy_from_slice(&footer.to_be_bytes());
+            if i == 2 {
+                // Row 0: valid nickname row index 1 (big-endian in GCI).
+                bytes[payload_at..payload_at + 4].copy_from_slice(b"ALEX");
+                bytes[payload_at + 18..payload_at + 20].copy_from_slice(&1i16.to_be_bytes());
+                bytes[payload_at + 20..payload_at + 24].copy_from_slice(&12u32.to_be_bytes());
+                bytes[payload_at + 24..payload_at + 28].copy_from_slice(&3u32.to_be_bytes());
+                // Row 1: -1 means no nickname.
+                let row1 = payload_at + 28;
+                bytes[row1..row1 + 3].copy_from_slice(b"SAM");
+                bytes[row1 + 18..row1 + 20].copy_from_slice(&(-1i16).to_be_bytes());
+            }
+        }
+        let gci = GciSave::parse(&bytes).unwrap();
+        let ps2 = gamecube_scalar_fields(&gci).unwrap();
+        assert_eq!(half(ps2.section(Section::HighScores), 18), 1);
+        assert_eq!(half(ps2.section(Section::HighScores), 28 + 18), -1);
+
+        let mut story = Story::default();
+        import_scores(ps2.section(Section::HighScores), &nicknames, &mut story);
+        assert_eq!(story.records.legends.len(), 2);
+        assert_eq!(story.records.legends[0].name, "ALEX");
+        assert_eq!(story.records.legends[0].nickname, "Sky");
+        assert_eq!(story.records.legends[0].wins, 12);
+        assert_eq!(story.records.legends[0].losses, 3);
+        assert_eq!(story.records.legends[1].name, "SAM");
+        assert_eq!(story.records.legends[1].nickname, "");
+    }
+
+    #[test]
+    fn baller_from_original_clamps_out_of_range_appearance_fields() {
+        let mut bytes = [0u8; 0x124];
+        bytes[0x9a..0x9c].copy_from_slice(&500i16.to_le_bytes()); // look
+        bytes[0xa8..0xaa].copy_from_slice(&300i16.to_le_bytes()); // hair_style
+        bytes[0xaa..0xac].copy_from_slice(&400i16.to_le_bytes()); // hair_color
+        bytes[0xac..0xae].copy_from_slice(&(-50i16).to_le_bytes()); // facial_hair_style
+        bytes[0xae..0xb0].copy_from_slice(&(-5i16).to_le_bytes()); // facial_hair_color
+        bytes[0xa2..0xa4].copy_from_slice(&0x0300u16.to_le_bytes()); // clothing > 255
+        bytes[0xa6..0xa8].copy_from_slice(&999i16.to_le_bytes()); // shoes
+        let b = baller_from_original(&bytes, 0);
+        assert_eq!(b.look, 255);
+        assert_eq!(b.hair_style, 30);
+        assert_eq!(b.hair_color, 255);
+        assert_eq!(b.facial_hair_style, -1);
+        assert_eq!(b.facial_hair_color, 0);
+        assert_eq!(b.clothing, 255);
+        assert_eq!(b.shoes, (street_assets::db::SHOE_STYLES - 1) as u8);
     }
 }

@@ -2618,15 +2618,17 @@ fn navigate(
                 // On Skills, select the next skill to spend on.
                 editing.skill = (editing.skill + 1) % ballers::SKILLS.len();
             } else if cursor == ballers::MOVES_ROW {
+                ballers::restore_equipped(&mut editing);
                 open_moves(&mut menus, false);
             } else if cursor == ballers::SAVE_ROW {
                 let before = save.story.ballers.clone();
+                let dirty = editing.dirty;
                 match ballers::commit(&mut editing, &mut save.story) {
                     Ok(()) => {
                         save.store();
                         message.0 = "Baller saved".into();
                         menus.stack.pop();
-                        if save.story.ballers != before {
+                        if dirty || save.story.ballers != before {
                             menus.save_to_card();
                         }
                     }
@@ -2801,6 +2803,7 @@ fn navigate(
                     editing.move_spent = 0;
                     editing.bought = 0;
                     editing.equipped = None;
+                    editing.dirty = false;
                     editing.start = None;
                     editing.skill_spend = 0;
                     editing.paid = ballers::price(&b);
@@ -4626,11 +4629,9 @@ fn start_premade_career(
 ) -> Option<street_sim::story::CreatedBaller> {
     let star = career_star_slot(story)?;
     let record = street_sim::story::BALLER_RECORDS + star as u16;
-    let mut b = ballers::new(star, premade);
-    b.first_name = premade.first_name.clone();
-    b.last_name = premade.last_name.clone();
-    b.clothing = (premade.clothing & 0x3fff) as u8;
-    b.clothing_variant = ((premade.clothing as u16) >> 14).min(2) as u8;
+    let mut b = ballers::from_premade(star, premade);
+    let left = (i64::from(ballers::START_POINTS) - ballers::preset_charges(&b))
+        .clamp(0, i64::from(u32::MAX)) as u32;
     b.wardrobe = b.worn_wardrobe();
     if let Some(existing) = story
         .ballers
@@ -4642,8 +4643,6 @@ fn start_premade_career(
         story.ballers.push(b.clone());
     }
     story.start_career(slot, record);
-    let left = (i64::from(ballers::START_POINTS) - ballers::preset_charges(&b))
-        .clamp(0, i64::from(u32::MAX)) as u32;
     story.credit_baller(record, 0);
     let now = story.points_for(record);
     if left >= now {
@@ -4711,6 +4710,7 @@ fn open_baller(
     let record = usize::from(street_sim::story::BALLER_RECORDS) + slot;
     editing.move_spent = 0;
     editing.bought = 0;
+    editing.dirty = false;
     editing.start = None;
     editing.skill_spend = 0;
     let saved = progress
@@ -4774,6 +4774,7 @@ fn start_wizard(
     editing.move_spent = 0;
     editing.bought = 0;
     editing.equipped = None;
+    editing.dirty = false;
     editing.skill_spend = 0;
     editing.paid = 0;
     editing.worn = None;
@@ -4824,6 +4825,7 @@ fn editor_keys(
     let edit = Edit::at(menus.edit_panel);
     let turn = input.shoulder();
     if turn != 0 {
+        ballers::restore_equipped(editing);
         menus.edit_panel = edit.turn(turn, female).index();
         menus.wizard_top = 0;
         message.0.clear();
@@ -4853,6 +4855,7 @@ fn editor_keys(
         return;
     }
     if input.circle_key() || input.pad_circle() {
+        ballers::restore_equipped(editing);
         open_moves(menus, false);
         return;
     }
@@ -4899,7 +4902,7 @@ fn editor_keys(
                 }
             };
             ask(menus, slot, question);
-        } else if ballers::edit_equip(editing, edit) {
+        } else if ballers::edit_equip(editing, &mut save.story, edit) {
             menus.cue = Some(crate::audio::cue::MENU_SELECT);
         }
     }
@@ -5147,8 +5150,12 @@ fn reward_card_picture(
         }
     }
     // The turn: Circle's ask starts it; it swaps the faces half way.
-    if menus.rewards.turn && turn.back.is_some() && turn.began.is_none() {
-        turn.began = Some(time.elapsed_secs());
+    if menus.rewards.turn {
+        if turn.back.is_none() {
+            menus.rewards.turn = false;
+        } else if turn.began.is_none() {
+            turn.began = Some(time.elapsed_secs());
+        }
     }
     let shown = turn.back_shown;
     (turn.face_back, turn.squeeze) = (shown, 0.0);
@@ -5594,10 +5601,11 @@ fn cab_ask_keys(
         }
         CabAsk::Buy { .. } => {
             let edit = crate::cab_view::Edit::at(menus.edit_panel);
-            ballers::edit_buy(editing, edit);
+            ballers::edit_buy(editing, &mut save.story, edit);
         }
         CabAsk::Exit => {
             let before = save.story.ballers.clone();
+            let dirty = editing.dirty;
             match ballers::commit(editing, &mut save.story) {
                 Ok(()) => {
                     save.store();
@@ -5605,7 +5613,7 @@ fn cab_ask_keys(
                     menus.stack.pop();
                     // A changed baller saves (`FUN_0028c3f0`,
                     // `DAT_003f93d0`).
-                    if save.story.ballers != before {
+                    if dirty || save.story.ballers != before {
                         menus.save_to_card();
                     }
                 }
@@ -5740,13 +5748,14 @@ fn moves_keys(
                     && matches!(menus.stack[menus.stack.len() - 2].0, Page::EditBaller(_));
                 if alone_edit {
                     let before = save.story.ballers.clone();
+                    let dirty = editing.dirty;
                     match ballers::commit(editing, &mut save.story) {
                         Ok(()) => {
                             save.store();
                             menus.stack.pop();
                             menus.stack.pop();
                             // Changed moves save (`FUN_0028c3f0`).
-                            if save.story.ballers != before {
+                            if dirty || save.story.ballers != before {
                                 menus.save_to_card();
                             }
                         }
@@ -5837,7 +5846,14 @@ fn moves_keys(
             menus.moves.ask = None;
             // Yes buys the move and puts it in the slot (`FUN_00292bb8`).
             if let (em::Ask::Buy { row, .. }, 0, false) = (ask, cursor, input.back())
-                && em::buy(disc, &save.story, editing, Category::at(index), slot, row)
+                && em::buy(
+                    disc,
+                    &mut save.story,
+                    editing,
+                    Category::at(index),
+                    slot,
+                    row,
+                )
             {
                 menus.moves.preview = None;
                 menus.stack.pop();
@@ -6629,7 +6645,11 @@ fn draw(
         {
             let premade = premade_player(&disc, original.as_deref(), base_cursor);
             let values = match premade {
-                Some(p) => crate::cab_view::premade_values_for(look, p),
+                Some(p) => crate::cab_view::premade_values_for(
+                    look,
+                    p,
+                    ballers::premade_points_left(base_cursor, p),
+                ),
                 None => crate::cab_view::Values {
                     hidden: vec![4, 5, 160],
                     ..Default::default()
@@ -6643,6 +6663,7 @@ fn draw(
                 gm,
                 layout,
                 &values,
+                ticks,
             ));
             let name = premade.map(|p| p.name().to_uppercase()).unwrap_or_default();
             crate::cab_view::header(
@@ -6724,6 +6745,7 @@ fn draw(
                 gm,
                 layout,
                 &values,
+                ticks,
             ));
             crate::cab_view::header(
                 &mut pieces,
@@ -6804,17 +6826,7 @@ fn draw(
                     item: ballers::edit_price(&editing, edit),
                     // The outfit or shoes under the cursor are only shown
                     // until bought (`FUN_0028e710`): Total leaves them out.
-                    total: ballers::points_left(&editing, &save.story)
-                        + if editing.equipped.is_some() {
-                            0
-                        } else {
-                            match edit {
-                                crate::cab_view::Edit::Outfit | crate::cab_view::Edit::Shoes => {
-                                    ballers::edit_price(&editing, edit).max(0)
-                                }
-                                _ => 0,
-                            }
-                        },
+                    total: ballers::points_left(&editing, &save.story),
                     skill_prices: ballers::skill_prices(b),
                     icon_top: 0,
                     edit: Some(edit),
@@ -6834,6 +6846,7 @@ fn draw(
                     gm,
                     layout,
                     &values,
+                    ticks,
                 ));
                 crate::cab_view::header(
                     &mut pieces,
@@ -7142,6 +7155,7 @@ fn draw(
                 gm,
                 layout,
                 &values,
+                ticks,
             ));
             pieces.extend(extra.over);
             // Step 1's "Exit" on Start, raised 3 (`FUN_002921f8`); step 2's
@@ -11173,6 +11187,29 @@ mod tests {
     }
 
     #[test]
+    fn start_premade_career_matches_premade_points_left_for_skills_and_outfit() {
+        let mut premade =
+            street_assets::roster_share::blank(street_sim::story::BALLER_RECORDS.into());
+        premade.build = 2; // 400 DP
+        premade.height_in = 76; // size 0 -> 0 DP
+        premade.clothing = i16::from(street_sim::cab::OUTFITS[2][7]); // row 7 -> 200 DP
+        premade.ratings[ballers::SKILLS[1].1] = street_sim::cab::SKILL_LEVELS[1][2] as i16; // Dunks bar 2 -> 100 + 200 = 300 DP
+        premade.ratings[ballers::SKILLS[0].1] = street_sim::cab::SKILL_LEVELS[0][1] as i16; // Shots bar 1 -> 100 DP
+
+        let shown_left = ballers::premade_points_left(0, &premade);
+        // 1,500 - (400 build + 0 size + 300 dunks + 100 shots + 200 outfit row 7) = 500.
+        assert_eq!(shown_left, 500);
+
+        let mut story = street_sim::story::Story::default();
+        let star = start_premade_career(&mut story, 0, &premade).unwrap();
+        let record = star.record() as u16;
+        assert_eq!(i64::from(story.points_for(record)), shown_left);
+        assert_eq!(star.skills[1], street_sim::cab::SKILL_LEVELS[1][2]);
+        assert_eq!(star.skills[0], street_sim::cab::SKILL_LEVELS[0][1]);
+        assert!(star.wardrobe.owns_outfit(7, 0));
+    }
+
+    #[test]
     fn finish_team_save_rolls_back_teams_when_unsaved() {
         let mut menus = Menus {
             team_saving: true,
@@ -11358,6 +11395,7 @@ mod tests {
             paid: 400,
             worn: Some(2),
             equipped: Some((1, 1, 0)),
+            dirty: true,
             ..Default::default()
         };
         clear_editing(&mut editing);
@@ -11369,6 +11407,7 @@ mod tests {
         assert_eq!(editing.paid, 0);
         assert_eq!(editing.worn, None);
         assert_eq!(editing.equipped, None);
+        assert!(!editing.dirty);
     }
 
     #[test]

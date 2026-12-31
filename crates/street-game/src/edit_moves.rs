@@ -353,7 +353,9 @@ pub fn select(
     };
     match standing(disc, story, b, row) {
         Standing::Owned => {
-            assign(disc, e, cat, k, row);
+            if assign(disc, e, cat, k, row) {
+                e.dirty = true;
+            }
             Ok(())
         }
         Standing::Locked => Err(Ask::Locked),
@@ -368,11 +370,12 @@ pub fn select(
 }
 
 /// Yes to the price (`FUN_00292bb8`: `FUN_002934d8` buys the move, then it
-/// goes in the slot). The rewrite takes the points when the baller is
-/// saved, as the rest of the editor's purchases.
+/// goes in the slot). In Edit Baller / Edit Moves (`e.start.is_none()`),
+/// the points are deducted from `story` and synced into `story.ballers` at
+/// once; in the wizard, `e.move_spent` accumulates them until commit.
 pub fn buy(
     disc: &Disc,
-    story: &Story,
+    story: &mut Story,
     e: &mut crate::ballers::Editing,
     cat: Category,
     k: usize,
@@ -388,11 +391,31 @@ pub fn buy(
         return false;
     }
     if assign(disc, e, cat, k, row) {
-        e.move_spent += i64::from(cost);
+        finish_buy(story, e, cost);
         true
     } else {
         false
     }
+}
+
+/// Completes a move purchase after `assign` succeeds: immediately deducts
+/// DP and syncs `story.ballers` outside the wizard, or records `move_spent`
+/// in the wizard, and marks the edit dirty (`DAT_003f93d0`).
+fn finish_buy(story: &mut Story, e: &mut crate::ballers::Editing, cost: u32) {
+    if e.start.is_none()
+        && let Some(b) = e.baller.as_ref()
+    {
+        let record = b.record() as u16;
+        let direct = cost.min(story.points_for(record));
+        if direct > 0 {
+            story.spend_baller(record, direct);
+        }
+        e.move_spent += i64::from(cost - direct);
+        crate::ballers::sync_moves_to_story(story, b, e.equipped);
+    } else {
+        e.move_spent += i64::from(cost);
+    }
+    e.dirty = true;
 }
 
 /// Puts `row` in the category's `k`th slot (`FUN_002934b0`).
@@ -623,21 +646,19 @@ pub fn values(look: &Look, s: &Shown) -> Values {
             v.hidden.extend([4, 5, 3, 19]);
             let list = s.list();
             let top = crate::cab_view::scrolled(s.panel.pick_top, at, list.len(), PICKS_SHOWN);
-            for (k, row_id) in (441..=453).step_by(2).enumerate() {
-                let Some(&row) = list.get(top + k) else {
-                    continue;
-                };
-                v.rows.push(RowWords {
-                    row: row_id,
-                    template: 260,
-                    words: s
-                        .disc
+            push_pick_rows(
+                &mut v,
+                &list,
+                top,
+                at,
+                |row| {
+                    s.disc
                         .moves
                         .get(usize::from(row))
-                        .map_or(String::new(), |m| m.name.clone()),
-                    lit: top + k == at,
-                });
-            }
+                        .map_or(String::new(), |m| m.name.clone())
+                },
+                |row| browse_locked(s.disc, s.story, row),
+            );
             if top == 0 {
                 v.hidden.push(460);
             }
@@ -649,22 +670,19 @@ pub fn values(look: &Look, s: &Shown) -> Values {
             v.hidden.extend([4, 5, 145, 146]);
             let list = pick_list(s.disc, s.story, s.baller, cat);
             let top = crate::cab_view::scrolled(s.panel.pick_top, at, list.len(), PICKS_SHOWN);
-            for (k, row_id) in (441..=453).step_by(2).enumerate() {
-                let Some(&row) = list.get(top + k) else {
-                    // The bars past the list's end stay (the layout's).
-                    continue;
-                };
-                v.rows.push(RowWords {
-                    row: row_id,
-                    template: 260,
-                    words: s
-                        .disc
+            push_pick_rows(
+                &mut v,
+                &list,
+                top,
+                at,
+                |row| {
+                    s.disc
                         .moves
                         .get(usize::from(row))
-                        .map_or(String::new(), |m| m.name.clone()),
-                    lit: top + k == at,
-                });
-            }
+                        .map_or(String::new(), |m| m.name.clone())
+                },
+                |row| standing(s.disc, s.story, s.baller, row) == Standing::Locked,
+            );
             if top == 0 {
                 v.hidden.push(460);
             }
@@ -753,19 +771,8 @@ pub fn extra(
                 bright,
             );
         }
-        // The screen's L1 and R1 icons, moved by the header (`FUN_00290bb8`).
-        if let Some((atlas, frames)) = look.icons.as_ref() {
-            for (frame, x) in [(5usize, 104.0), (6, 279.0)] {
-                if let Some(&f) = frames.get(frame) {
-                    over.push(Piece::part(
-                        atlas.clone(),
-                        f,
-                        Rect::from_center_size(Vec2::new(x, 109.0), f.size()),
-                    ));
-                }
-            }
-        }
     }
+    header_shoulders(&mut over, look, step1, s.browse);
     // The category's name on node 143 in template 360's font and anchor
     // (gold while the header is the list that steps).
     if let (Some(node), Some(template)) = (element(10, 143), element(4, 360))
@@ -801,6 +808,51 @@ pub fn extra(
         over.push(cover);
     }
     Extra { under, over }
+}
+
+/// Populates Step 2 / The Moves list rows (441..=453) and dims locked rows.
+fn push_pick_rows(
+    v: &mut Values,
+    list: &[u8],
+    top: usize,
+    at: usize,
+    name_of: impl Fn(u8) -> String,
+    is_locked: impl Fn(u8) -> bool,
+) {
+    for (k, row_id) in (441..=453).step_by(2).enumerate() {
+        let Some(&row) = list.get(top + k) else {
+            // The bars past the list's end stay (the layout's).
+            continue;
+        };
+        if is_locked(row) {
+            v.dim_rows.push(row_id);
+        }
+        v.rows.push(RowWords {
+            row: row_id,
+            template: 260,
+            words: name_of(row),
+            lit: top + k == at,
+        });
+    }
+}
+
+/// The screen's L1 and R1 icons, moved by the header (`FUN_00290bb8`),
+/// shown whenever the category header is active (Step 1 and The Moves).
+fn header_shoulders(out: &mut Vec<Piece>, look: &Look, step1: bool, browse: bool) {
+    if !(step1 || browse) {
+        return;
+    }
+    if let Some((atlas, frames)) = look.icons.as_ref() {
+        for (frame, x) in [(5usize, 104.0), (6, 279.0)] {
+            if let Some(&f) = frames.get(frame) {
+                out.push(Piece::part(
+                    atlas.clone(),
+                    f,
+                    Rect::from_center_size(Vec2::new(x, 109.0), f.size()),
+                ));
+            }
+        }
+    }
 }
 
 /// The brightness the dimmed list gives the rows it does not focus (0x9f).
@@ -1039,8 +1091,10 @@ mod tests {
             select(&disc, &story, &mut e, cat, 0, 16),
             Err(Ask::Buy { row: 16, cost: 50 })
         );
-        assert!(buy(&disc, &story, &mut e, cat, 0, 16));
-        assert_eq!(e.move_spent, 50);
+        assert!(buy(&disc, &mut story, &mut e, cat, 0, 16));
+        assert_eq!(e.move_spent, 0);
+        assert!(e.dirty);
+        assert_eq!(story.points_for(record), 50);
         let b = e.baller.as_ref().unwrap();
         assert_eq!(slot_moves(&disc, b, cat)[0], 16);
         assert_eq!(standing(&disc, &story, b, old), Standing::Owned);
@@ -1049,10 +1103,119 @@ mod tests {
             select(&disc, &story, &mut e, cat, 1, 17),
             Err(Ask::Buy { row: 17, cost: 50 })
         );
-        assert!(buy(&disc, &story, &mut e, cat, 1, 17));
+        assert!(buy(&disc, &mut story, &mut e, cat, 1, 17));
+        assert_eq!(story.points_for(record), 0);
         assert_eq!(
             select(&disc, &story, &mut e, cat, 2, 18),
             Err(Ask::Poor { row: 18 })
         );
+    }
+
+    #[test]
+    fn finish_buy_deducts_and_syncs_immediately_without_double_charge() {
+        let mut story = Story::default();
+        let mut b = CreatedBaller {
+            moves: FREE.map(<[u8]>::to_vec),
+            ..Default::default()
+        };
+        b.wardrobe = b.worn_wardrobe();
+        let record = b.record() as u16;
+        story.credit_baller(record, 200);
+        story.ballers.push(b.clone());
+        let mut e = crate::ballers::Editing {
+            paid: crate::ballers::price(&b),
+            worn: Some(b.outfit_row()),
+            equipped: Some((b.clothing, b.clothing_variant, b.shoes)),
+            baller: Some(b),
+            ..Default::default()
+        };
+        // Simulate assign placing move 16 into dunk slot 5 and keeping old move unlocked.
+        e.baller.as_mut().unwrap().assign_in_slot(1, 5, 16);
+        finish_buy(&mut story, &mut e, 50);
+        assert_eq!(story.points_for(record), 150);
+        assert_eq!(e.move_spent, 0);
+        assert!(e.dirty);
+        assert_eq!(story.ballers[0].moves[1][5], 16);
+        assert!(story.ballers[0].unlocked.contains(&16));
+        assert_eq!(crate::ballers::points_left(&e, &story), 150);
+        // Commit does not deduct the 50 DP a second time.
+        crate::ballers::commit(&mut e, &mut story).unwrap();
+        assert_eq!(story.points_for(record), 150);
+        assert!(!e.dirty);
+    }
+
+    #[test]
+    fn finish_buy_does_not_leak_uncommitted_skill_edits_into_story() {
+        let mut story = Story::default();
+        let mut b = CreatedBaller {
+            moves: FREE.map(<[u8]>::to_vec),
+            skills: [9, 0, 0, 0, 0, 0, 0],
+            hair_style: -1,
+            ..Default::default()
+        };
+        b.wardrobe = b.worn_wardrobe();
+        let record = b.record() as u16;
+        story.credit_baller(record, 500);
+        story.ballers.push(b.clone());
+        let mut e = crate::ballers::Editing {
+            paid: crate::ballers::price(&b),
+            worn: Some(b.outfit_row()),
+            equipped: Some((b.clothing, b.clothing_variant, b.shoes)),
+            skill_spend: 300,
+            baller: Some(CreatedBaller {
+                skills: [9, 80, 0, 0, 0, 0, 0],
+                hair_style: 3,
+                ..b
+            }),
+            ..Default::default()
+        };
+        e.baller.as_mut().unwrap().assign_in_slot(1, 5, 16);
+        finish_buy(&mut story, &mut e, 50);
+        assert_eq!(story.points_for(record), 450);
+        assert_eq!(story.ballers[0].moves[1][5], 16);
+        assert!(story.ballers[0].unlocked.contains(&16));
+        assert_eq!(
+            story.ballers[0].skills,
+            [9, 0, 0, 0, 0, 0, 0],
+            "unpaid skill edits must not leak into story.ballers on move purchase"
+        );
+        assert_eq!(
+            story.ballers[0].hair_style, -1,
+            "uncommitted hair edits must not leak into story.ballers on move purchase"
+        );
+    }
+
+    #[test]
+    fn pick_rows_dim_locked_entries_for_step2_and_browse() {
+        let mut v = Values::default();
+        let list = [10u8, 0x27, 11, 0x28];
+        push_pick_rows(
+            &mut v,
+            &list,
+            0,
+            1,
+            |r| format!("m{r}"),
+            |r| card_of(r).is_some(),
+        );
+        assert_eq!(v.rows.len(), 4);
+        assert_eq!(v.dim_rows, vec![443, 447]);
+        assert!(v.rows[1].lit);
+    }
+
+    #[test]
+    fn header_shoulders_draw_for_step1_and_the_moves_only() {
+        let mut look = Look::empty();
+        look.icons = Some((Handle::default(), vec![Rect::new(0.0, 0.0, 16.0, 16.0); 8]));
+        let mut step1 = Vec::new();
+        header_shoulders(&mut step1, &look, true, false);
+        assert_eq!(step1.len(), 2);
+
+        let mut browse = Vec::new();
+        header_shoulders(&mut browse, &look, false, true);
+        assert_eq!(browse.len(), 2);
+
+        let mut step2 = Vec::new();
+        header_shoulders(&mut step2, &look, false, false);
+        assert!(step2.is_empty());
     }
 }

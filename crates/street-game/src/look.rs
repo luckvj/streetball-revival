@@ -121,6 +121,7 @@ pub struct Look {
 /// The sprites the pre-match screens' constructors pick (traced in
 /// `docs/FRONTEND_RECOVERY.md`, "User Setup" and "Choose Team"): each with
 /// its authored frame's size.
+#[derive(Default)]
 pub struct PrematchArt {
     /// The arrow (kind 37, `FUN_0020f280`'s table at 0x4659f0: `XACOMMON`
     /// sheet 0, image 0, frame 0), and the same frame flipped top to
@@ -960,15 +961,22 @@ impl Labels {
         if text.trim().is_empty() {
             return None;
         }
+        // Keep dynamic alpha out of the raster cache key when unshadowed so
+        // fades and pulses reuse one cached glyph texture via Piece::colour.
+        let (key_colour, alpha) = if shadow.is_none() {
+            ([colour[0], colour[1], colour[2], 0xff], colour[3])
+        } else {
+            (colour, 0xff)
+        };
         let key = Key {
             font,
             text: text.to_owned(),
-            colour,
+            colour: key_colour,
             shadow,
         };
         let frame = self.frame;
         let d = self.drawn.entry(key).or_insert_with(|| {
-            let main = f.render(text, colour, colour);
+            let main = f.render(text, key_colour, key_colour);
             let (mut w, mut h, mut rgba) = (main.width, main.height, main.rgba);
             if let Some((top, bottom)) = shadow {
                 let back = f.render(text, top, bottom);
@@ -1001,10 +1009,16 @@ impl Labels {
             Align::Centre => min.x -= width / 2.0,
             Align::Right => min.x -= width,
         }
-        Some(Piece::new(
-            d.image.clone(),
-            Rect::from_corners(min, min + d.size),
-        ))
+        let mut piece = Piece::new(d.image.clone(), Rect::from_corners(min, min + d.size));
+        if alpha != 0xff {
+            piece.colour = Color::srgba(1.0, 1.0, 1.0, f32::from(alpha) / 255.0);
+        }
+        Some(piece)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_count(&self) -> usize {
+        self.drawn.len()
     }
 
     /// Drops text no page has shown for a while (once a frame).
@@ -2050,9 +2064,7 @@ pub fn build(
             // Create Baller and Edit Baller: their panels draw the legends
             // with their own words (`cab_view.rs`).
         }
-        Style::Screen(
-            7 | 9 | 10 | 11 | 26 | 29 | 33 | 40 | 41 | 48..=51 | 53 | 54 | 56 | 59 | 60 | 77 | 96,
-        ) => {
+        Style::Screen(class) if has_own_legends(class) => {
             // User Setup, Choose Team, Choose Court, Choose Baller, the
             // completion boards and the credits: the screens draw their own
             // widgets (`users.rs`, `chooseteam.rs`, `choosecourt.rs`,
@@ -2335,11 +2347,8 @@ pub fn build(
     }
     // The rewrite's own key prompt, under the help: a screen that draws its
     // own button legends (kind 34) has the original's instead.
-    let own_legends = matches!(
-        view.style,
-        Style::Screen(11 | 26 | 29 | 33 | 41 | 49..=51 | 53 | 54 | 56 | 96)
-    ) || (matches!(view.style, Style::Screen(_))
-        && layout.and_then(screen_rows).is_some());
+    let own_legends = matches!(view.style, Style::Screen(class) if has_own_legends(class))
+        || (matches!(view.style, Style::Screen(_)) && layout.and_then(screen_rows).is_some());
     if !view.keys.is_empty() && !own_legends {
         text(
             &mut out,
@@ -2367,6 +2376,46 @@ pub fn build(
         out.push(Piece::new(image, Rect::from_corners(min, min + size)));
     }
     out
+}
+
+/// Screen classes whose layouts own kind-34 button legends, suppressing the
+/// rewrite's plain-text `view.keys` fallback.
+pub(crate) const fn has_own_legends(class: u32) -> bool {
+    matches!(
+        class,
+        7 | 9 | 10 | 11 | 26 | 29 | 33 | 40 | 41 | 48..=51 | 53 | 54 | 56 | 59 | 60 | 77 | 96
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn test_font() -> Font {
+    use std::collections::{BTreeMap, HashMap};
+    let mut glyphs = BTreeMap::new();
+    for ch in [
+        ' ', 'A', 'a', '0', '1', '2', '3', 'E', 'N', 'P', 'S', 'e', 'l', 'n', 'r', 't', 'w',
+    ] {
+        glyphs.insert(
+            ch,
+            font::Glyph {
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 8,
+                advance: 6,
+                x_offset: 0,
+                top: 0,
+            },
+        );
+    }
+    Font {
+        line_height: 12,
+        text_height: 10,
+        width: 4,
+        height: 8,
+        coverage: vec![0xff; 32],
+        glyphs,
+        kerning: HashMap::new(),
+    }
 }
 
 /// The game's slider filling `rect` (175x19 at full size): its frame, and
@@ -3147,5 +3196,76 @@ mod tests {
             indices: None,
         };
         assert!(rect_crop(&short, 4, 45, 175, 19).is_none());
+    }
+
+    #[test]
+    fn labels_text_keeps_dynamic_alpha_out_of_cache_when_unshadowed() {
+        let mut look = Look::empty();
+        look.fonts = vec![test_font()];
+        let mut labels = Labels::default();
+        let mut images = Assets::<Image>::default();
+        let p_full = labels
+            .text(
+                &look,
+                &mut images,
+                0,
+                "A",
+                [0xfb, 0xac, 0x00, 0xff],
+                None,
+                Vec2::ZERO,
+                Align::Left,
+            )
+            .unwrap();
+        let p_half = labels
+            .text(
+                &look,
+                &mut images,
+                0,
+                "A",
+                [0xfb, 0xac, 0x00, 0x80],
+                None,
+                Vec2::ZERO,
+                Align::Left,
+            )
+            .unwrap();
+        assert_eq!(labels.cached_count(), 1);
+        assert_eq!(p_full.image, p_half.image);
+        assert_eq!(p_full.colour.to_srgba().alpha, 1.0);
+        assert!((p_half.colour.to_srgba().alpha - 128.0 / 255.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn has_own_legends_covers_all_native_legend_classes_and_hides_plain_keys() {
+        let mut look = Look::empty();
+        look.fonts = vec![test_font(); 8];
+        for class in [
+            7, 9, 10, 11, 26, 29, 33, 40, 41, 48, 49, 50, 51, 53, 54, 56, 59, 60, 77, 96,
+        ] {
+            assert!(has_own_legends(class), "class {class}");
+            let mut labels = Labels::default();
+            let mut images = Assets::<Image>::default();
+            let out = build(
+                &View {
+                    title: "",
+                    items: &[],
+                    cursor: 0,
+                    help: "",
+                    keys: "A",
+                    warm: false,
+                    style: Style::Screen(class),
+                    left: 58.0,
+                    ticks: 0,
+                },
+                &look,
+                &mut labels,
+                &mut images,
+            );
+            assert!(
+                out.is_empty(),
+                "plain view.keys leaked onto native-legend class {class}"
+            );
+        }
+        assert!(!has_own_legends(3));
+        assert!(!has_own_legends(61));
     }
 }

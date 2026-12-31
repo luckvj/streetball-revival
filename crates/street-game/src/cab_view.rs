@@ -207,6 +207,7 @@ pub struct Values {
 
 /// A panel layout's pieces (`FUN_00274a40`'s build): the boxes, the
 /// pictures, the static words, then the values.
+#[allow(clippy::too_many_arguments)]
 pub fn panel_pieces(
     look: &Look,
     labels: &mut look::Labels,
@@ -215,6 +216,21 @@ pub fn panel_pieces(
     gm: &crate::boards::Gm,
     layout: &Layout,
     values: &Values,
+    ticks: u64,
+) -> Vec<Piece> {
+    panel_pieces_with_white(look, labels, images, art, &gm.white, layout, values, ticks)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn panel_pieces_with_white(
+    look: &Look,
+    labels: &mut look::Labels,
+    images: &mut Assets<Image>,
+    art: &CabArt,
+    white: &Handle<Image>,
+    layout: &Layout,
+    values: &Values,
+    ticks: u64,
 ) -> Vec<Piece> {
     let mut out = Vec::new();
     // Back to front: the layout lists its pieces front first (the labels
@@ -228,7 +244,7 @@ pub fn panel_pieces(
             2 if !values.hidden.contains(&e.id) => {
                 let Some((w, h)) = size else { continue };
                 let mut p = Piece::new(
-                    gm.white.clone(),
+                    white.clone(),
                     Rect::from_corners(at, at + Vec2::new(f32::from(w), f32::from(h))),
                 );
                 let c = e
@@ -284,7 +300,7 @@ pub fn panel_pieces(
     for (id, rgb) in &values.swatches {
         if let Some(at) = element(layout, 10, *id).and_then(spot) {
             let mut p = Piece::new(
-                gm.white.clone(),
+                white.clone(),
                 Rect::from_corners(at, at + Vec2::new(19.0, 24.0)),
             );
             // The colour boxes draw at the GS's half brightness (0x40).
@@ -293,7 +309,7 @@ pub fn panel_pieces(
         }
     }
     for (rect, c) in &values.boxes {
-        let mut p = Piece::new(gm.white.clone(), *rect);
+        let mut p = Piece::new(white.clone(), *rect);
         p.colour = Color::srgba_u8(c[0], c[1], c[2], c[3]);
         out.push(p);
     }
@@ -346,6 +362,7 @@ pub fn panel_pieces(
                 *c = (f32::from(*c) * 0x9f as f32 / 255.0) as u8;
             }
         }
+        let from = out.len();
         place(
             &mut out,
             labels,
@@ -357,6 +374,12 @@ pub fn panel_pieces(
             at,
             template.align,
         );
+        if r.lit {
+            let alpha = f32::from(look::row_pulse(ticks)) / 255.0;
+            for p in &mut out[from..] {
+                p.colour = Color::srgba(1.0, 1.0, 1.0, alpha);
+            }
+        }
     }
     for (id, words) in &values.words {
         // The words' own element: the first kind 4 of the id whose colour
@@ -457,7 +480,7 @@ fn dp_words(look: &Look, file: &str, index: usize, plain: &str, n: i64) -> Strin
 /// The premade picker's values for an already-resolved premade player: its
 /// first and last names (elements 8, 12) and size (13, 17) on the left, its
 /// seven skill bars on the meters (62..68), the total (3).
-pub fn premade_values_for(look: &Look, p: &street_assets::db::Player) -> Values {
+pub fn premade_values_for(look: &Look, p: &street_assets::db::Player, total: i64) -> Values {
     let mut v = Values {
         // The list deletes its arrows (elements 4, 5) to draw them itself;
         // element 160's "Choose Baller" (0x2200) goes to the screen's
@@ -468,8 +491,10 @@ pub fn premade_values_for(look: &Look, p: &street_assets::db::Player) -> Values 
     v.words.push((8, p.first_name.clone()));
     v.words.push((12, p.last_name.clone()));
     v.words.extend(size_words(p.height_in, p.weight_lb));
-    v.words
-        .push((3, dp_words(look, "createplyr.txt", 10, "Total: %1d DP", 0)));
+    v.words.push((
+        3,
+        dp_words(look, "createplyr.txt", 10, "Total: %1d DP", total),
+    ));
     for (k, skill) in Skill::ALL.into_iter().enumerate() {
         let bar = crate::progression_trace::skill_bar(skill, p.ratings[skill.rating()]);
         v.meters.push((62 + k as u32, bar.min(5)));
@@ -1632,5 +1657,91 @@ mod tests {
         assert_eq!(scrolled(20, 17, 18, 7), 11);
         assert_eq!(scrolled(3, 5, 18, 0), 0);
         assert_eq!(scrolled(0, 99, 18, 7), 11);
+    }
+
+    #[test]
+    fn premade_values_for_formats_given_total_dp() {
+        let look = Look::empty();
+        let p = street_assets::roster_share::blank(234);
+        let values = premade_values_for(&look, &p, 1_150);
+        let total = values.words.iter().find(|(id, _)| *id == 3).unwrap();
+        assert_eq!(total.1, "Total: 1,150 DP");
+    }
+
+    #[test]
+    fn panel_pieces_pulses_lit_row_without_thrashing_label_cache() {
+        use std::collections::BTreeMap;
+        let mut look = Look::empty();
+        look.fonts = vec![look::test_font(); 4];
+        look.prematch = Some(look::PrematchArt::default());
+        let layout = Layout {
+            class: 65,
+            elements: vec![
+                Element {
+                    kind: 10,
+                    id: 21,
+                    align: 0,
+                    props: BTreeMap::from([(3, 40u32 | (100u32 << 16))]),
+                },
+                Element {
+                    kind: 10,
+                    id: 22,
+                    align: 0,
+                    props: BTreeMap::from([(3, 40u32 | (124u32 << 16))]),
+                },
+                Element {
+                    kind: 19,
+                    id: 160,
+                    align: 0,
+                    props: BTreeMap::from([(13, 1)]),
+                },
+            ],
+        };
+        let values = Values {
+            rows: vec![
+                RowWords {
+                    row: 21,
+                    template: 160,
+                    words: "A".into(),
+                    lit: true,
+                },
+                RowWords {
+                    row: 22,
+                    template: 160,
+                    words: "A".into(),
+                    lit: false,
+                },
+            ],
+            ..Default::default()
+        };
+        let mut labels = look::Labels::default();
+        let mut images = Assets::<Image>::default();
+        let art = CabArt::default();
+        let white = Handle::default();
+        let mut seen = Vec::new();
+        for ticks in [0u64, 5, 10, 15] {
+            let pieces = panel_pieces_with_white(
+                &look,
+                &mut labels,
+                &mut images,
+                &art,
+                &white,
+                &layout,
+                &values,
+                ticks,
+            );
+            assert_eq!(pieces.len(), 2);
+            seen.push(pieces[0].colour.to_srgba().alpha);
+            assert_eq!(pieces[1].colour.to_srgba().alpha, 1.0);
+        }
+        assert!(
+            seen.iter().any(|&a| (a - seen[0]).abs() > 0.05),
+            "lit row alpha should pulse with ticks: {seen:?}"
+        );
+        assert_eq!(
+            labels.cached_count(),
+            2,
+            "one lit and one idle entry across all pulse ticks"
+        );
     }
 }

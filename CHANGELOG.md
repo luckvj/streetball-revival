@@ -5,6 +5,17 @@ its version's part.
 
 ## Unreleased
 
+- **Align Edit Baller, Edit Moves, premade presets, CAB/Users pulsing, `Look`, and original save import (`street-game/src/{ballers,cab_view,edit_moves,look,menu,original_save,users}.rs`).**
+  Immediately deducted/refunded DP and synced wardrobe/moves via
+  `sync_wardrobe_to_story` and `sync_moves_to_story` without double-charging
+  or leaking uncommitted edits, and gated `Editing::dirty` on actual state/DP
+  changes; populated premade skills and preset charges via
+  `ballers::{from_premade,premade_points_left}`; pulsed focused CAB/Users rows
+  without thrashing `Labels::drawn`; keyed `Labels::text` by unshadowed alpha
+  and unified `has_own_legends` suppression in `look.rs`; and fixed GCI Street
+  Legends nickname/score byte-swapping and clamped appearance fields in
+  `original_save.rs`.
+
 - **Fix GC pose/rebind/bounds, gamebreaker truncation, shot routing, and input/rebound/fire edge cases (`street-assets/src/{canonical,eagl_gc,gc_character,gc_v1,passes,roster_edits,timeline}.rs`, `street-audio/src/schl.rs`, `street-game/src/{channel,clip,fire,mac_gc,typing}.rs`).**
   Kept unmatched Vol. 2 bones unscaled in `canonical.rs`, guarded `eagl_gc`
   v3 parsing/relocation overflow and `gc_character` layer composition bounds,

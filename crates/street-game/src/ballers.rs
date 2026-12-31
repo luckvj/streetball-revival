@@ -210,6 +210,27 @@ fn shoe_cost(b: &CreatedBaller) -> u32 {
     street_sim::cab::shoe_cost(b.shoes, &b.wardrobe)
 }
 
+/// Builds a premade [`CreatedBaller`] from its database record with its
+/// own outfit and skill ratings populated (leaving `wardrobe` empty so
+/// [`preset_charges`] prices build, size, skills, and outfit as
+/// `FUN_001e6518` does).
+pub fn from_premade(slot: usize, p: &db::Player) -> CreatedBaller {
+    let mut b = new(slot, p);
+    b.first_name = p.first_name.clone();
+    b.last_name = p.last_name.clone();
+    b.clothing = (p.clothing & 0x3fff) as u8;
+    b.clothing_variant = ((p.clothing as u16) >> 14).min(2) as u8;
+    b.skills = std::array::from_fn(|k| p.ratings[SKILLS[k].1].clamp(0, 99) as u8);
+    b
+}
+
+/// Remaining development points (`START_POINTS` less [`preset_charges`])
+/// for a premade database player, floored at zero.
+pub fn premade_points_left(slot: usize, p: &db::Player) -> i64 {
+    let b = from_premade(slot, p);
+    (i64::from(START_POINTS) - preset_charges(&b)).max(0)
+}
+
 /// What a premade costs a new career out of its [`START_POINTS`]
 /// (`FUN_001e6518`, after `FUN_001e6ac8`'s 1,500): its build's and size's
 /// prices, its look (create table 2, every row free), each skill's steps up
@@ -341,6 +362,7 @@ pub fn fresh(slot: usize, record: &db::Player, female: bool) -> CreatedBaller {
     b.facial_hair_color = 0;
     b.clothing = OUTFITS[usize::from(b.build)][0];
     b.clothing_variant = 0;
+    b.shoes = 0;
     b.first_name = "NAME".into();
     b.last_name = String::new();
     b.icon = 0;
@@ -457,22 +479,86 @@ pub fn edit_price(e: &Editing, edit: crate::cab_view::Edit) -> i64 {
     }
 }
 
+/// Restores the baller's committed outfit and shoes (`e.equipped`),
+/// discarding any unbought item the cursor hovered before leaving the
+/// current panel or opening Edit Moves.
+pub fn restore_equipped(e: &mut Editing) {
+    if let (Some((clothing, variant, shoes)), Some(b)) = (e.equipped, e.baller.as_mut()) {
+        b.clothing = clothing;
+        b.clothing_variant = variant;
+        b.shoes = shoes;
+    }
+}
+
+/// Copies the baller into `story.ballers`, keeping `equipped` rather than
+/// any hovered unbought outfit or shoes.
+fn sync_baller_to_story(story: &mut Story, b: &CreatedBaller, equipped: Option<(u8, u8, u8)>) {
+    let mut committed = b.clone();
+    if let Some((clothing, variant, shoes)) = equipped {
+        committed.clothing = clothing;
+        committed.clothing_variant = variant;
+        committed.shoes = shoes;
+    }
+    story.ballers.retain(|x| x.slot != committed.slot);
+    story.ballers.push(committed);
+    story.ballers.sort_by_key(|x| x.slot);
+}
+
+/// Persists committed moves and unlocked moves into `story.ballers`
+/// without clobbering uncommitted edits on other fields (such as unpaid
+/// skills, hair, or hovered wardrobe).
+pub(crate) fn sync_moves_to_story(
+    story: &mut Story,
+    b: &CreatedBaller,
+    equipped: Option<(u8, u8, u8)>,
+) {
+    if let Some(saved) = story.ballers.iter_mut().find(|x| x.slot == b.slot) {
+        saved.moves = b.moves.clone();
+        saved.unlocked = b.unlocked.clone();
+    } else {
+        sync_baller_to_story(story, b, equipped);
+    }
+}
+
+/// Persists committed outfit/shoes and wardrobe into `story.ballers`
+/// without clobbering uncommitted edits on other fields.
+fn sync_wardrobe_to_story(story: &mut Story, b: &CreatedBaller, equipped: Option<(u8, u8, u8)>) {
+    let (clothing, variant, shoes) = equipped.unwrap_or((b.clothing, b.clothing_variant, b.shoes));
+    if let Some(saved) = story.ballers.iter_mut().find(|x| x.slot == b.slot) {
+        saved.clothing = clothing;
+        saved.clothing_variant = variant;
+        saved.shoes = shoes;
+        saved.wardrobe = b.wardrobe;
+    } else {
+        sync_baller_to_story(story, b, equipped);
+    }
+}
+
 /// Edit Baller's Yes to an outfit's or shoes' price (`FUN_0028e710`,
 /// `FUN_00295e40`; the buy, `FUN_001e4af8`, `FUN_001e5058`): the item worn
-/// is the baller's from now on, its price taken with the edit's. `None`
-/// when there is nothing to pay.
-pub fn edit_buy(e: &mut Editing, edit: crate::cab_view::Edit) -> Option<u32> {
+/// is the baller's from now on. In Edit Baller (`e.start.is_none()`), its
+/// DP cost is deducted from `story` and synced into `story.ballers` at once;
+/// in the wizard, it is accumulated in `e.bought` until commit. `None` when
+/// there is nothing to pay or not enough points.
+pub fn edit_buy(e: &mut Editing, story: &mut Story, edit: crate::cab_view::Edit) -> Option<u32> {
     use crate::cab_view::Edit;
     let worn = e.worn;
-    let b = e.baller.as_mut()?;
-    let cost = match edit {
-        Edit::Outfit => outfit_cost(b, worn),
-        Edit::Shoes => i64::from(shoe_cost(b)),
-        _ => 0,
+    let cost = {
+        let b = e.baller.as_ref()?;
+        match edit {
+            Edit::Outfit => outfit_cost(b, worn),
+            Edit::Shoes => i64::from(shoe_cost(b)),
+            _ => 0,
+        }
     };
     if cost <= 0 {
         return None;
     }
+    let available = points_left(e, story) + if e.equipped.is_some() { 0 } else { cost };
+    if available < cost {
+        return None;
+    }
+    let b = e.baller.as_mut()?;
     match edit {
         Edit::Outfit => {
             let row = b.outfit_row();
@@ -495,15 +581,29 @@ pub fn edit_buy(e: &mut Editing, edit: crate::cab_view::Edit) -> Option<u32> {
             }
         }
     }
-    e.bought += cost;
+    if e.start.is_none() {
+        let record = b.record() as u16;
+        let spend = cost as u32;
+        let direct = spend.min(story.points_for(record));
+        if direct > 0 {
+            story.spend_baller(record, direct);
+        }
+        e.bought += i64::from(spend - direct);
+        sync_wardrobe_to_story(story, b, e.equipped);
+    } else {
+        e.bought += cost;
+    }
+    e.dirty = true;
     Some(cost as u32)
 }
 
 /// Edit Baller's Cross on an outfit or shoes whose price is `<= 0` (free,
 /// already owned, special outfit, colour variant of the worn outfit, or
 /// cheaper outfit with refund): commits it into `e.equipped` so leaving
-/// the editor keeps the newly equipped choice.
-pub fn edit_equip(e: &mut Editing, edit: crate::cab_view::Edit) -> bool {
+/// the editor keeps the newly equipped choice, and in Edit Baller
+/// (`e.start.is_none()`) applies any refund and syncs into `story.ballers`
+/// immediately.
+pub fn edit_equip(e: &mut Editing, story: &mut Story, edit: crate::cab_view::Edit) -> bool {
     use crate::cab_view::Edit;
     let worn = e.worn;
     let Some(b) = e.baller.as_mut() else {
@@ -515,6 +615,9 @@ pub fn edit_equip(e: &mut Editing, edit: crate::cab_view::Edit) -> bool {
             if cost > 0 {
                 return false;
             }
+            let before_wardrobe = b.wardrobe;
+            let before_equipped = e.equipped;
+            let before_worn = e.worn;
             if b.clothing < street_sim::cab::SPECIAL_OUTFIT {
                 let row = b.outfit_row();
                 street_sim::cab::buy_outfit(
@@ -529,16 +632,41 @@ pub fn edit_equip(e: &mut Editing, edit: crate::cab_view::Edit) -> bool {
                 eq.0 = b.clothing;
                 eq.1 = b.clothing_variant;
             }
-            e.bought += cost;
+            let changed = cost != 0
+                || b.wardrobe != before_wardrobe
+                || e.equipped != before_equipped
+                || e.worn != before_worn;
+            if e.start.is_none() {
+                if cost < 0 {
+                    story.credit_baller(b.record() as u16, (-cost).min(i64::from(u32::MAX)) as u32);
+                }
+                if changed {
+                    sync_wardrobe_to_story(story, b, e.equipped);
+                }
+            } else {
+                e.bought += cost;
+            }
+            if changed {
+                e.dirty = true;
+            }
             true
         }
         Edit::Shoes => {
             if shoe_cost(b) != 0 {
                 return false;
             }
+            let before_wardrobe = b.wardrobe;
+            let before_equipped = e.equipped;
             b.wardrobe.buy_shoes(street_sim::cab::shoe_row(b.shoes));
             if let Some(eq) = &mut e.equipped {
                 eq.2 = b.shoes;
+            }
+            let changed = b.wardrobe != before_wardrobe || e.equipped != before_equipped;
+            if e.start.is_none() && changed {
+                sync_wardrobe_to_story(story, b, e.equipped);
+            }
+            if changed {
+                e.dirty = true;
             }
             true
         }
@@ -708,6 +836,10 @@ pub struct Editing {
     /// Edit Baller, so hovering unbought items neither charges nor wipes
     /// owned choices on exit.
     pub equipped: Option<(u8, u8, u8)>,
+    /// Whether this editing session mutated the baller (`DAT_003f93d0`),
+    /// including immediate DP/wardrobe/move purchases already synced to
+    /// `story.ballers`, so Exit still offers the memory-card save.
+    pub dirty: bool,
     /// The outfit list's rows round the nine ([`refresh_outfit_extras`]).
     pub outfit_extras: OutfitExtras,
 }
@@ -981,6 +1113,7 @@ pub fn commit(e: &mut Editing, story: &mut Story) -> Result<(), String> {
     story.ballers.retain(|x| x.slot != b.slot);
     story.ballers.push(b.clone());
     story.ballers.sort_by_key(|x| x.slot);
+    e.dirty = false;
     e.committed = Some(b);
     Ok(())
 }
@@ -1045,6 +1178,8 @@ mod tests {
         };
         b.wardrobe = b.worn_wardrobe();
         b.wardrobe.buy_shoes(0);
+        let record = b.record() as u16;
+        story.credit_baller(record, 1_000);
         let mut e = Editing {
             baller: Some(b),
             worn: Some(7),
@@ -1053,15 +1188,16 @@ mod tests {
         };
         // Colour variant of the worn outfit (cost 0).
         e.baller.as_mut().unwrap().clothing_variant = 1;
-        assert!(edit_equip(&mut e, Edit::Outfit));
+        assert!(edit_equip(&mut e, &mut story, Edit::Outfit));
         assert_eq!(e.equipped.unwrap().1, 1);
+        assert!(e.dirty);
 
         // Free row-0 shoes (cost 0).
         e.baller.as_mut().unwrap().shoes = 0;
-        assert!(edit_equip(&mut e, Edit::Shoes));
+        assert!(edit_equip(&mut e, &mut story, Edit::Shoes));
         assert_eq!(e.equipped.unwrap().2, 0);
 
-        // Cheaper outfit row 0 (negative cost = refund).
+        // Cheaper outfit row 0 (negative cost = refund applied immediately).
         let cheaper = OUTFITS[2][0];
         let expected_refund = outfit_cost(
             &CreatedBaller {
@@ -1075,21 +1211,25 @@ mod tests {
         assert!(expected_refund <= 0);
         e.baller.as_mut().unwrap().clothing = cheaper;
         e.baller.as_mut().unwrap().clothing_variant = 0;
-        assert!(edit_equip(&mut e, Edit::Outfit));
+        assert!(edit_equip(&mut e, &mut story, Edit::Outfit));
         assert_eq!(e.equipped.unwrap().0, cheaper);
-        assert_eq!(e.bought, expected_refund);
+        assert_eq!(e.bought, 0);
+        assert_eq!(i64::from(story.points_for(record)), 1_000 - expected_refund);
 
         // Special outfit (cost 0).
         e.baller.as_mut().unwrap().clothing = 56;
-        assert!(edit_equip(&mut e, Edit::Outfit));
+        assert!(edit_equip(&mut e, &mut story, Edit::Outfit));
         assert_eq!(e.equipped.unwrap().0, 56);
 
-        // Commit keeps the equipped special outfit and free shoes.
-        story.credit_baller(e.baller.as_ref().unwrap().record() as u16, 1_000);
+        // Commit keeps the equipped special outfit and free shoes without double refund.
+        let paid = price(e.baller.as_ref().unwrap());
+        e.paid = paid;
         commit(&mut e, &mut story).unwrap();
         let saved = &story.ballers[0];
         assert_eq!(saved.clothing, 56);
         assert_eq!(saved.shoes, 0);
+        assert_eq!(i64::from(story.points_for(record)), 1_000 - expected_refund);
+        assert!(!e.dirty);
     }
 
     #[test]
@@ -1249,10 +1389,12 @@ mod tests {
         e.baller.as_mut().unwrap().shoes = street_sim::cab::SHOES[row].1;
         let cost = edit_price(&e, Edit::Shoes);
         assert!(cost > 0);
-        assert_eq!(edit_buy(&mut e, Edit::Shoes), Some(cost as u32));
+        assert_eq!(edit_buy(&mut e, &mut story, Edit::Shoes), Some(cost as u32));
         assert_eq!(edit_price(&e, Edit::Shoes), 0);
-        assert_eq!(edit_buy(&mut e, Edit::Shoes), None);
+        assert_eq!(edit_buy(&mut e, &mut story, Edit::Shoes), None);
         assert_eq!(points_left(&e, &story), before - cost);
+        assert_eq!(i64::from(story.points_for(record)), before - cost);
+        assert!(e.dirty);
         commit(&mut e, &mut story).unwrap();
         assert_eq!(i64::from(story.points_for(record)), before - cost);
     }
@@ -1447,8 +1589,11 @@ mod tests {
         e.baller.as_mut().unwrap().clothing = OUTFITS[2][7];
         e.baller.as_mut().unwrap().shoes = street_sim::cab::SHOES[16].1;
         assert_eq!(points_left(&e, &story), 250);
-        assert_eq!(edit_buy(&mut e, Edit::Outfit), Some(200));
+        assert_eq!(edit_buy(&mut e, &mut story, Edit::Outfit), Some(200));
         assert_eq!(points_left(&e, &story), 50);
+        assert_eq!(story.points_for(234), 50);
+        assert_eq!(story.ballers[0].outfit_row(), 7);
+        assert_eq!(story.ballers[0].shoes, 0);
         // Hover back to row 0 without buying and exit: keeps row 7 and 50 DP.
         e.baller.as_mut().unwrap().clothing = OUTFITS[2][0];
         commit(&mut e, &mut story).unwrap();
@@ -1456,6 +1601,96 @@ mod tests {
         assert_eq!(story.ballers[0].outfit_row(), 7);
         assert_eq!(story.ballers[0].shoes, 0);
         assert!(story.ballers[0].wardrobe.owns_outfit(7, 0));
+    }
+
+    #[test]
+    fn fresh_clears_premade_shoes_and_wardrobe_before_starting_wizard() {
+        let mut premade = street_assets::roster_share::blank(BALLER_RECORDS.into());
+        premade.shoes = street_sim::cab::SHOES[10].1 as i16;
+        let b = fresh(0, &premade, false);
+        assert_eq!(b.shoes, 0);
+        assert!(b.wardrobe.owns_shoes(0));
+        assert!(!b.wardrobe.owns_shoes(10));
+    }
+
+    #[test]
+    fn restore_equipped_reverts_hovered_outfit_and_shoes() {
+        let b = baller();
+        let mut e = Editing {
+            equipped: Some((b.clothing, b.clothing_variant, b.shoes)),
+            baller: Some(b.clone()),
+            ..Default::default()
+        };
+        e.baller.as_mut().unwrap().clothing = OUTFITS[2][7];
+        e.baller.as_mut().unwrap().clothing_variant = 2;
+        e.baller.as_mut().unwrap().shoes = street_sim::cab::SHOES[10].1;
+        restore_equipped(&mut e);
+        let restored = e.baller.as_ref().unwrap();
+        assert_eq!(
+            (restored.clothing, restored.clothing_variant, restored.shoes),
+            (b.clothing, b.clothing_variant, b.shoes)
+        );
+    }
+
+    #[test]
+    fn edit_buy_and_edit_equip_settle_immediately_without_double_charge() {
+        use crate::cab_view::Edit;
+        let mut story = Story::default();
+        let mut b = baller();
+        b.wardrobe = b.worn_wardrobe();
+        let record = b.record() as u16;
+        story.credit_baller(record, 500);
+        story.ballers.push(b.clone());
+        let mut e = Editing {
+            paid: price(&b),
+            worn: Some(b.outfit_row()),
+            equipped: Some((b.clothing, b.clothing_variant, b.shoes)),
+            baller: Some(b),
+            ..Default::default()
+        };
+        // Hover and buy outfit row 7 (200 DP).
+        e.baller.as_mut().unwrap().clothing = OUTFITS[2][7];
+        assert_eq!(edit_buy(&mut e, &mut story, Edit::Outfit), Some(200));
+        assert_eq!(story.points_for(record), 300);
+        assert_eq!(e.bought, 0);
+        assert!(e.dirty);
+        assert_eq!(story.ballers[0].outfit_row(), 7);
+        assert!(story.ballers[0].wardrobe.owns_outfit(7, 0));
+        // Hover unowned shoes without buying, then refund back to outfit row 0.
+        e.baller.as_mut().unwrap().shoes = street_sim::cab::SHOES[16].1;
+        e.baller.as_mut().unwrap().clothing = OUTFITS[2][0];
+        assert!(edit_equip(&mut e, &mut story, Edit::Outfit));
+        assert_eq!(story.points_for(record), 500);
+        assert_eq!(story.ballers[0].outfit_row(), 0);
+        assert_eq!(
+            story.ballers[0].shoes, 0,
+            "hovered unbought shoes do not leak into story.ballers"
+        );
+        // Commit does not double-charge or double-refund.
+        commit(&mut e, &mut story).unwrap();
+        assert_eq!(story.points_for(record), 500);
+        assert_eq!(story.ballers[0].shoes, 0);
+        assert!(!e.dirty);
+    }
+
+    #[test]
+    fn edit_equip_noop_on_already_equipped_item_leaves_dirty_false() {
+        use crate::cab_view::Edit;
+        let mut story = Story::default();
+        let mut b = baller();
+        b.wardrobe = b.worn_wardrobe();
+        story.ballers.push(b.clone());
+        let mut e = Editing {
+            paid: price(&b),
+            worn: Some(b.outfit_row()),
+            equipped: Some((b.clothing, b.clothing_variant, b.shoes)),
+            baller: Some(b),
+            ..Default::default()
+        };
+        assert!(edit_equip(&mut e, &mut story, Edit::Outfit));
+        assert!(!e.dirty);
+        assert!(edit_equip(&mut e, &mut story, Edit::Shoes));
+        assert!(!e.dirty);
     }
 
     #[test]

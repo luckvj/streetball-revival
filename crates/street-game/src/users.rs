@@ -701,11 +701,13 @@ pub fn pieces_in(
                 let rows = std::iter::once(new.as_str()).chain(names.iter().map(String::as_str));
                 for (r, name) in rows.enumerate().skip(*first).take(at::LIST_ROWS) {
                     let y = list_row(r - first);
-                    let colour = if lit && r == *chosen {
+                    let focused = lit && r == *chosen;
+                    let colour = if focused {
                         colours::ROW_LIT
                     } else {
                         colours::ROW
                     };
+                    let from = out.len();
                     text(
                         &mut out,
                         look,
@@ -717,6 +719,12 @@ pub fn pieces_in(
                         at(MIDDLE, y),
                         Align::Centre,
                     );
+                    if focused {
+                        let alpha = f32::from(look::row_pulse(ticks)) / 255.0;
+                        for p in &mut out[from..] {
+                            p.colour = Color::srgba(1.0, 1.0, 1.0, alpha);
+                        }
+                    }
                 }
                 continue;
             }
@@ -1076,5 +1084,41 @@ mod tests {
         assert_eq!(left, Rect::new(4.0, 20.0, 6.0, HEIGHT - 4.0));
         assert_eq!(right, Rect::new(94.0, 4.0, 96.0, HEIGHT - 4.0));
         assert_eq!(bottom, Rect::new(4.0, HEIGHT - 6.0, 96.0, HEIGHT - 4.0));
+    }
+
+    #[test]
+    fn column_pick_pulses_focused_saved_name_without_thrashing_cache() {
+        let mut look = Look::empty();
+        look.fonts = vec![look::test_font(); 8];
+        let columns = [Column::Pick {
+            names: vec!["A".into()],
+            at: 1,
+            first: 0,
+        }];
+        let mut labels = look::Labels::default();
+        let mut images = Assets::<Image>::default();
+        let mut alphas = Vec::new();
+        for ticks in [0u64, 5, 10, 15] {
+            let out = pieces(&look, &mut labels, &mut images, &columns, Some(0), ticks);
+            let lit_piece = out
+                .iter()
+                .find(|p| p.colour.to_srgba().alpha < 0.999)
+                .map(|p| p.colour.to_srgba().alpha)
+                .unwrap_or(1.0);
+            alphas.push(lit_piece);
+        }
+        let expected_0 = f32::from(look::row_pulse(0)) / 255.0;
+        let expected_10 = f32::from(look::row_pulse(10)) / 255.0;
+        assert!(
+            (alphas[0] - expected_0).abs() < 0.01 && (alphas[2] - expected_10).abs() < 0.01,
+            "focused Pick row should match row_pulse alpha: {alphas:?}"
+        );
+        let after_first = labels.cached_count();
+        let _ = pieces(&look, &mut labels, &mut images, &columns, Some(0), 23);
+        assert_eq!(
+            labels.cached_count(),
+            after_first,
+            "pulsing Pick rows must not add new Labels::drawn entries"
+        );
     }
 }
