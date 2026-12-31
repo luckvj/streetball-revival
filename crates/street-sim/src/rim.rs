@@ -173,11 +173,11 @@ pub struct Rim {
     pub sway: bool,
     /// +0x78: a hanging dunker holds the sway at its quarter.
     pub held: bool,
-    /// +0x80: the rim is torn off (never set here).
+    /// +0x80: the rim is torn off ([`Rim::tear`]).
     pub torn: bool,
     /// +0x84: a sway is under way (a new one does not restart it).
     pub swaying: bool,
-    /// +0x88: a torn rim dangles (never set here).
+    /// +0x88: a torn rim dangles ([`Rim::tear`]).
     pub dangles: bool,
     /// +0x8c: a bend is under way.
     pub bending: bool,

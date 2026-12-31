@@ -1311,13 +1311,13 @@ impl World {
     }
 
     /// Actor `i`'s state bits (actor+0xa4) as the simulation's actions show
-    /// them: 3 a jump shot or a lay-up, 4 a pass's throw, 6 a swipe or the
-    /// take after a counter (`FUN_0016e9a0`), 7 a dunk, 8 a rebound jump, 9
-    /// a pass's catch, 10 a trick, 11 posting up (`FUN_0016ea20`), 12 a
-    /// block jump, 13 a lay-up, 14 hands on the rim (`FUN_0016ea50`), 15 an
-    /// alley-oop's leap, 16 the counter stance, 17 boxing out
-    /// (`FUN_0016e970`), 18 boxed out (`FUN_0016e980`). Bit 2 (inside the
-    /// camera's mask `0x7ffdc`) is not identified.
+    /// them: 2 a move's script playing its landing out
+    /// ([`jump::Flight::recover`]), 3 a jump shot or a lay-up, 4 a pass's
+    /// throw, 6 a swipe or the take after a counter (`FUN_0016e9a0`), 7 a
+    /// dunk, 8 a rebound jump, 9 a pass's catch, 10 a trick, 11 posting up
+    /// (`FUN_0016ea20`), 12 a block jump, 13 a lay-up, 14 hands on the rim
+    /// (`FUN_0016ea50`), 15 an alley-oop's leap, 16 the counter stance, 17
+    /// boxing out (`FUN_0016e970`), 18 boxed out (`FUN_0016e980`).
     pub fn actor_state_bits(&self, i: usize) -> u32 {
         let Some(p) = self.players.get(i) else {
             return 0;
@@ -4143,7 +4143,7 @@ impl World {
         let long = self.is_long_range(p.position, hoop);
         // Slot 11: the shot is tried (the rewrite's blocks take it at the
         // release, where the original's catch it in flight).
-        self.stats.shot(player, p.team, long);
+        self.record_shot(player, long);
         let (gamebreaker, fade) = match p.action {
             Action::Shooting {
                 gamebreaker, fade, ..
@@ -4227,8 +4227,7 @@ impl World {
             return;
         }
         // Slot 11: a dunk goes through the launcher too, base 2.
-        let team = self.players[player].team;
-        self.stats.shot(player, team, false);
+        self.record_shot(player, false);
         if self.poses.get().is_none()
             && let Some(blocker) = self.blocker(player, tuning::BLOCK_RANGE * 0.8, 1.5)
         {
@@ -4247,8 +4246,8 @@ impl World {
         let made = (self.rng.next_u32() % 100) < percent as u32;
         self.ball.rolled = made;
         self.events.push(Event::Slam { player, hoop });
-        // Slot 39 (`FUN_00187930`): the dunker's slam.
-        self.stats.add(player, team, stats::SLAMS, 1);
+        // Slot 39 (`FUN_00187930`): the dunker's slam (gated by `FUN_00186fa8`).
+        self.stat(player, stats::SLAMS, 1);
         // The dunk leaves the hands through the launcher (`FUN_0014aaf8`
         // posts slot 12 for a dunk, then slot 11 for every launch, raw
         // `0x14bf00..0x14bf80`): the game's phase 3 until the basket.
@@ -4582,11 +4581,25 @@ impl World {
             Basket::Gamebreaker { dunk: true, .. } => (4, false),
             Basket::Gamebreaker { long, .. } => (2, long),
         };
-        // Slot 26 (`FUN_00187c10`): the scorer's counts. Dunks-only games
-        // count dunks and alley-oops alone.
-        if !self.rules.dunks_only || matches!(kind, 3 | 4) {
+        // Slot 26 (`FUN_00187c10`): the scorer's counts, gated by
+        // `FUN_00186fa8` (none in phases 0/9; 0x15 biggest lead is also
+        // blocked during staged sequences). Dunks-only games count dunks
+        // and alley-oops alone.
+        if (!self.rules.dunks_only || matches!(kind, 3 | 4))
+            && !matches!(self.game_phase.phase, 0 | 9)
+        {
+            let saved_lead = self.sequence.is_some().then(|| {
+                [
+                    self.stats.sides[0][stats::BIGGEST_LEAD - 0x10],
+                    self.stats.sides[1][stats::BIGGEST_LEAD - 0x10],
+                ]
+            });
             self.stats
                 .basket(player, team, points, taken, kind, long, gamebreaker, 0);
+            if let Some(lead) = saved_lead {
+                self.stats.sides[0][stats::BIGGEST_LEAD - 0x10] = lead[0];
+                self.stats.sides[1][stats::BIGGEST_LEAD - 0x10] = lead[1];
+            }
         }
         // The dunker hangs on in his dunk as the ball goes through: his
         // dunk's finish (actor+0x24c, the turbo combo's level) and a tip
@@ -5878,6 +5891,14 @@ impl World {
             if let Some(velocity) =
                 cue.bounce_velocity(from, target, self.ball.radius, ball::FLOOR_RESTITUTION)
             {
+                if matches!(self.ball.state, BallState::Held(_)) {
+                    self.events.push(Event::Launched {
+                        from: player,
+                        to: player,
+                        kick: false,
+                        leaper: false,
+                    });
+                }
                 self.ball.throw_with_velocity(
                     from,
                     velocity,
@@ -5895,6 +5916,14 @@ impl World {
                 return;
             }
         } else {
+            if matches!(self.ball.state, BallState::Held(_)) {
+                self.events.push(Event::Launched {
+                    from: player,
+                    to: player,
+                    kick: false,
+                    leaper: false,
+                });
+            }
             self.ball.throw(
                 from,
                 target,
@@ -6364,5 +6393,114 @@ mod live_state_tests {
         w.clock.pass = false;
         w.game_phase.phase = game_phase::phase::RESTART;
         assert!(!w.is_live());
+    }
+
+    #[test]
+    fn slam_release_shot_and_score_basket_gate_stats_open() {
+        let staged_seq = gamebreaker::Sequence {
+            script: 0,
+            shooter: 0,
+            team: 0,
+            level: 2,
+            frame: 10,
+            held: 0,
+            actors: [Some(0), None, None, None, None, None, None],
+            native_clocks: [None; 7],
+            resume_pending: false,
+            finishing: 0,
+        };
+
+        // Phases 0 and 9 block release_shot, slam (ATTEMPTS + SLAMS), and score_basket.
+        for blocked_phase in [0, 9] {
+            let mut w = World::new(
+                tests::hoops(),
+                vec![
+                    Player::new(0, [34.0, 0.0], 0.0),
+                    Player::new(1, [-20.0, 0.0], 0.0),
+                ],
+                Rules::default(),
+                7,
+            );
+            w.phase = Phase::Live;
+            w.game_phase.phase = blocked_phase;
+            w.ball.hold(0);
+            w.release_shot(0, 0);
+            w.game_phase.phase = blocked_phase;
+            w.ball.hold(0);
+            w.slam(0, 0);
+            w.game_phase.phase = blocked_phase;
+            w.score_basket(0, Basket::Jumper { long: false });
+            assert_eq!(w.stats.player(0, stats::ATTEMPTS), 0);
+            assert_eq!(w.stats.player(0, stats::SLAMS), 0);
+            assert_eq!(w.stats.player(0, stats::POINTS), 0);
+            assert_eq!(w.stats.team(0, stats::BIGGEST_LEAD), 0);
+        }
+
+        // During a staged sequence: ATTEMPTS (0xa) and POINTS (0) are allowed, while
+        // SLAMS (0xe) and BIGGEST_LEAD (0x15) are blocked by FUN_00186fa8.
+        let mut w = World::new(
+            tests::hoops(),
+            vec![
+                Player::new(0, [34.0, 0.0], 0.0),
+                Player::new(1, [-20.0, 0.0], 0.0),
+            ],
+            Rules::default(),
+            7,
+        );
+        w.phase = Phase::Live;
+        w.game_phase.phase = game_phase::phase::FRONT_COURT;
+        w.sequence = Some(staged_seq);
+        w.ball.hold(0);
+        w.slam(0, 0);
+        assert_eq!(w.stats.player(0, stats::ATTEMPTS), 1);
+        assert_eq!(w.stats.player(0, stats::SLAMS), 0);
+        w.score_basket(0, Basket::Dunk { advanced: false });
+        assert_eq!(w.stats.player(0, stats::POINTS), 1);
+        assert_eq!(w.stats.team(0, stats::BIGGEST_LEAD), 0);
+
+        // Outside a staged sequence in live play: both SLAMS and BIGGEST_LEAD record.
+        w.phase = Phase::Live;
+        w.sequence = None;
+        w.ball.hold(0);
+        w.slam(0, 0);
+        assert_eq!(w.stats.player(0, stats::ATTEMPTS), 2);
+        assert_eq!(w.stats.player(0, stats::SLAMS), 1);
+        w.score_basket(0, Basket::Dunk { advanced: false });
+        assert_eq!(w.stats.team(0, stats::BIGGEST_LEAD), 2);
+    }
+
+    #[test]
+    fn self_toss_launch_emits_launched_for_direct_and_bounce_cues() {
+        for script in [69u16, 23u16] {
+            let mut w = World::new(
+                tests::hoops(),
+                vec![
+                    Player::new(0, [10.0, 0.0], 0.0),
+                    Player::new(1, [-10.0, 0.0], 0.0),
+                ],
+                Rules::default(),
+                7,
+            );
+            w.ball.hold(0);
+            w.ball.position = [10.0, 4.0, 0.0];
+            w.self_toss_launch(0, script);
+            assert_eq!(w.ball.state, BallState::Pass);
+            let launched: Vec<_> = w
+                .events
+                .iter()
+                .filter(|e| matches!(e, Event::Launched { .. }))
+                .copied()
+                .collect();
+            assert_eq!(
+                launched,
+                vec![Event::Launched {
+                    from: 0,
+                    to: 0,
+                    kick: false,
+                    leaper: false,
+                }],
+                "script {script}"
+            );
+        }
     }
 }

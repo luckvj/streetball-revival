@@ -323,8 +323,9 @@ impl World {
         // under `sp+0x238`), except on a pass from a dive in the air
         // (`FUN_0016eab0`: channel 0 on record 71 or 72, with height > 0.0,
         // `0x1603d4..0x160414`), which keeps his wanted facing.
-        // Not carried: the passer-record list `0x43f870`'s class 6
-        // (`sp+0x210`), read as clear as the aim does.
+        // `pass_aim` models the passer-record list `0x43f870`'s class 6
+        // (`sp+0x210`) via `Action::TipJump`; the pelvis-facing turn here
+        // leaves it unchecked (tip jumps have no `channel_start` pelvis).
         let diving = matches!(
             self.players[i].channel_start.and_then(|s| s.from),
             Some((71 | 72, _))

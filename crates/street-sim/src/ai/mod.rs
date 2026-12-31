@@ -691,7 +691,8 @@ pub(crate) struct Brain {
     pub lane: u8,
     /// AI+0x30: inside its own update, when clearing is put off.
     pub updating: bool,
-    /// The running node's age (+4), for its update; not kept.
+    /// The running node's age (+4), maintained during its update (not saved in
+    /// snapshots).
     pub age: u16,
     /// AI+0x5c: a pick is over (set by "set pick" and "run pick play",
     /// cleared by the pick and roll's screen, `FUN_0011eac0`).

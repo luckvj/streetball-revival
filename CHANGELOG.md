@@ -5,6 +5,13 @@ its version's part.
 
 ## Unreleased
 
+- **Gate shot/slam/basket stats, emit self-toss launch, and honor non-winning staged rim hangs (`street-sim/src/{ai/mod,jump,lib,passing,rim}.rs`).**
+  Gated slam-release, shot, and score-basket stats on `stats_open` and emitted
+  `Launched` for direct and bounce self-toss cues in `lib.rs`/`passing.rs`;
+  honored non-winning staged rim hangs after the live winning-basket check
+  without consuming an RNG draw in `jump.rs`; and aligned `rim.rs` and
+  `ai/mod.rs` state updates.
+
 - **Implement simultaneous User Setup columns, `menu.rs` follow-ups, and CAB/wizard E2E tests (`street-game/src/{users,menu,bracket_view}.rs`).**
   Replaced sequential `UserStage` with unified `UserSetup` (`[UserColumn; 4]`)
   for independent per-controller side/name/career/ready selection with max-2

@@ -570,9 +570,9 @@ impl World {
     /// own, `r > 1` after a made roll (`0x3d6580`) and `r > 49` after a
     /// missed one; nobody's, `r > 89`; another's, no. Never on a torn rim
     /// nobody holds (the hoop on his side's +0x80 set with +0x78 clear,
-    /// `0x172490..0x1724cc`; [`crate::rim::Rim`]). Not modelled, the
-    /// rewrite's reading: the Script Manager's replay states (3..7 always
-    /// hang).
+    /// `0x172490..0x1724cc`; [`crate::rim::Rim`]). Always hangs during a
+    /// non-winning staged sequence (the Script Manager's states 3..7, after
+    /// the live winning-basket check and before the RNG draw).
     pub(crate) fn hangs(&mut self, i: usize) -> bool {
         if matches!(self.phase, crate::Phase::Over { .. }) {
             return false;
@@ -588,6 +588,9 @@ impl World {
         // the draw.
         if self.game_phase.live() && self.basket_would_win(team, 2, self.gamebreaker_ball()) {
             return false;
+        }
+        if self.sequence.is_some() {
+            return true;
         }
         let r = self.rng.next_u32() % 100;
         if self.players.iter().any(|p| p.team == team && p.flight.hung) {
@@ -1614,5 +1617,44 @@ mod tests {
         let mut w = make_world();
         w.players[2].flight.hung = true;
         assert!(w.hangs(0));
+    }
+
+    #[test]
+    fn hangs_returns_true_without_rng_draw_during_staged_sequence() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [35.0, 0.0], 0.0),
+                crate::Player::new(1, [33.0, 0.0], 0.0),
+            ],
+            crate::Rules::default(),
+            42,
+        );
+        w.phase = crate::Phase::Live;
+        w.game_phase.phase = crate::game_phase::phase::FRONT_COURT;
+        w.ball.state = crate::BallState::Held(0);
+        // Another player is the ball's last shooter (normally causes hangs(0) to return false).
+        w.ball.shooter = Some(1);
+        w.sequence = Some(crate::gamebreaker::Sequence {
+            script: 0,
+            shooter: 0,
+            team: 0,
+            level: 2,
+            frame: 10,
+            held: 0,
+            actors: [Some(0), None, None, None, None, None, None],
+            native_clocks: [None; 7],
+            resume_pending: false,
+            finishing: 0,
+        });
+        // Non-winning staged sequence unconditionally hangs without drawing RNG.
+        let rng_before = w.rng.state();
+        assert!(w.hangs(0));
+        assert_eq!(w.rng.state(), rng_before);
+
+        // Winning live Level 2 staged sequence skips the hang before drawing RNG.
+        w.score = [19, 18];
+        assert!(!w.hangs(0));
+        assert_eq!(w.rng.state(), rng_before);
     }
 }
