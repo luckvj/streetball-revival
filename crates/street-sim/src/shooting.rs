@@ -337,8 +337,7 @@ impl World {
     pub(crate) fn lay_in(&mut self, i: usize, hoop: usize, from: [f32; 3]) {
         let rim = self.rim_spot(hoop);
         // Slot 11: the lay-up is tried (base 2).
-        let team = self.players[i].team;
-        self.stats.shot(i, team, false);
+        self.record_shot(i, false);
         if self.poses.get().is_none()
             && let Some(blocker) = self.blocker(i, 3.5, 1.2)
         {
@@ -2027,5 +2026,31 @@ mod tests {
             assert!(!w.check_goaltend());
             assert_eq!(w.ball.state, BallState::Shot);
         }
+    }
+
+    #[test]
+    fn lay_in_gates_shot_attempt_on_stats_open() {
+        for blocked_phase in [0, 9] {
+            let mut w = World::new(
+                crate::tests::hoops(),
+                vec![crate::Player::new(0, [34.0, 0.0], 0.0)],
+                crate::Rules::default(),
+                7,
+            );
+            w.game_phase.phase = blocked_phase;
+            w.ball.hold(0);
+            w.lay_in(0, 0, [34.0, 9.0, 0.0]);
+            assert_eq!(w.stats.player(0, crate::stats::ATTEMPTS), 0);
+        }
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![crate::Player::new(0, [34.0, 0.0], 0.0)],
+            crate::Rules::default(),
+            7,
+        );
+        w.game_phase.phase = crate::game_phase::phase::FRONT_COURT;
+        w.ball.hold(0);
+        w.lay_in(0, 0, [34.0, 9.0, 0.0]);
+        assert_eq!(w.stats.player(0, crate::stats::ATTEMPTS), 1);
     }
 }

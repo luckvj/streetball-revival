@@ -106,6 +106,14 @@ impl World {
         // `0x3d6590`, `0x173fc0`): across by the hoop's side, and z.
         let [x, _, z] = from;
         a.zone = (23.0..=32.5).contains(&(side * x)) && z.abs() <= 8.0;
+        if matches!(self.ball.state, BallState::Held(_)) {
+            self.events.push(crate::Event::Launched {
+                from: i,
+                to: i,
+                kick: false,
+                leaper: false,
+            });
+        }
         self.ball.throw(
             from,
             point,
@@ -540,5 +548,54 @@ mod tests {
             .hand_ahead(0, 20.0, 45.0, [0.0; 3])
             .expect("reach fallback");
         assert!(point.iter().all(|c| c.is_finite()), "{point:?}");
+    }
+
+    #[test]
+    fn advanced_tick_emits_launched_while_advanced_leg_stays_silent() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![crate::Player::new(0, [28.0, 0.0], 0.0)],
+            crate::Rules::default(),
+            7,
+        );
+        w.ball.hold(0);
+        w.ball.position = [28.0, 4.0, 0.0];
+        w.advanced = Some(Advanced {
+            player: 0,
+            tick: 9,
+            zone: false,
+            finishing: false,
+            anchor: None,
+            back: None,
+        });
+        w.advanced_tick(0);
+        let launched: Vec<_> = w
+            .events
+            .iter()
+            .filter(|e| matches!(e, crate::Event::Launched { .. }))
+            .copied()
+            .collect();
+        assert_eq!(
+            launched,
+            vec![crate::Event::Launched {
+                from: 0,
+                to: 0,
+                kick: false,
+                leaper: false,
+            }]
+        );
+
+        // Return leg (`advanced_leg`) must NOT emit another Event::Launched.
+        w.events.clear();
+        if let Some(a) = w.advanced.as_mut() {
+            a.back = Some(([34.0, 8.0, 0.0], w.tick + 20));
+        }
+        let pass = w.ball.pass.expect("advanced toss pass in flight");
+        assert!(w.advanced_leg(pass));
+        assert!(
+            !w.events
+                .iter()
+                .any(|e| matches!(e, crate::Event::Launched { .. }))
+        );
     }
 }

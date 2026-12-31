@@ -1535,6 +1535,14 @@ impl World {
             tail: None,
             flight: total.clamp(1, 255) as u8,
         });
+        if matches!(self.ball.state, BallState::Held(_)) {
+            self.events.push(crate::Event::Launched {
+                from: i,
+                to: i,
+                kick: false,
+                leaper: false,
+            });
+        }
         self.ball.throw(
             from,
             head,
@@ -1683,7 +1691,10 @@ impl World {
             Via::Glass { .. } if self.passout_leg(pass) => {}
             Via::Glass { .. } if self.advanced_leg(pass) => {}
             // A board pass without its queued leg has lost its route.
-            Via::Glass { .. } => self.ball.drop_loose(),
+            Via::Glass { .. } => {
+                self.advanced = None;
+                self.ball.drop_loose();
+            }
             Via::Direct | Via::Floor if crate::touch::bone_catch(self, &pass) => {
                 // The receiver's tests catch it ([`crate::touch`]); at the
                 // end of its timer (flight + 5, `FUN_0014d1f8`'s 4 to 1) it
@@ -1718,6 +1729,7 @@ impl World {
                 {
                     self.receive(pass);
                 } else {
+                    self.advanced = None;
                     self.ball.drop_loose();
                 }
             }
@@ -2309,5 +2321,74 @@ mod tests {
         w.ball.pass = Some(pass);
         w.receive(pass);
         assert!(w.catch.is_none());
+    }
+
+    #[test]
+    fn throw_head_emits_launched_and_carry_pass_drops_clear_advanced() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [10.0, 0.0], 0.0),
+                crate::Player::new(1, [14.0, 0.0], 0.0),
+            ],
+            crate::Rules::default(),
+            3,
+        );
+        w.ball.hold(0);
+        w.throw_head(0, 1, [10.0, 4.0, 0.0], [10.0, 4.0, 0.0]);
+        assert!(w.events.contains(&crate::Event::Launched {
+            from: 0,
+            to: 0,
+            kick: false,
+            leaper: false,
+        }));
+
+        // Failed Via::Glass carry_pass drop clears stale self.advanced.
+        w.passout = None;
+        w.advanced = Some(crate::advanced::Advanced {
+            player: 0,
+            tick: 10,
+            zone: true,
+            finishing: true,
+            anchor: None,
+            back: None,
+        });
+        let glass_pass = Pass {
+            from: 0,
+            to: 0,
+            tried: u8::MAX,
+            via: Via::Glass { hoop: 0 },
+            catch: crate::ball::NO_CATCH,
+            since: 0,
+        };
+        w.ball
+            .throw([20.0, 4.0, 0.0], [37.5, 14.5, 0.0], 0.01, glass_pass);
+        w.carry_pass(glass_pass);
+        assert_eq!(w.ball.state, BallState::Loose);
+        assert!(w.advanced.is_none());
+
+        // Stand-in Via::Direct drop (receiver out of reach) clears stale self.advanced.
+        w.advanced = Some(crate::advanced::Advanced {
+            player: 0,
+            tick: 10,
+            zone: true,
+            finishing: true,
+            anchor: None,
+            back: None,
+        });
+        w.players[1].position = [-20.0, 0.0];
+        let direct_pass = Pass {
+            from: 0,
+            to: 1,
+            tried: 0,
+            via: Via::Direct,
+            catch: crate::ball::NO_CATCH,
+            since: 0,
+        };
+        w.ball
+            .throw([10.0, 4.0, 0.0], [12.0, 4.0, 0.0], 0.01, direct_pass);
+        w.carry_pass(direct_pass);
+        assert_eq!(w.ball.state, BallState::Loose);
+        assert!(w.advanced.is_none());
     }
 }

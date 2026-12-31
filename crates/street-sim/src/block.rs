@@ -271,12 +271,13 @@ pub const GOALTEND: [u8; 2] = [13, 14];
 
 /// The scripts by kind (the lists at `0x3d7160..0x3d71ec` through
 /// `0x3d71f0`, counted at `0x43f840`), as indexes into [`SCRIPTS`]. With a
-/// holder: 0 one not shooting; 1 a dunker's from behind within 5; 2 and 3
-/// a shooter's from between him and the rim, far from the basket or near
-/// it; 4 and 5 the same from elsewhere. At a ball in the air: 6 the glass
-/// (Blocks 80 or more, the ball 28 updates on at the board), 7 a shot in
-/// front of him near the rim, 8 a shot he is between and the rim, far; 9
-/// and 10 any other, far or near ([`Scene::far`]); 11 under the basket.
+/// holder: 0 one not shooting; 1 a shooter's or lay-up's from behind within
+/// 5; 2 and 3 a dunker's or leaper's from between him and the rim, far from
+/// the basket or near it; 4 and 5 the same from elsewhere. At a ball in the
+/// air: 6 the glass (Blocks 80 or more, the ball 28 updates on at the board),
+/// 7 a shot in front of him near the rim, 8 a shot he is between and the
+/// rim, far; 9 and 10 any other, far or near ([`Scene::far`]); 11 under the
+/// basket.
 pub const KINDS: [&[u8]; 12] = [
     &[5],
     &[3, 4, 6],
@@ -684,7 +685,7 @@ pub fn kind(s: &Scene) -> usize {
         && (z >= 0.0) == (at[2] >= 0.0)
         && z.abs() <= 3.0
         && x.abs() <= 36.0
-        && other * (38.0 - x) <= 6.0
+        && 38.0 - other * x <= 6.0
         && len3(sub3(glass, at)) <= 1.0
     {
         return 6;
@@ -2082,5 +2083,29 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Event::Deflection { player: 1 }))
         );
+    }
+
+    #[test]
+    fn glass_block_kind_checks_board_distance_on_both_ends() {
+        let r = 0.4;
+        let scene = |other: i32, x: f32| Scene {
+            at: [x, 2.0],
+            side: -other,
+            other,
+            blocks: 90,
+            holder: None,
+            ball: [other as f32 * 30.0, 12.0, 2.0],
+            ahead: [other as f32 * (38.0 - r), 13.0, 2.0],
+            shot: true,
+            radius: r,
+            rim: [other as f32 * 36.75, 0.0],
+        };
+        // Within 6 units of the +38 board qualifies; farther out does not.
+        assert_eq!(kind(&scene(1, 34.0)), 6);
+        assert_ne!(kind(&scene(1, 20.0)), 6);
+        // Symmetric check on the -38 board: only x <= -32 qualifies.
+        assert_eq!(kind(&scene(-1, -34.0)), 6);
+        assert_ne!(kind(&scene(-1, 0.0)), 6);
+        assert_ne!(kind(&scene(-1, 20.0)), 6);
     }
 }

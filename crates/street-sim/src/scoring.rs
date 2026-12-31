@@ -152,7 +152,7 @@ impl World {
     }
 
     /// `FUN_00186ef8` for an actor and his side (scope 0 and 1).
-    fn stat(&mut self, player: usize, stat: usize, amount: i32) {
+    pub(crate) fn stat(&mut self, player: usize, stat: usize, amount: i32) {
         if self.stats_open(stat) {
             let team = self.players[player].team;
             self.stats.add(player, team, stat, amount);
@@ -160,10 +160,19 @@ impl World {
     }
 
     /// `FUN_00186ef8` for a side (scope 1, or the side-only 0x10..0x27).
-    fn side_stat(&mut self, team: usize, stat: usize, amount: i32) {
+    pub(crate) fn side_stat(&mut self, team: usize, stat: usize, amount: i32) {
         if self.stats_open(stat) {
             self.stats.add_team(team, stat, amount);
         }
+    }
+
+    /// Slot 11 (`FUN_001877b0`), gated by `FUN_00186fa8`: a shot left
+    /// `player`'s hand, its base 3 from beyond the arc, else 2.
+    pub(crate) fn record_shot(&mut self, player: usize, long: bool) {
+        if long {
+            self.stat(player, stats::THREE_ATTEMPTS, 1);
+        }
+        self.stat(player, stats::ATTEMPTS, 1);
     }
 
     /// Stat 11 for an actor and his side, which the side's trick points
@@ -504,7 +513,7 @@ impl World {
         if !self.stats.paid && diving && self.rules.tricks {
             self.trick_points(holder, 500);
             self.side_stat(team, 0x21, 500);
-            self.side_stat(1 - team, 0x10, 500);
+            self.side_stat(1 - team, 0x10, 0);
         }
         self.stats.paid = false;
     }
@@ -618,8 +627,8 @@ impl World {
                 if split {
                     self.side_stat(team, 0x1e, own);
                     self.side_stat(team, 0x23, WINNER_BONUS);
-                } else {
-                    self.side_stat(team, kind as usize + 0x16, paid - self.combo.total.max(0));
+                } else if let Some(&stat) = CLASS_STATS.get(class as usize) {
+                    self.side_stat(team, stat, paid - self.combo.total.max(0));
                 }
                 self.combo_breakdown(team, post.gamebreaker != 0);
             }
@@ -679,7 +688,7 @@ impl World {
         self.fill_with_total(team, 500);
         if self.rules.tricks {
             self.trick_points(a, 500);
-            self.side_stat(team, 0x20, 500);
+            self.side_stat(team, 0x1f, 500);
             self.side_stat(1 - team, 0x10, 0);
         }
     }
@@ -925,5 +934,205 @@ mod tests {
                 && !w.teams[0].pump_fake
                 && !w.teams[1].pump_fake
         );
+    }
+
+    #[test]
+    fn post_basket_credits_class_stats_for_every_basket_class() {
+        let cases = [
+            // (post, expected_stat, expected_amount)
+            (
+                BasketPost {
+                    shooter: 0,
+                    assister: None,
+                    base: 2,
+                    kind: 4,
+                    gamebreaker: 0,
+                    wins: false,
+                    tip_slam: false,
+                    finish: 2,
+                    style: 0,
+                },
+                0x1a,
+                DUNK_FINISH[2],
+            ),
+            (
+                BasketPost {
+                    shooter: 0,
+                    assister: None,
+                    base: 2,
+                    kind: 3,
+                    gamebreaker: 0,
+                    wins: false,
+                    tip_slam: false,
+                    finish: 0,
+                    style: 0,
+                },
+                0x1b,
+                3_000,
+            ),
+            (
+                BasketPost {
+                    shooter: 0,
+                    assister: None,
+                    base: 2,
+                    kind: 5,
+                    gamebreaker: 0,
+                    wins: false,
+                    tip_slam: false,
+                    finish: 0,
+                    style: 0,
+                },
+                0x19,
+                METER_VALUES[4],
+            ),
+            (
+                BasketPost {
+                    shooter: 0,
+                    assister: None,
+                    base: 3,
+                    kind: 2,
+                    gamebreaker: 0,
+                    wins: false,
+                    tip_slam: false,
+                    finish: 0,
+                    style: 0,
+                },
+                0x18,
+                METER_VALUES[2],
+            ),
+            (
+                BasketPost {
+                    shooter: 0,
+                    assister: None,
+                    base: 2,
+                    kind: 2,
+                    gamebreaker: 0,
+                    wins: false,
+                    tip_slam: false,
+                    finish: 0,
+                    style: 0,
+                },
+                0x27,
+                METER_VALUES[3],
+            ),
+            (
+                BasketPost {
+                    shooter: 0,
+                    assister: None,
+                    base: 2,
+                    kind: 4,
+                    gamebreaker: 0,
+                    wins: false,
+                    tip_slam: true,
+                    finish: 0,
+                    style: 0,
+                },
+                0x22,
+                METER_VALUES[13],
+            ),
+            (
+                BasketPost {
+                    shooter: 0,
+                    assister: None,
+                    base: 2,
+                    kind: 4,
+                    gamebreaker: 0,
+                    wins: true,
+                    tip_slam: false,
+                    finish: 0,
+                    style: 0,
+                },
+                0x23,
+                METER_VALUES[14],
+            ),
+            (
+                BasketPost {
+                    shooter: 0,
+                    assister: None,
+                    base: 2,
+                    kind: 2,
+                    gamebreaker: 1,
+                    wins: false,
+                    tip_slam: false,
+                    finish: 0,
+                    style: 0,
+                },
+                0x1e,
+                25_000,
+            ),
+        ];
+        for (post, expected_stat, expected_amount) in cases {
+            let mut w = World::new(
+                crate::tests::hoops(),
+                vec![
+                    crate::Player::new(0, [20.0, 0.0], 0.0),
+                    crate::Player::new(1, [22.0, 0.0], 0.0),
+                ],
+                crate::Rules {
+                    tricks: true,
+                    ..crate::Rules::default()
+                },
+                7,
+            );
+            w.game_phase.phase = crate::game_phase::phase::FRONT_COURT;
+            w.post_basket(post);
+            for stat in 0x16..=0x27 {
+                let got = w.stats.team(0, stat);
+                let want = if stat == expected_stat {
+                    expected_amount
+                } else {
+                    0
+                };
+                assert_eq!(
+                    got, want,
+                    "post {post:?}: stat {stat:#x} got {got}, expected {want}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn post_contact_screen_credits_pick_stat_and_dive_does_not_drain_opponent() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [20.0, 0.0], 0.0),
+                crate::Player::new(1, [22.0, 0.0], 0.0),
+            ],
+            crate::Rules {
+                tricks: true,
+                ..crate::Rules::default()
+            },
+            7,
+        );
+        w.game_phase.phase = crate::game_phase::phase::FRONT_COURT;
+        w.post_contact(0, 3);
+        assert_eq!(w.stats.team(0, 0x1f), 500);
+        assert_eq!(w.stats.team(0, 0x20), 0);
+        assert_eq!(w.stats.team(1, 0x10), 0);
+
+        w.post_catch(0, true);
+        assert_eq!(w.stats.team(0, 0x21), 500);
+        assert_eq!(w.stats.team(1, 0x10), 0);
+    }
+
+    #[test]
+    fn record_shot_gates_on_stats_open() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![crate::Player::new(0, [0.0, 0.0], 0.0)],
+            crate::Rules::default(),
+            1,
+        );
+        for blocked in [0, 9] {
+            w.game_phase.phase = blocked;
+            w.record_shot(0, true);
+            assert_eq!(w.stats.player(0, stats::ATTEMPTS), 0);
+            assert_eq!(w.stats.player(0, stats::THREE_ATTEMPTS), 0);
+        }
+        w.game_phase.phase = crate::game_phase::phase::FRONT_COURT;
+        w.record_shot(0, true);
+        assert_eq!(w.stats.player(0, stats::ATTEMPTS), 1);
+        assert_eq!(w.stats.player(0, stats::THREE_ATTEMPTS), 1);
     }
 }

@@ -1488,12 +1488,12 @@ impl World {
             self.react(i, script);
         }
         let turn = (self.rng.next_u32() & 0xff) as i32 - 128;
-        let facing =
-            ((self.players[i].heading + std::f32::consts::PI) * 162.974_66 + 0.5) as i32 & 0x3ff;
+        let facing = timing::facing_word(self.players[i].heading);
         let a = (facing - turn) & 0x3ff;
         let along = f32::from_bits(0xbeb3_3333);
         let u = (self.rng.next_u32() & 0x7fff_ffff) as f32 * f32::from_bits(0x3000_0000);
         self.ball.drop_loose();
+        self.advanced = None;
         self.ball.velocity = [
             crate::input::native_sin_1024(a) * along * crate::TICK_HZ as f32,
             0.125 * crate::TICK_HZ as f32,
@@ -2400,6 +2400,7 @@ impl World {
                 ];
                 let u = (self.rng.next_u32() & 0x7fff_ffff) as f32 * f32::from_bits(0x3000_0000);
                 self.ball.drop_loose();
+                self.advanced = None;
                 self.ball.velocity = v.map(|c| c / crate::TICK_SECONDS);
                 self.ball.spin_axis = [0.0, 1.0, 0.0];
                 self.ball.spin = u * 0.075 + 0.075;
@@ -3152,5 +3153,93 @@ mod tests {
         let table = vec![[0.0, 0.0]; 9];
         w.knock_contact(0, 8, &table);
         assert_eq!(w.players[0].flight.met, 0);
+    }
+
+    #[test]
+    fn fumble_tick_and_knock_contact_clear_advanced_and_use_facing_word() {
+        let setup_fumble = |heading: f32| {
+            let mut w = World::new(
+                crate::tests::hoops(),
+                vec![
+                    crate::Player::new(0, [10.0, 0.0], heading),
+                    crate::Player::new(1, [12.0, 0.0], 0.0),
+                ],
+                crate::Rules::default(),
+                7,
+            );
+            w.ball.hold(0);
+            w.players[0].fumble = true;
+            w.players[0].fumble_timer = 0;
+            w.advanced = Some(crate::advanced::Advanced {
+                player: 0,
+                tick: 10,
+                zone: true,
+                finishing: true,
+                anchor: None,
+                back: None,
+            });
+            assert!(w.fumble_tick(0));
+            assert!(w.advanced.is_none());
+            w.ball.velocity
+        };
+        // Headings wrapped past -PI must yield the exact same facing word & velocity.
+        let v_wrapped = setup_fumble(-4.0);
+        let v_canonical = setup_fumble(-4.0 + std::f32::consts::TAU);
+        assert_eq!(v_wrapped, v_canonical);
+
+        // knock_contact dropping the ball must also clear stale self.advanced.
+        let h0 = crate::restart::heading_radians(crate::contact::angle([10.0, 0.0], [10.5, 0.0]));
+        let h1 = crate::restart::heading_radians(crate::contact::angle([10.5, 0.0], [10.0, 0.0]));
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [10.0, 0.0], h0),
+                crate::Player::new(1, [10.5, 0.0], h1),
+            ],
+            crate::Rules::default(),
+            9,
+        );
+        w.players[0].start_dunk(
+            0,
+            [35.0, 0.0],
+            crate::player::DunkStyle::Normal,
+            (0, 20, 40),
+        );
+        w.players[0].height = 2.0;
+        w.players[1].height = 2.0;
+        w.players[0].ratings.dunks = 0.0;
+        w.players[1].ratings.blocks = 1.0;
+        w.players[1].ratings.dunks = 1.0;
+        w.players[1].ratings.power = 1.0;
+        w.players[0].ratings.power = 0.0;
+        w.players[0].flight.knock = 1;
+        w.players[0].flight.air = 20;
+        w.players[0].flight.aloft = 10;
+        w.players[0].flight.velocity = [0.0, 0.1, 0.0];
+        // Find a seed where knock_contact knocks player 0 down and drops the ball.
+        let mut knocked = false;
+        for seed in 1..=200 {
+            let mut trial = w.clone();
+            trial.rng = crate::Rng::new(seed);
+            trial.ball.hold(0);
+            trial.advanced = Some(crate::advanced::Advanced {
+                player: 0,
+                tick: 10,
+                zone: true,
+                finishing: true,
+                anchor: None,
+                back: None,
+            });
+            trial.knock_contact(0, 1, &[[10.0, 0.0], [10.5, 0.0]]);
+            if trial.ball.state == crate::BallState::Loose {
+                assert!(trial.advanced.is_none());
+                knocked = true;
+                break;
+            }
+        }
+        assert!(
+            knocked,
+            "expected knock_contact to drop the ball for some seed"
+        );
     }
 }

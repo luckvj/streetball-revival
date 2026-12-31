@@ -872,13 +872,19 @@ impl World {
     /// out of 3 to the catcher's court.
     pub(crate) fn rebound_catch(&mut self, i: usize) {
         let Action::ReboundJump {
-            script, up, barred, ..
+            script,
+            tick,
+            up,
+            airtime,
+            barred,
+            ..
         } = self.players[i].action
         else {
             return;
         };
         let standing = SCRIPTS[usize::from(script)].jump == 0;
         if barred
+            || self.players[i].barred > 0
             || !(up || standing)
             || self.phase != Phase::Live
             || self.opening_toss != OpeningToss::None
@@ -910,6 +916,11 @@ impl World {
                 if let Action::ReboundJump { barred, .. } = &mut self.players[i].action {
                     *barred = true;
                 }
+                self.players[i].barred = airtime
+                    .saturating_sub(
+                        tick.saturating_sub(u16::from(SCRIPTS[usize::from(script)].jump)),
+                    )
+                    .max(1);
                 return;
             }
         }
@@ -977,5 +988,77 @@ mod tests {
         let ch = w.rebound_channel(0).unwrap();
         assert_eq!(ch.counter, Some((4, BLEND)));
         assert_eq!(ch.shown.blend, Some(1.0));
+    }
+
+    #[test]
+    fn rebound_catch_respects_player_barred_and_sets_remaining_airtime_on_rim_slip() {
+        let make_world = |seed: u32| {
+            let mut p = crate::Player::new(0, [34.0, 2.0], 0.0);
+            p.height = 3.0;
+            p.ratings.rebounds = 0.0;
+            p.ratings.blocks = 0.0;
+            p.ratings.speed = 0.0;
+            p.ratings.power = 0.0;
+            p.action = Action::ReboundJump {
+                script: 0, // jump = 8
+                tick: 18,  // 10 updates into the jump
+                vy: 0.0,
+                drift: [0.0; 2],
+                up: true,
+                meet: 15,
+                end: u16::MAX,
+                barred: false,
+                branch: false,
+                from: None,
+                airtime: 30, // 20 updates left
+                word: 0,
+            };
+            let mut w = World::new(
+                crate::tests::hoops(),
+                vec![p],
+                crate::Rules::default(),
+                seed,
+            );
+            w.phase = Phase::Live;
+            w.ball.state = BallState::Shot;
+            w.ball.touched = true;
+            w.ball.shot = Some(crate::Shot {
+                shooter: 0,
+                hoop: 0,
+                made: false,
+                points: 1,
+                gamebreaker: 0,
+                layup: false,
+                tried: 1, // native_ball_state == RIM
+                slam: None,
+            });
+            w.ball.position = w.rebound_hand(0);
+            w
+        };
+
+        // Player-level barred > 0 prevents rebound_catch even when action.barred is false.
+        let mut w = make_world(1);
+        w.players[0].barred = 5;
+        w.ball.state = BallState::Loose;
+        w.ball.shot = None;
+        w.rebound_catch(0);
+        assert_eq!(w.ball.state, BallState::Loose);
+
+        // Rim slip sets both action.barred and player.barred = remaining airtime (30 - (18 - 8) = 20).
+        let mut slipped = false;
+        for seed in 1..=50 {
+            let mut w = make_world(seed);
+            w.rebound_catch(0);
+            if matches!(
+                w.players[0].action,
+                Action::ReboundJump { barred: true, .. }
+            ) {
+                assert_eq!(w.players[0].barred, 20);
+                assert_eq!(w.ball.state, BallState::Shot);
+                slipped = true;
+                break;
+            }
+        }
+        assert!(slipped, "expected rim slip for at least one seed");
     }
 }

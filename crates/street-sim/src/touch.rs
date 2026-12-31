@@ -803,7 +803,7 @@ impl World {
         let on_floor = p.height <= 0.0;
         let cooled = p.cooldown == 0;
         let native = self.native_ball_state();
-        let dunking = !p.leaping() && matches!(p.action, Action::Dunking { .. });
+        let dunking = !p.leaping() && p.dunk_bit();
         if offence {
             // `0x15bad0..0x15bf28`: in a dunk, his catch row or a leap,
             // the ball near his bones is his; `0x15bf3c..0x15bf6c`: with
@@ -956,7 +956,7 @@ impl World {
         let mut bits = 0;
         if p.leaping() {
             bits |= 0x8000;
-        } else if matches!(p.action, Action::Dunking { layup: false, .. }) {
+        } else if p.dunk_bit() {
             bits |= 0x80;
         }
         if self.catch_row_playing(i).is_some_and(|c| c.catching) || self.passout_catching(i) {
@@ -1022,7 +1022,7 @@ impl World {
     /// update, he stands on the floor, is not already scooping (record
     /// 73), and his channel does not bar him (flag 0x40, `FUN_0016ea70`:
     /// the reaction clips stand in) nor his state bit 2 (`FUN_0016ea30`,
-    /// not kept by the rewrite).
+    /// [`crate::jump::Flight::recover`]).
     fn scoops(&self, i: usize) -> bool {
         let p = &self.players[i];
         let b = &self.ball;
@@ -1037,6 +1037,7 @@ impl World {
                         ..
                     }
             )
+            && !(crate::jump::scripted(&p.action) && p.flight.recover)
     }
 
     /// The scoop's start (`0x15c4a4..0x15c538`): the ball goes free toward
@@ -1359,5 +1360,34 @@ mod tests {
         });
         w.give(2);
         assert_eq!(w.opening_toss, crate::OpeningToss::None);
+    }
+
+    #[test]
+    fn dunk_recovery_clears_near_bit_7_and_blocks_scoop_via_bit_2() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![crate::Player::new(0, [20.0, 0.0], 0.0)],
+            crate::Rules::default(),
+            1,
+        );
+        w.players[0].start_dunk(
+            0,
+            [35.0, 0.0],
+            crate::player::DunkStyle::Normal,
+            (0, 20, 40),
+        );
+        w.players[0].height = 0.0;
+        w.ball.state = BallState::Loose;
+        w.ball.position = [20.0, 1.0, 0.0];
+        w.ball.velocity = [0.0; 3];
+
+        // Before recovery: bit 7 is set and scoop is allowed if ball is low/slow.
+        assert_eq!(w.near_bits(0) & 0x80, 0x80);
+        assert!(w.scoops(0));
+
+        // During landing recovery (state bit 2): bit 7 drops and scoop is barred.
+        w.players[0].flight.recover = true;
+        assert_eq!(w.near_bits(0) & 0x80, 0);
+        assert!(!w.scoops(0));
     }
 }

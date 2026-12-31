@@ -5,6 +5,17 @@ its version's part.
 
 ## Unreleased
 
+- **Fix sim parity for glass blocks, scoring stats, rim hang/slip, dive/touch gates, pass launches, and `stats_open` (`street-sim/src/{advanced,block,dive,jump,passing,passout,rebound,scoring,shooting,street,touch,trick}.rs`).**
+  Checked backboard distance on both ends for glass blocks in `block.rs`;
+  credited per-class basket/pick stats and gated shot/meter stats on
+  `stats_open` across `scoring`, `shooting`, and `street`; gated rim hangs on
+  teammate flight bit 14 in `jump.rs` and remaining airtime/barred checks on
+  rebound catches in `rebound.rs`; rejected dives during rebound/block/catch
+  actions in `dive.rs` and gated dunk-recovery scoops via near-bits in
+  `touch.rs`; emitted `Launched` on pass/passout/advanced starts while keeping
+  return/advanced legs silent; and cleared `advanced` state with facing-word
+  checks on fumble/knock contact in `trick.rs`.
+
 - **Decouple transparent sort bands, add hoop shadow skinning, and fix net/prop/fire materials (`street-render/src/{court,lib,net,props,shadow}.rs`, `street-game/src/ambience.rs`).**
   Decoupled ground-overlay sort bias from hardware depth bias and registered
   `court::plugin` in `street-render`; added 5-bone hoop shadow skinning and

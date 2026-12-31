@@ -471,9 +471,23 @@ impl World {
         if t.meter_hold != 0 {
             self.events.push(Event::GamebreakerReady { team });
             let score = self.fill_score(team);
-            self.stats
-                .meter_filled(team, self.teams[team].pocketed, score);
+            self.record_meter_filled(team, self.teams[team].pocketed, score);
         }
+    }
+
+    /// Slot 66 (`FUN_001883f0`): gate the fill counter (`0x11`/`0x13`) by
+    /// `FUN_00186fa8`, while always recording the side's score in
+    /// [`crate::stats::Stats::fills`].
+    fn record_meter_filled(&mut self, team: usize, pocketed: bool, score: i32) {
+        let team = team.min(1);
+        let stat = if pocketed {
+            crate::stats::METER_FILLS_POCKETED
+        } else {
+            crate::stats::METER_FILLS
+        };
+        self.side_stat(team, stat, 1);
+        let fills = &mut self.stats.fills[team];
+        *fills = [fills[1], score];
     }
 
     /// The score slot 66 notes at a fill (`FUN_001883f0`): the trick
@@ -521,11 +535,19 @@ impl World {
         if filled {
             self.events.push(Event::GamebreakerReady { team });
             let score = self.fill_score(team);
-            self.stats.meter_filled(team, pocketed, score);
+            self.record_meter_filled(team, pocketed, score);
         }
         if value == 0.0 && previous == full {
             self.events.push(Event::MeterDropped { team });
-            self.stats.meter_dropped(team, pocketed);
+            self.side_stat(
+                team,
+                if pocketed {
+                    crate::stats::METER_DROPS_POCKETED
+                } else {
+                    crate::stats::METER_DROPS
+                },
+                1,
+            );
         }
     }
 
@@ -570,7 +592,15 @@ impl World {
                     t.meter_fraction = 0.0;
                     t.pocketed = false;
                     self.events.push(Event::MeterDropped { team });
-                    self.stats.meter_dropped(team, pocketed);
+                    self.side_stat(
+                        team,
+                        if pocketed {
+                            crate::stats::METER_DROPS_POCKETED
+                        } else {
+                            crate::stats::METER_DROPS
+                        },
+                        1,
+                    );
                 }
             }
         }
@@ -1217,7 +1247,7 @@ impl World {
             {
                 self.ball.drop_loose();
                 self.ball.velocity = [0.0, -8.0, 0.0];
-                self.stats.shot(player, self.players[player].team, false);
+                self.record_shot(player, false);
                 self.score_basket(
                     player,
                     Basket::Gamebreaker {
@@ -1429,7 +1459,7 @@ impl World {
             tried: 0,
             slam: None,
         };
-        self.stats.shot(player, self.players[player].team, long);
+        self.record_shot(player, long);
         self.ball.position = hand;
         if dunking {
             let middle = [rim[0], crate::shooting::NATIVE_AIM_HEIGHT, rim[2]];
@@ -1651,5 +1681,39 @@ mod tests {
         assert!(w.is_long_range([rim[0] - 24.0, 0.0], 0));
         assert!(!w.is_long_range([rim[0], 22.4], 0));
         assert!(w.is_long_range([rim[0], 22.5], 0));
+    }
+
+    #[test]
+    fn meter_fill_and_drop_stats_gate_on_stats_open_while_updating_fills_history() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                Player::new(0, [0.0, 0.0], 0.0),
+                Player::new(1, [5.0, 0.0], 0.0),
+            ],
+            crate::Rules::default(),
+            7,
+        );
+        // Phase 0 (pre-game): stats_open blocks 0x11..=0x14, but fills history still updates.
+        w.game_phase.phase = 0;
+        w.score[0] = 4;
+        w.set_meter(0, METER_FULL as f32);
+        assert_eq!(w.stats.team(0, crate::stats::METER_FILLS), 0);
+        assert_eq!(w.stats.fills[0], [0, 4]);
+        w.set_meter(0, 0.0);
+        assert_eq!(w.stats.team(0, crate::stats::METER_DROPS), 0);
+
+        // Live play (phase 5): both fill and drop counters record normally.
+        w.game_phase.phase = crate::game_phase::phase::FRONT_COURT;
+        w.score[0] = 7;
+        w.teams[0].pocketed = true;
+        w.set_meter(0, METER_FULL as f32);
+        assert_eq!(w.stats.team(0, crate::stats::METER_FILLS_POCKETED), 1);
+        assert_eq!(w.stats.fills[0], [4, 7]);
+        w.phase = Phase::Live;
+        w.meter_clock = MeterClock::On;
+        w.teams[0].meter_hold = 1;
+        w.step_meters();
+        assert_eq!(w.stats.team(0, crate::stats::METER_DROPS_POCKETED), 1);
     }
 }

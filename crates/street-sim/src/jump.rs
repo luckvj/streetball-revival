@@ -590,16 +590,7 @@ impl World {
             return false;
         }
         let r = self.rng.next_u32() % 100;
-        let hanging = |p: &crate::Player| {
-            matches!(
-                p.action,
-                Action::Dunking {
-                    hang: Some(true),
-                    ..
-                }
-            ) && p.flight.flags & NO_GRAVITY != 0
-        };
-        if self.players.iter().any(|p| p.team == team && hanging(p)) {
+        if self.players.iter().any(|p| p.team == team && p.flight.hung) {
             return false;
         }
         let shooter = self
@@ -1577,5 +1568,51 @@ mod tests {
         let out = aim(&StubHands, a, 0, 0, 10.0, 36.95, 0x2000, 0.47);
         assert!(out.0.iter().all(|v| v.is_finite()));
         assert!(out.2.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn hangs_gates_on_teammate_flight_hung_bit_14() {
+        let make_world = || {
+            let mut w = World::new(
+                crate::tests::hoops(),
+                vec![
+                    crate::Player::new(0, [35.0, 0.0], 0.0),
+                    crate::Player::new(0, [33.0, 1.0], 0.0),
+                    crate::Player::new(1, [33.0, -1.0], 0.0),
+                ],
+                crate::Rules::default(),
+                42,
+            );
+            w.phase = crate::Phase::Live;
+            w.ball.shooter = Some(0);
+            w.ball.rolled = true;
+            w
+        };
+
+        // Teammate with NO_GRAVITY and Dunking { hang: Some(true) } but bit 14
+        // (`flight.hung`) clear does not block hangs().
+        let mut w = make_world();
+        w.players[1].start_dunk(
+            0,
+            [35.0, 0.0],
+            crate::player::DunkStyle::Normal,
+            (0, 10, 30),
+        );
+        if let Action::Dunking { hang, .. } = &mut w.players[1].action {
+            *hang = Some(true);
+        }
+        w.players[1].flight.flags |= NO_GRAVITY;
+        w.players[1].flight.hung = false;
+        assert!(w.hangs(0));
+
+        // Teammate with bit 14 (`flight.hung`) set blocks hangs().
+        let mut w = make_world();
+        w.players[1].flight.hung = true;
+        assert!(!w.hangs(0));
+
+        // Opponent with bit 14 (`flight.hung`) set does not block hangs().
+        let mut w = make_world();
+        w.players[2].flight.hung = true;
+        assert!(w.hangs(0));
     }
 }

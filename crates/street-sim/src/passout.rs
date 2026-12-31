@@ -438,6 +438,14 @@ impl World {
             flight: total.clamp(1, 255) as u8,
         });
         let hoop = crate::target_hoop(self.players[i].team);
+        if matches!(self.ball.state, BallState::Held(_)) {
+            self.events.push(crate::Event::Launched {
+                from: i,
+                to: i,
+                kick: false,
+                leaper: false,
+            });
+        }
         self.ball.throw(
             from,
             point,
@@ -929,5 +937,100 @@ mod tests {
         w.board_release([36.9, 12.0, 0.0], [-20.0, 4.0, 0.0], 17, pass);
         assert!(w.ball.velocity.iter().all(|v| v.is_finite()));
         assert!(w.ball.flight_left > 0.0);
+    }
+
+    #[test]
+    fn passout_toss_emits_launched_while_return_legs_stay_silent() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [20.0, 0.0], 0.0),
+                crate::Player::new(1, [24.0, 0.0], 0.0),
+            ],
+            crate::Rules::default(),
+            3,
+        );
+        w.ball.hold(0);
+        w.ball.position = [20.0, 4.0, 0.0];
+        w.passout = Some(Passout {
+            passer: 0,
+            kind: Kind::Board,
+            defender: None,
+            point: [37.5, 14.5, 0.0],
+            back: None,
+            tossed: false,
+            tail: None,
+            flight: 0,
+        });
+        let windup = Windup {
+            from: 0,
+            to: 0,
+            style: PassStyle::Normal,
+            left: 0,
+            row: PASSOUT_TOSSES[0].row,
+            aim: PassAim {
+                spot: [20.0, 0.0],
+                lead: false,
+                reach: 0.0,
+            },
+            estimate: 20.0,
+        };
+        w.passout_toss(windup);
+        let launched: Vec<_> = w
+            .events
+            .iter()
+            .filter(|e| matches!(e, crate::Event::Launched { .. }))
+            .copied()
+            .collect();
+        assert_eq!(
+            launched,
+            vec![crate::Event::Launched {
+                from: 0,
+                to: 0,
+                kick: false,
+                leaper: false,
+            }]
+        );
+
+        // Return leg off the board (`passout_leg`) must NOT emit another Event::Launched.
+        w.events.clear();
+        let pass = w.ball.pass.expect("passout pass in flight");
+        assert!(w.passout_leg(pass));
+        assert!(
+            !w.events
+                .iter()
+                .any(|e| matches!(e, crate::Event::Launched { .. }))
+        );
+
+        // Return leg off defender's head (`head_leg`) must NOT emit Event::Launched.
+        w.events.clear();
+        w.ball.position = w.head_point(1);
+        w.players[0].ratings.handles = 1.0;
+        w.passout = Some(Passout {
+            passer: 0,
+            kind: Kind::Head,
+            defender: Some(1),
+            point: w.ball.position,
+            back: Some(([20.0, 4.0, 0.0], 20)),
+            tossed: true,
+            tail: None,
+            flight: 20,
+        });
+        w.head_leg(
+            Pass {
+                from: 0,
+                to: 0,
+                tried: u8::MAX,
+                via: Via::Head { defender: 1 },
+                catch: crate::ball::NO_CATCH,
+                since: 0,
+            },
+            1,
+        );
+        assert!(
+            !w.events
+                .iter()
+                .any(|e| matches!(e, crate::Event::Launched { .. }))
+        );
     }
 }

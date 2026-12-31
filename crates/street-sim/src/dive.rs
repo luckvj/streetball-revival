@@ -127,6 +127,11 @@ impl World {
     pub(crate) fn dive_press(&mut self, i: usize) -> bool {
         let p = &self.players[i];
         if crate::block::holder_bits(&p.action) & 0x9388 != 0
+            || matches!(
+                p.action,
+                Action::ReboundJump { .. } | Action::Jumping { .. }
+            )
+            || self.catch_row_playing(i).is_some_and(|c| c.catching)
             || self.native_ball_state() != crate::game_phase::ball::LOOSE
             || p.height != 0.0
             || self.game_phase.phase == 6
@@ -364,5 +369,70 @@ mod tests {
         w.players[1].team = 1;
         assert!(w.dive_catch(0));
         assert!(w.ball.state == BallState::Held(0) || w.players[0].barred > 0);
+    }
+
+    #[test]
+    fn dive_press_rejects_rebound_jump_block_jump_and_catch_row() {
+        let make_world = || {
+            let mut w = World::new(
+                crate::tests::hoops(),
+                vec![Player::new(0, [0.0, 0.0], 0.0)],
+                Rules::default(),
+                1,
+            );
+            w.phase = Phase::Live;
+            w.game_phase.phase = crate::game_phase::phase::FRONT_COURT;
+            w.ball.state = BallState::Loose;
+            w.ball.position = [4.0, 0.5, 0.0];
+            w
+        };
+
+        // ReboundJump (bit 0x100) must reject dive_press.
+        let mut w = make_world();
+        w.players[0].action = Action::ReboundJump {
+            script: 0,
+            tick: 2,
+            vy: 0.0,
+            drift: [0.0; 2],
+            up: false,
+            meet: 0,
+            end: u16::MAX,
+            barred: false,
+            branch: false,
+            from: None,
+            airtime: 0,
+            word: 0,
+        };
+        assert!(!w.dive_press(0));
+
+        // Block jump (bit 0x1000) must reject dive_press.
+        let mut w = make_world();
+        w.players[0].action = Action::Jumping {
+            elapsed: 0.0,
+            high: false,
+            block: None,
+        };
+        assert!(!w.dive_press(0));
+
+        // Active catch row (bit 0x200) must reject dive_press.
+        let mut w = make_world();
+        w.catching = Some(crate::touch::Catching {
+            player: 0,
+            row: 0,
+            run: crate::trick::Run::new(false, 0),
+            from: None,
+            catching: true,
+            drift: [0.0; 2],
+            facing: None,
+            parked: false,
+            floor: true,
+            lower: None,
+        });
+        assert!(!w.dive_press(0));
+
+        // Unblocked player on the floor can dive for a loose ball.
+        let mut w = make_world();
+        assert!(w.dive_press(0));
+        assert!(matches!(w.players[0].action, Action::Dive { .. }));
     }
 }
