@@ -545,16 +545,19 @@ traced).
   loaded (`FUN_001ee450`).
 
 Built: `users.rs` draws the columns from these offsets for every state
-the rewrite reaches: Choose Sides shows every controller's column in
-state 10 (its own pad moves it: up or left to AWAY, down or right to
-HOME) and "Press START" for one with no side; the name page shows each
-seat's column through Enter Name (Yes/No), Select Name (the saved names,
-"Enter New" first), the keyboard (cursor on DONE, "PLAYER%1d" until a
-key), the career or guest panel, Ready and Continue, driven by one cursor
-that left and right move between columns (the rewrite's own; the
-original's columns each answer only their controller, at once). Empty
-ports show the insert message with the port's number. `menu.rs`:
-`UserStage`, `users_navigate`, `user_columns`. Tests: `users.rs`
+the rewrite reaches, with simultaneous 4-column per-controller setup
+(`a607ee2`): each joined controller owns its own column and advances
+independently from `UserStage::Sides` (state 10; up or left to AWAY,
+down or right to HOME, enforcing `MAX_PER_SIDE = 2` controllers per
+side; unjoined plugged controllers show "Press START") through Enter
+Name (Yes/No), Select Name (the saved names, "Enter New" first), the
+keyboard (cursor on DONE, "PLAYER%1d" until a key; `Field::UserName`
+cancel returns cleanly), the career or guest panel, Ready (state 11) and
+Continue (state 12 once every active column is ready), with per-column
+active highlighting via `users::pieces_lit`. Empty ports show the insert
+message with the port's number. `menu.rs`: `UserSetup`, `UserStage`,
+`MAX_PER_SIDE`, `step_user_setup`, `user_setup_navigate`, `user_columns`.
+Tests: `users.rs`
 (`the_side_chooser_keeps_its_order_and_moves_the_icon_past_the_chosen_row`,
 `the_prompt_and_list_rows_sit_where_the_constructor_puts_them`,
 `the_default_name_numbers_the_player`), the disc test above.
@@ -1895,11 +1898,13 @@ offset (1, -1)), the matched Difficulty at 10.9:
 | `my_team_wizard_confirm.png` | CREATE PLAYER? | 12.4 |
 | `bal_premade.png` | the premade picker (framing, outfit) | 13.4 (was 14.6) |
 
-640x480 and 1280x720: no overlap. Left: "Total" shows the rewrite's
-points left (0 on a new save) where the original starts a created player
-at 1,500 (`+0x130 +0x30`, not traced); the original's Help ("What Does
-This Mean?", `wdtm.txt`) and the back-up question (`createplyr_build.txt`
-15) are not built; the head pose (0x476) is the rewrite's stand.
+640x480 and 1280x720: no overlap. The wizard starts a created player at
+1,500 DP (`ballers::START_POINTS`, matching `+0x130 +0x30`; premades
+price against it via `ballers::from_premade` / `premade_points_left`),
+Build's back-up question (`createplyr_build.txt` 15) is wired via
+`CabAsk::Leave { back_up: true }`, and the button-legend Help overlay is
+built in `help_view.rs`. Left: the unreachable `wdtm.txt` overlay on
+action `0x45` and the head pose (`0x476`, still the rewrite's stand).
 
 ## Edit Baller (class 0x4f) on its panels (2026-10-19)
 
@@ -2025,9 +2030,11 @@ first pair), `pause::wrap` and `Dialog::width`, `Page::MoveSlots`,
 `MovePick`, `MoveAsk` with `menu::moves_keys` and `open_moves`, the film
 room at `edit_moves::FILM_ROOM`. Edit Moves from a baller's dialog saves
 the baller when it is left; from Edit Baller it returns there. A new
-baller from the wizard starts with the kinds' own moves in its slots. The
-rewrite takes the move's points when the baller is saved, as the rest of
-its editor (the original takes them at Yes).
+baller from the wizard starts with the kinds' own moves in its slots. In
+Edit Baller / Edit Moves (`e.start.is_none()`), `edit_moves::buy` deducts
+the move's DP on Yes, syncs the save via `ballers::sync_moves_to_story`,
+and marks `Editing::dirty` (matching the original); only the wizard
+defers `Editing::move_spent` until commit.
 
 Compared at the My Team grabs' offset (best within a pixel of (1, -1)):
 
@@ -2109,15 +2116,17 @@ white Help is a recompiler grab.
   outfit or shoes not owned (`FUN_0028e710`, `FUN_00295e40`) asks "Use %1d
   development points\n to unlock %2s?" (`editplyr.txt` 3, `FUN_0025d388`,
   Yes and No, No lit) or, past the points, "You do not have enough
-  development points to unlock %2s." (5, `FUN_0025d660`, 200 wide). The
-  rewrite's Yes owns the item (`ballers::edit_buy`) and takes its price with
-  the edit's when the baller is saved; Total leaves out the item under the
-  cursor until it is bought (the original only shows it on the baller).
-  The rewrite's lists still preview/dress the baller as the cursor moves
-  (the original wears an item on Cross), though unbought hovered items are
-  no longer charged or saved on exit (`Editing::equipped`,
-  `ballers::commit`). The refunds' questions (`editplyr.txt` 10, 11) are
-  not built.
+  development points to unlock %2s." (5, `FUN_0025d660`, 200 wide). In
+  Edit Baller (`e.start.is_none()`), `ballers::edit_buy` and
+  `ballers::edit_equip` deduct or refund DP immediately on Yes/Cross,
+  sync the save via `ballers::sync_wardrobe_to_story`, and mark
+  `Editing::dirty` (matching the original); Total leaves out the item
+  under the cursor until it is bought. The rewrite's lists still
+  preview/dress the baller as the cursor moves (the original wears an
+  item on Cross), while unbought previewed items are restored via
+  `ballers::restore_equipped` and never charged or saved on exit
+  (`Editing::equipped`, `ballers::commit`). The refunds' questions
+  (`editplyr.txt` 10, 11) are not built.
 - *The model viewer's projection*: the viewer's camera class (`0x49b2d0`,
   set by `FUN_003235d0`) projects through `FUN_00323728`:
   `FUN_00378328(5.0, w / h, 10, 300)`, a field of view in degrees that

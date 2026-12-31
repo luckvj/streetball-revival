@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Sync frontend, camera, render, and online protocol docs with ported state (`docs/{CAMERA_RECOVERY,FORMATS,FRONTEND_RECOVERY,TRACE}.md`).**
+  Updated recovery and format tables across `CAMERA_RECOVERY.md`, `FORMATS.md`,
+  `FRONTEND_RECOVERY.md`, and `TRACE.md` to match ported frontend, camera,
+  render (`FloorOverlayBand`), `UserSetup`, and online protocol behavior.
+
 - **Wire floor indicator overlay sort bands, add GB2 camera chain test, and order match song preview (`street-game/src/{audio,view}.rs`).**
   Upgraded floor indicators to exact floor-overlay sort bands and added a
   staged GB2 dual-replay inbound-to-row camera chain test in `view.rs`; and

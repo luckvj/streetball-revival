@@ -13611,7 +13611,7 @@ Each hoop is a game object of its own (`AIPhysBackboard`, vtable `0x43ecb0`; gam
 - What starts them, the game's listeners (slots by the message's dispatcher, `lh` offset / 8): slot 30 (`0x3c6660`, posted by `FUN_001526d0` and `FUN_00152418`, a ball off the rim or the collar; `FUN_00141d48`) bends the rim on the ball's side; slot 42 (`0x3c6710`, `0x15734c`: bit 14 set and actor+0x2b0 clear) sways it by 3.75 with +0x78 set; slot 43 (`0x1573a8`, the reverse) sways by 3.75 again with +0x78 cleared, only while it was set; slot 44 (`0x3c6730`, callback 27 after the slam, `FUN_001720a8`) sways by 3 when the dunker is the ball's last shooter (+0xf8). Slot 75 (`0x3c6920`, `FUN_001389a8`: a player's body against the rim, a sway of 1.5) was ported below (2026-10-26); not ported: the posts' `0x3c6650` (slot 29, the board; no rim listener).
 - A hanging dunker (bit 14 and actor+0x2b0) has his planted point (+0xf0) set each update to the point his `9e` aimed at (actor+0x1f0, `0x199810`) carried by bone 4 from its rest pose (`0x1577a0..0x1577f8`, `FUN_00157f20` → `FUN_00149150`: rest place and rotation, `p ↦ P + Q Q₀⁻¹ (p − P₀)`).
 
-Ported as `street_sim::rim` (`Rim`, `Rig`, `Move`): `World::rims` updated after the players, `World::rim_rigs` from the court's skeletons (`street_game::setup::rim_rigs`; Rucker's without the disc), both in the snapshot (version 91) so peers agree; `World::rim_hands` posts 42/43, `rim_struck` slot 30, callback 27 through `Ran::slam_shake`; `Player::on_rim`, `Player::aim_point`, `Flight::hung`. The EAGL loader now reads the hoops' bone lists (`0x0e000000, 0x0b0000nn` records: the pole on bones 1..3, the board on 3, the rim on 3 and 4), `street_render::court::HoopSkin` turns each hoop mesh's vertices with its bones and the net's top ring rides bone 4.
+Ported as `street_sim::rim` (`Rim`, `Rig`, `Move`): `World::rims` updated after the players, `World::rim_rigs` from the court's skeletons (`street_game::setup::rim_rigs`; Rucker's without the disc), both in the snapshot (version 91) so peers agree; `World::rim_hands` posts 42/43, `rim_struck` slot 30, callback 27 through `Ran::slam_shake`; `Player::on_rim`, `Player::aim_point`, `Flight::hung`. The EAGL loader now reads the hoops' bone lists (`0x0e000000, 0x0b0000nn` records: the pole on bones 1..3, the board on 3, the rim on 3 and 4), `street_render::court::HoopSkin` turns each hoop mesh's vertices with its bones and the net's top ring rides bone 4. `HoopSkin` also drives 5-bone hoop shadows (`ShadowSource::hoop`), nets render with `AlphaMode::Blend` and live `NetColliderPosition`, and floor overlays/indicators use decoupled `FloorOverlayBand` sort bands (`622178e`/`dc927b9`).
 
 Measured on the played captures (save state 1 is Forest's court; its rematches too): the dunks' hang travel median 0.72 → 0.015 and height 0.19 → 0.02, the residual before the fix growing over the hang's first three updates exactly as the sway does (the half-angle reading this section replaced left half of it). Where the sim's rim also bent from the slam's ball (the ball's path in a few dunks), its hangs sit 0.1 low. Tests: `rim::tests::*` (the sine, the rest pose against the RAM, the hang's 0.69/0.19 on Forest, the bend's twenty updates), `the_jumps_follow_their_scripts_in_play` pins the dunks' hang medians within 0.05. Slot 75's body contact, the torn rim (`0x1f6e88`), the hands' grip pose on the rim (`FUN_00157fe0`), and replay rim interpolation were all ported below (2026-10-26).
 
@@ -14029,8 +14029,9 @@ decodes the picture to linear light before the screen layers and the 2D
 (the match's 2D camera shares the float target). The effects (sparks,
 streamers, trails, fire, steam, breath) already gave the GS's values and now
 draw as the original's. The players' gloss (`gloss.wesl`) works in those
-values without converting. The street-viewer's camera does not wear
-`display_camera`, so its textures show undecoded.
+values without converting. `street-viewer`'s 3D camera now also wears
+`street_render::screen_fx::display_camera()` with `DisplaySpace` decoding
+(`crates/street-viewer/src/main.rs`).
 
 ## The game's construction, draw by draw (2026-10-31)
 

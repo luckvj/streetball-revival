@@ -1317,6 +1317,9 @@ A datagram is at most 1200 bytes; longer messages travel as `Part`s.
 | 4 | Checksums | C→S | count; each tick (`uv`) and checksum (`u64`) |
 | 5 | Ping | C→S | id `u32` (the client's clock in ms) |
 | 6 | Leave | C→S | |
+| 7 | List | C→S | id `u32` (echoed in `Matches`) |
+| 8 | Rematch | C→S | round `u32` (vote to replay the completed round; spectators cannot vote) |
+| 9 | RestartAck | C→S | round `u32` (acknowledges `Restart` for `round`) |
 | 10 | Side | C→S | team `u8`: in the lobby, move this client's people to that side's free seats |
 | 11 | Pick | C→S | the client's lobby pick (length-prefixed, at most 48 bytes; the game's own, see below) |
 | 12 | Setup | C→S | in the lobby, from the match's creator only: the setup as everyone picked it |
@@ -1327,8 +1330,11 @@ A datagram is at most 1200 bytes; longer messages travel as `Part`s.
 | 20 | Frames | S→C | `first` tick, `ack` (first tick whose pads the server still wants from this client), `heard` (newest tick it has), `lead` (signed; `i16::MAX` unknown), frame count (at most 64), then per frame a present-seats mask `u8`, a changed-seats mask `u8`, and the changed pads |
 | 21 | State | S→C | tick, the match snapshot (length-prefixed) |
 | 22 | Pong | S→C | the ping's id, the server's next tick |
-| 23 | Closed | S→C | `u8`: 0 game over, 1 timed out, 2 server shutting down |
+| 23 | Closed | S→C | `u8`: 0 game over, 1 timed out, 2 server shutting down, 3 referee fault |
+| 24 | Matches | S→C | id `u32`, count (`uv`); each match name (text), court id (text), player count `u8`, `started` `bool`, `finished` `bool` |
+| 25 | Restart | S→C | round `u32`, the new round's setup (repeated until `RestartAck`) |
 | 32 | Part | both | transfer id `u16`, index `u8`, count `u8` (at most 255, `MAX_PARTS`), then a slice of the whole message's bytes |
+| 33 | Round | both | round `u32`, length-prefixed inner message bytes (generation envelope for round-scoped traffic after round 0) |
 
 **Pad runs** (Inputs and Frames) are delta-coded: a seat's pad is written
 only when it differs from the tick before; the first tick of a message is
