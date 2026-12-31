@@ -5,6 +5,13 @@ its version's part.
 
 ## Unreleased
 
+- **Harden world validation, story persistence/sanitization, and court net sheet loading (`street-sim/src/{validation,story}.rs`, `street-assets/src/court.rs`).**
+  Added stricter action-tick, clock, pass-tail, look, and dribble-speed checks
+  in `validation.rs`; hardened `story.rs` section reading, bounded `write`
+  lengths/team/roster encoding, `sanitize` deduplication/clamping/legacy DP
+  handling, and career/league event bounds; and added `"net.ssh"` to
+  `SHARED_SHEETS` in `street-assets/src/court.rs`.
+
 - **Implement Choose Team class `0x1c` simultaneous two-side selection (`street-game/src/{chooseteam,exit_ask,game,menu}.rs`).**
   Added `chooseteam::Screen` and unified `Page::ChooseTeam`; returned `0x1c`/
   `0x1b` from `screen_of` while preserving `screen_class` `26` for

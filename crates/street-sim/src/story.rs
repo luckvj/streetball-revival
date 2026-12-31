@@ -248,12 +248,14 @@ pub const STREET_RULES: [StreetRules; 7] = [
 /// (`setup + 300 & 3`), is the player's, as `base` holds it, with its
 /// cheats.
 pub fn event_rules(ev: usize, base: &crate::Rules) -> crate::Rules {
-    let event = &EVENTS[ev];
+    let Some(event) = EVENTS.get(ev) else {
+        return crate::Rules::from_setup(0, 2, 21, [0, 0], base);
+    };
     let (game_type, clock, spot, value) = match event.kind {
-        EventKind::StreetChallenge => {
-            let r = STREET_RULES[usize::from(event.row)];
-            (r.game_type, r.clock, r.spot, r.value)
-        }
+        EventKind::StreetChallenge => match STREET_RULES.get(usize::from(event.row)) {
+            Some(r) => (r.game_type, r.clock, r.spot, r.value),
+            None => (0, 2, 0, 21),
+        },
         _ => (0, 2, 0, 21),
     };
     crate::Rules::from_setup(game_type, clock, value, [spot, 0], base)
@@ -313,7 +315,10 @@ pub fn city_events(city: usize) -> Vec<usize> {
 /// Street Championship), Street Challenge (the '78 one is the Legendary
 /// Challenge). The index is the string's in `mapscreen.txt`.
 pub fn kind_word(ev: usize) -> (usize, &'static str) {
-    match (EVENTS[ev].kind, ev) {
+    let Some(event) = EVENTS.get(ev) else {
+        return (19, "Pick Up");
+    };
+    match (event.kind, ev) {
         (EventKind::Pickup, _) => (19, "Pick Up"),
         (EventKind::Tournament, 9) => (21, "Street Championship"),
         (EventKind::Tournament, _) => (20, "Tournament"),
@@ -537,7 +542,11 @@ pub struct DevPoints {
 
 impl DevPoints {
     pub fn total(&self) -> u32 {
-        self.tricks + self.level1 + self.level2 + self.court + self.win_loss
+        self.tricks
+            .saturating_add(self.level1)
+            .saturating_add(self.level2)
+            .saturating_add(self.court)
+            .saturating_add(self.win_loss)
     }
 }
 
@@ -698,9 +707,12 @@ fn event_cleared(
     street_cleared: u32,
     ev: usize,
 ) -> bool {
-    match EVENTS[ev].kind {
+    let Some(event) = EVENTS.get(ev) else {
+        return false;
+    };
+    match event.kind {
         EventKind::Pickup => {
-            let target = EVENTS[ev].target;
+            let target = event.target;
             target >= 0 && i16::from(progress[ev]) >= target
         }
         EventKind::Tournament => tournament_cleared & (1 << ev) != 0,
@@ -783,9 +795,15 @@ impl Career {
         out.extend_from_slice(&self.tournament_cleared.to_le_bytes());
         out.push(u8::from(self.nickname));
         out.extend_from_slice(&self.nickname_id.to_le_bytes());
-        out.push(self.brackets.len() as u8);
+        let mut brackets: Vec<(u8, &crate::bracket::Bracket)> = Vec::new();
         for (ev, b) in &self.brackets {
-            out.push(*ev);
+            if usize::from(*ev) < EVENTS.len() && !brackets.iter().any(|(e, _)| *e == *ev) {
+                brackets.push((*ev, b));
+            }
+        }
+        out.push(brackets.len() as u8);
+        for (ev, b) in brackets {
+            out.push(ev);
             b.encode(out);
         }
     }
@@ -824,9 +842,12 @@ impl Career {
         c.nickname = take(r, 1)?[0] != 0;
         c.nickname_id = i16_(take(r, 2)?);
         let brackets = usize::from(take(r, 1)?[0]);
+        if brackets > EVENTS.len() {
+            return None;
+        }
         for _ in 0..brackets {
             let ev = take(r, 1)?[0];
-            if usize::from(ev) >= EVENTS.len() {
+            if usize::from(ev) >= EVENTS.len() || c.brackets.iter().any(|(e, _)| *e == ev) {
                 return None;
             }
             let (bracket, used) = crate::bracket::Bracket::decode(r)?;
@@ -1145,7 +1166,7 @@ impl Story {
         if !self.school_profile.payout_known || self.school_profile.flags & 1 != 0 {
             return Vec::new();
         }
-        self.reward_points += 1000;
+        self.reward_points = self.reward_points.saturating_add(1000);
         let mut notes = vec![Notice::RewardPoints(1000)];
         if self.reach_milestone(10) {
             notes.push(Notice::Milestone(10));
@@ -1214,10 +1235,15 @@ impl Story {
         if region >= REGION_MATCHES.len() {
             return;
         }
+        let had_flags = self.league_native_flags.is_some();
         let flags = self.league_native_flags.unwrap_or(0x3f);
         if flags & 0x80 == 0 {
-            self.league_native_flags = Some((flags & !0x3f) | region as u16 | 0x40);
-            self.league_lost &= !(1 << region);
+            let already_lost = !had_flags && self.league_lost & (1 << region) != 0;
+            let clean_bit = if already_lost { 0 } else { 0x40 };
+            self.league_native_flags = Some((flags & !0x3f) | region as u16 | clean_bit);
+            if had_flags {
+                self.league_lost &= !(1 << region);
+            }
             self.sync_league_user();
         }
     }
@@ -1284,8 +1310,10 @@ impl Story {
     /// Overall progress points: every event's held progress plus ten per
     /// reputation level (`FUN_001e73d8`).
     pub fn overall_points(&self) -> u32 {
-        self.progress.iter().fold(0u32, |n, &p| n + u32::from(p))
-            + u32::from(self.reputation_level()) * REP_LEVEL_PPS
+        self.progress
+            .iter()
+            .fold(0u32, |n, &p| n.saturating_add(u32::from(p)))
+            .saturating_add(u32::from(self.reputation_level()) * REP_LEVEL_PPS)
     }
 
     /// A tournament's bracket: the one under way, else a fresh one (the
@@ -1299,7 +1327,10 @@ impl Story {
         {
             return b.clone();
         }
-        let row = EVENTS[ev];
+        let Some(&row) = EVENTS.get(ev) else {
+            let seed = (ev as u32).wrapping_shl(20) ^ self.games.wrapping_mul(2_654_435_761);
+            return crate::bracket::Bracket::new(0, None, seed);
+        };
         let kind = match row.format {
             Format::SingleElimination => 0,
             Format::DoubleElimination => 2,
@@ -1398,7 +1429,7 @@ impl Story {
 
     /// Career `slot` as it stands (the one being played from the fields).
     pub fn career_at(&self, slot: usize) -> Option<Career> {
-        if self.active == Some(slot as u8) {
+        if slot < CAREER_SLOTS && self.active.map(usize::from) == Some(slot) {
             Some(self.career())
         } else {
             self.careers.get(slot)?.clone()
@@ -1454,7 +1485,7 @@ impl Story {
             return;
         }
         self.careers[slot] = None;
-        if self.active == Some(slot as u8) {
+        if self.active.map(usize::from) == Some(slot) {
             self.active = None;
             self.set_career(Career::default());
         }
@@ -1496,12 +1527,12 @@ impl Story {
 
     /// Whether the event appears on the map at all.
     pub fn visible(&self, ev: usize) -> bool {
-        self.gate(EVENTS[ev].visible)
+        EVENTS.get(ev).is_some_and(|event| self.gate(event.visible))
     }
 
     /// Whether the event can start.
     pub fn open(&self, ev: usize) -> bool {
-        self.gate(EVENTS[ev].open)
+        EVENTS.get(ev).is_some_and(|event| self.gate(event.open))
     }
 
     /// The charts' lines for one game (`FUN_001e9b90`): trick points,
@@ -1524,10 +1555,12 @@ impl Story {
     /// Play one story event game. Returns the notices the post-game screen
     /// shows (in the game's own order: gains first, then unlocks).
     pub fn play(&mut self, ev: usize, out: &MatchOutcome) -> Vec<Notice> {
-        let row = EVENTS[ev];
+        let Some(&row) = EVENTS.get(ev) else {
+            return Vec::new();
+        };
         let was_open: Vec<bool> = (0..EVENTS.len()).map(|e| self.open(e)).collect();
-        self.wins += u32::from(out.won);
-        self.losses += u32::from(!out.won);
+        self.wins = self.wins.saturating_add(u32::from(out.won));
+        self.losses = self.losses.saturating_add(u32::from(!out.won));
         let mut notes = Vec::new();
 
         // The DP charts (`FUN_001e9b90`).
@@ -1542,7 +1575,7 @@ impl Story {
         let mut gained = 0u8;
         match row.kind {
             EventKind::Pickup => {
-                self.games += 2;
+                self.games = self.games.saturating_add(2);
                 let room = (i32::from(row.target) - i32::from(self.progress[ev])).max(0) as u8;
                 if out.won {
                     gained = row.points_per_game.min(room);
@@ -1561,7 +1594,7 @@ impl Story {
                 b.play(out.won);
                 let champion = b.won();
                 if b.out() {
-                    self.games += 6;
+                    self.games = self.games.saturating_add(6);
                     notes.push(Notice::Eliminated);
                 } else if let Some((round, _, _)) = b.current() {
                     notes.push(Notice::NextRound {
@@ -1572,7 +1605,7 @@ impl Story {
                 self.brackets.retain(|(e, _)| usize::from(*e) != ev);
                 self.brackets.push((ev as u8, b));
                 if champion {
-                    self.games += 6;
+                    self.games = self.games.saturating_add(6);
                     if !self.cleared(ev) {
                         gained = row.target.clamp(0, i16::from(u8::MAX)) as u8;
                         lines.court = COURT_DP;
@@ -1581,7 +1614,7 @@ impl Story {
                 }
             }
             EventKind::StreetChallenge => {
-                self.games += 2;
+                self.games = self.games.saturating_add(2);
                 if out.won && !self.cleared(ev) {
                     gained = row.target.clamp(0, i16::from(u8::MAX)) as u8;
                     // Only the Rucker Park '78 challenge (court 10) pays
@@ -1743,7 +1776,7 @@ impl Story {
         let difficulty = usize::from(out.difficulty.min(2));
         if out.won {
             let rp = LEAGUE_RP[difficulty];
-            self.reward_points += rp;
+            self.reward_points = self.reward_points.saturating_add(rp);
             notes.push(Notice::RewardPoints(rp));
         }
 
@@ -1775,7 +1808,7 @@ impl Story {
         if !was_complete && self.complete_league() {
             self.league_rewarded = true;
             let rp = LEAGUE_DONE_RP[difficulty];
-            self.reward_points += rp;
+            self.reward_points = self.reward_points.saturating_add(rp);
             notes.push(Notice::RewardPoints(rp));
         }
         self.sync_league_user();
@@ -1854,7 +1887,7 @@ impl Story {
     /// A Pick Up game won by a person: its Reward Points.
     pub fn win_pickup(&mut self, difficulty: u8) -> u32 {
         let rp = PICKUP_RP[usize::from(difficulty.min(2))];
-        self.reward_points += rp;
+        self.reward_points = self.reward_points.saturating_add(rp);
         self.pickup_wins = self.pickup_wins.saturating_add(1);
         rp
     }
@@ -1964,13 +1997,85 @@ impl Story {
     /// Drops whatever in a loaded save points past the disc's tables
     /// (`players` records, `teams` database teams, `moves` move rows), so a
     /// damaged or hand-edited save can't index out of them. Returns how
-    /// many things went.
+    /// many things went (or were clamped/cleared).
     pub fn sanitize(&mut self, players: usize, teams: usize, moves: usize) -> usize {
-        let before = self.crew.len()
-            + self.unlocked_players.len()
-            + self.unlocked_teams.len()
-            + self.ballers.len()
-            + self.teams.len();
+        fn dedup_preserve_order<T: Copy + PartialEq>(list: &mut Vec<T>) -> usize {
+            let before = list.len();
+            let mut seen = Vec::new();
+            list.retain(|item| {
+                let fresh = !seen.contains(item);
+                if fresh {
+                    seen.push(*item);
+                }
+                fresh
+            });
+            before - list.len()
+        }
+
+        fn sanitize_brackets(
+            brackets: &mut Vec<(u8, crate::bracket::Bracket)>,
+            teams: usize,
+        ) -> usize {
+            let before = brackets.len();
+            let mut seen = 0u32;
+            brackets.retain(|(ev, b)| {
+                let idx = usize::from(*ev);
+                if idx >= EVENTS.len() || seen & (1 << idx) != 0 || b.kind >= 5 {
+                    return false;
+                }
+                let rows_ok = b.rows.iter().all(|m| {
+                    let sides_ok = m.sides.iter().all(|side| match *side {
+                        crate::bracket::Entrant::Boss(t) => usize::from(t) < teams,
+                        _ => true,
+                    });
+                    let combined = m.wins[0] | m.wins[1];
+                    let expected = (1u16 << combined.count_ones()) - 1;
+                    sides_ok && (m.wins[0] & m.wins[1] == 0) && u16::from(combined) == expected
+                });
+                if rows_ok {
+                    seen |= 1 << idx;
+                }
+                rows_ok
+            });
+            before - brackets.len()
+        }
+
+        fn sanitize_league(
+            roster: &mut Vec<u16>,
+            league_team: &mut Option<u16>,
+            valid_teams: usize,
+            player: &impl Fn(&u16) -> bool,
+        ) -> usize {
+            let mut removed = 0;
+            if !roster.is_empty()
+                && (roster.len() != 3
+                    || roster.iter().any(|r| !player(r))
+                    || roster[0] == roster[1]
+                    || roster[0] == roster[2]
+                    || roster[1] == roster[2])
+            {
+                removed += roster.len();
+                roster.clear();
+            }
+            if league_team.is_some_and(|t| usize::from(t) >= valid_teams) {
+                *league_team = None;
+                removed += 1;
+            }
+            removed
+        }
+
+        let mut dropped = 0usize;
+
+        // Track invalid-slot ballers so legacy DP migrated to `BALLER_RECORDS + slot`
+        // can be returned to `development_points` instead of silently wiped.
+        let invalid_slot_records: Vec<u16> = self
+            .ballers
+            .iter()
+            .filter(|b| usize::from(b.slot) >= STAR_SLOTS)
+            .map(|b| b.record() as u16)
+            .collect();
+
+        let n = self.ballers.len();
         let mut slots = 0u32;
         self.ballers.retain(|b| {
             let fresh = usize::from(b.slot) < STAR_SLOTS && slots & (1 << b.slot) == 0;
@@ -1979,71 +2084,180 @@ impl Story {
             }
             fresh
         });
+        dropped += n - self.ballers.len();
+
         // Career stars past the disc's records exist once their baller does.
         let stars: Vec<u16> = self.ballers.iter().map(|b| b.record() as u16).collect();
-        self.sixth_men
-            .retain(|&(t, r)| usize::from(t) < LEAGUE_TEAMS && stars.contains(&r));
-        fn dedup_preserve_order(list: &mut Vec<u16>) {
-            let mut seen = Vec::new();
-            list.retain(|r| {
-                let fresh = !seen.contains(r);
-                seen.push(*r);
-                fresh
-            });
-        }
         let player = |r: &u16| usize::from(*r) < players || stars.contains(r);
+
+        // Sanitize created teams first so `valid_teams` reflects surviving created teams.
+        let n = self.teams.len();
+        self.teams.retain(|t| t.roster.iter().all(player));
+        self.teams.truncate(TEAM_SLOTS);
+        dropped += n - self.teams.len();
+        let valid_teams = teams.saturating_add(self.teams.len());
+
+        // Deduplicate sixth men by both team and player record.
+        let n = self.sixth_men.len();
+        let mut used_teams = 0u32;
+        let mut used_records = Vec::new();
+        self.sixth_men.retain(|&(t, r)| {
+            let ok = usize::from(t) < LEAGUE_TEAMS
+                && stars.contains(&r)
+                && used_teams & (1 << t) == 0
+                && !used_records.contains(&r);
+            if ok {
+                used_teams |= 1 << t;
+                used_records.push(r);
+            }
+            ok
+        });
+        dropped += n - self.sixth_men.len();
+
         for c in self.careers.iter_mut().flatten() {
+            let n = c.crew.len();
             c.crew.retain(player);
             dedup_preserve_order(&mut c.crew);
             c.crew.truncate(TEAM_SIZE);
+            dropped += n - c.crew.len();
+            dropped += sanitize_brackets(&mut c.brackets, teams);
         }
+
+        if let Some(a) = self.active
+            && (usize::from(a) >= CAREER_SLOTS || self.careers[usize::from(a)].is_none())
+        {
+            self.active = None;
+            dropped += 1;
+        }
+
+        let n = self.crew.len();
         self.crew.retain(player);
         dedup_preserve_order(&mut self.crew);
         self.crew.truncate(TEAM_SIZE);
+        dropped += n - self.crew.len();
+        dropped += sanitize_brackets(&mut self.brackets, teams);
+
+        let n = self.unlocked_players.len();
         self.unlocked_players.retain(player);
-        if self.league_roster.len() != 3
-            || self.league_roster.iter().any(|r| !player(r))
-            || self.league_roster[0] == self.league_roster[1]
-            || self.league_roster[0] == self.league_roster[2]
-            || self.league_roster[1] == self.league_roster[2]
-        {
-            self.league_roster.clear();
+        dedup_preserve_order(&mut self.unlocked_players);
+        dropped += n - self.unlocked_players.len();
+
+        let n = self.unlocked_teams.len();
+        self.unlocked_teams.retain(|&t| usize::from(t) < teams);
+        dedup_preserve_order(&mut self.unlocked_teams);
+        dropped += n - self.unlocked_teams.len();
+
+        dropped += dedup_preserve_order(&mut self.owned);
+
+        dropped += sanitize_league(
+            &mut self.league_roster,
+            &mut self.league_team,
+            valid_teams,
+            &player,
+        );
+        if let Some(unassigned) = &mut self.league_unassigned {
+            dropped += sanitize_league(
+                &mut unassigned.roster,
+                &mut unassigned.team,
+                valid_teams,
+                &player,
+            );
         }
         for user in &mut self.records.users {
-            if user.league.roster.len() != 3
-                || user.league.roster.iter().any(|r| !player(r))
-                || user.league.roster[0] == user.league.roster[1]
-                || user.league.roster[0] == user.league.roster[2]
-                || user.league.roster[1] == user.league.roster[2]
-            {
-                user.league.roster.clear();
+            dropped += sanitize_league(
+                &mut user.league.roster,
+                &mut user.league.team,
+                valid_teams,
+                &player,
+            );
+        }
+
+        // Recover any legacy DP mistakenly keyed on a dropped invalid-slot baller,
+        // drop invalid records, and merge duplicate entries.
+        let n = self.baller_points.len();
+        let mut merged_points: Vec<(u16, u32)> = Vec::new();
+        for &(r, pts) in &self.baller_points {
+            if !player(&r) {
+                if invalid_slot_records.contains(&r) {
+                    self.development_points = self.development_points.saturating_add(pts);
+                }
+                continue;
+            }
+            if let Some((_, existing)) = merged_points.iter_mut().find(|(k, _)| *k == r) {
+                *existing = existing.saturating_add(pts);
+            } else {
+                merged_points.push((r, pts));
             }
         }
-        self.baller_points.retain(|(r, _)| player(r));
-        self.unlocked_teams.retain(|&t| usize::from(t) < teams);
-        let mut dropped_moves = 0;
+        dropped += n - merged_points.len();
+        self.baller_points = merged_points;
+
         for b in &mut self.ballers {
+            let n = b.unlocked.len();
             b.unlocked.retain(|&m| usize::from(m) < moves);
+            dedup_preserve_order(&mut b.unlocked);
+            dropped += n - b.unlocked.len();
             for (kind, list) in b.moves.iter_mut().enumerate() {
                 let n = list.len();
+                let mut seen_moves = Vec::new();
                 for row in list.iter_mut() {
-                    if *row != EMPTY_MOVE_SLOT && usize::from(*row) >= moves {
+                    if *row == EMPTY_MOVE_SLOT {
+                        continue;
+                    }
+                    if usize::from(*row) >= moves || seen_moves.contains(row) {
                         *row = EMPTY_MOVE_SLOT;
-                        dropped_moves += 1;
+                        dropped += 1;
+                    } else {
+                        seen_moves.push(*row);
                     }
                 }
                 list.truncate(MOVE_SLOTS[kind]);
-                dropped_moves += n - list.len();
+                dropped += n - list.len();
+            }
+            if b.build > 5 {
+                b.build = 5;
+                dropped += 1;
+            }
+            if b.height_in != 0 && !(60..=92).contains(&b.height_in) {
+                b.height_in = b.height_in.clamp(60, 92);
+                dropped += 1;
+            }
+            if b.weight_lb != 0 && !(100..=350).contains(&b.weight_lb) {
+                b.weight_lb = b.weight_lb.clamp(100, 350);
+                dropped += 1;
+            }
+            if b.hair_style < -1 {
+                b.hair_style = -1;
+                dropped += 1;
+            }
+            if b.facial_hair_style < -1 {
+                b.facial_hair_style = -1;
+                dropped += 1;
+            }
+            if b.clothing > 8 && !(crate::cab::SPECIAL_OUTFIT..=81).contains(&b.clothing) {
+                b.clothing = crate::cab::OUTFITS[usize::from(b.build)][0];
+                dropped += 1;
+            }
+            if b.clothing_variant > 2 {
+                b.clothing_variant = 2;
+                dropped += 1;
+            }
+            if usize::from(b.shoes) >= crate::cab::SHOES.len() {
+                b.shoes = 0;
+                dropped += 1;
+            }
+            for skill in &mut b.skills {
+                if *skill > MAX_RATING as u8 {
+                    *skill = MAX_RATING as u8;
+                    dropped += 1;
+                }
+            }
+            if b.icon > 6 {
+                b.icon = 6;
+                dropped += 1;
             }
         }
-        self.teams.retain(|t| t.roster.iter().all(player));
-        self.teams.truncate(TEAM_SLOTS);
-        let after = self.crew.len()
-            + self.unlocked_players.len()
-            + self.unlocked_teams.len()
-            + self.ballers.len()
-            + self.teams.len();
-        before - after + dropped_moves
+        dropped
     }
 
     /// A player joins the recruit pool, and the street legends' team (29),
@@ -2166,10 +2380,11 @@ impl Story {
         out.extend_from_slice(&school.0.to_le_bytes());
         // Optional sections follow, each a tag and its data; older saves
         // simply end before them.
-        if !self.ballers.is_empty() {
+        let ballers: Vec<&CreatedBaller> = self.ballers.iter().take(STAR_SLOTS).collect();
+        if !ballers.is_empty() {
             out.extend_from_slice(b"BALR");
-            put32(&mut out, self.ballers.len() as u32);
-            for b in &self.ballers {
+            put32(&mut out, ballers.len() as u32);
+            for b in &ballers {
                 out.extend_from_slice(&[b.slot, u8::from(b.female), b.build, b.height_in]);
                 out.extend_from_slice(&b.weight_lb.to_le_bytes());
                 out.extend_from_slice(&[
@@ -2188,10 +2403,11 @@ impl Story {
                 }
             }
         }
-        if !self.teams.is_empty() {
+        let created_teams: Vec<&CreatedTeam> = self.teams.iter().take(TEAM_SLOTS).collect();
+        if !created_teams.is_empty() {
             out.extend_from_slice(b"TEAM");
-            put32(&mut out, self.teams.len() as u32);
-            for t in &self.teams {
+            put32(&mut out, created_teams.len() as u32);
+            for t in created_teams {
                 put_name(&mut out, &t.city);
                 put_name(&mut out, &t.name);
                 out.push(t.logo);
@@ -2212,17 +2428,27 @@ impl Story {
         if let Some(settings) = self.settings {
             section(&mut out, b"OPTS", settings.encode());
         }
-        if !self.brackets.is_empty() {
-            let mut body = vec![self.brackets.len() as u8];
-            for (ev, b) in &self.brackets {
-                body.push(*ev);
+        let mut brackets: Vec<(u8, &crate::bracket::Bracket)> = Vec::new();
+        for (ev, b) in &self.brackets {
+            if usize::from(*ev) < EVENTS.len() && !brackets.iter().any(|(e, _)| *e == *ev) {
+                brackets.push((*ev, b));
+            }
+        }
+        if !brackets.is_empty() {
+            let mut body = vec![brackets.len() as u8];
+            for (ev, b) in brackets {
+                body.push(ev);
                 b.encode(&mut body);
             }
             section(&mut out, b"BRKT", body);
         }
         // The careers (the one being played as it stands).
         if self.careers.iter().any(Option::is_some) || self.active.is_some() {
-            let mut body = vec![self.active.unwrap_or(0xff)];
+            let active = self
+                .active
+                .filter(|&a| usize::from(a) < CAREER_SLOTS)
+                .unwrap_or(0xff);
+            let mut body = vec![active];
             for slot in 0..CAREER_SLOTS {
                 match self.career_at(slot) {
                     Some(c) => {
@@ -2244,9 +2470,9 @@ impl Story {
             section(&mut out, b"MILE", body);
         }
         // The moves each baller has unlocked.
-        let unlocked: Vec<&CreatedBaller> = self
-            .ballers
+        let unlocked: Vec<&CreatedBaller> = ballers
             .iter()
+            .copied()
             .filter(|b| !b.unlocked.is_empty())
             .collect();
         if !unlocked.is_empty() {
@@ -2260,9 +2486,9 @@ impl Story {
             section(&mut out, b"UNLK", body);
         }
         // The ballers' moves, after the sections older versions know.
-        let with_moves: Vec<&CreatedBaller> = self
-            .ballers
+        let with_moves: Vec<&CreatedBaller> = ballers
             .iter()
+            .copied()
             .filter(|b| b.moves.iter().any(|m| !m.is_empty()))
             .collect();
         if !with_moves.is_empty() {
@@ -2277,16 +2503,28 @@ impl Story {
                 }
             }
         }
-        if !self.baller_points.is_empty() {
+        let mut dpts: Vec<(u16, u32)> = Vec::new();
+        for &(record, points) in &self.baller_points {
+            if let Some((_, existing)) = dpts.iter_mut().find(|(r, _)| *r == record) {
+                *existing = existing.saturating_add(points);
+            } else if dpts.len() < 4096 {
+                dpts.push((record, points));
+            }
+        }
+        if !dpts.is_empty() {
             let mut body = Vec::new();
-            put32(&mut body, self.baller_points.len() as u32);
-            for &(record, points) in &self.baller_points {
+            put32(&mut body, dpts.len() as u32);
+            for (record, points) in dpts {
                 body.extend_from_slice(&record.to_le_bytes());
                 put32(&mut body, points);
             }
             section(&mut out, b"DPTS", body);
         }
-        if !league.roster.is_empty() {
+        if league.roster.len() == 3
+            && league.roster[0] != league.roster[1]
+            && league.roster[0] != league.roster[2]
+            && league.roster[1] != league.roster[2]
+        {
             let body = league.roster.iter().flat_map(|r| r.to_le_bytes()).collect();
             section(&mut out, &LEAGUE_ROSTER, body);
         }
@@ -2300,7 +2538,7 @@ impl Story {
         nickname_row.extend_from_slice(&self.nickname_id.to_le_bytes());
         section(&mut out, b"NKRW", nickname_row);
         let pending_mask = (0..CAREER_SLOTS).fold(0u16, |mask, slot| {
-            let pending = if self.active == Some(slot as u8) {
+            let pending = if self.active.map(usize::from) == Some(slot) {
                 self.nickname_pending
             } else {
                 self.careers[slot]
@@ -2316,9 +2554,9 @@ impl Story {
         }
         // What each baller has bought to wear (`cab::Wardrobe`); written
         // last, so a build that does not know it keeps everything before.
-        if !self.ballers.is_empty() {
-            let mut body = vec![self.ballers.len() as u8];
-            for b in &self.ballers {
+        if !ballers.is_empty() {
+            let mut body = vec![ballers.len() as u8];
+            for b in &ballers {
                 body.push(b.slot);
                 let w = &b.wardrobe;
                 for word in [w.outfits, w.colours, w.shoes] {
@@ -2343,17 +2581,24 @@ impl Story {
             section(&mut out, b"CTEM", body);
         }
         // The ballers' icons, past the careers' teams.
-        if self.ballers.iter().any(|b| b.icon != 0) {
-            let mut body = vec![self.ballers.len() as u8];
-            for b in &self.ballers {
+        if ballers.iter().any(|b| b.icon != 0) {
+            let mut body = vec![ballers.len() as u8];
+            for b in &ballers {
                 body.extend_from_slice(&[b.slot, b.icon]);
             }
             section(&mut out, b"BICN", body);
         }
         // The league teams' sixth men, past the icons.
-        if !self.sixth_men.is_empty() {
-            let mut body = vec![self.sixth_men.len() as u8];
-            for &(team, record) in &self.sixth_men {
+        let sixth_men: Vec<(u16, u16)> = self
+            .sixth_men
+            .iter()
+            .copied()
+            .filter(|&(team, _)| usize::from(team) < LEAGUE_TEAMS)
+            .take(LEAGUE_TEAMS)
+            .collect();
+        if !sixth_men.is_empty() {
+            let mut body = vec![sixth_men.len() as u8];
+            for (team, record) in sixth_men {
                 body.push(team as u8);
                 body.extend_from_slice(&record.to_le_bytes());
             }
@@ -2366,8 +2611,9 @@ impl Story {
     /// buffer is a `None` (the caller starts fresh).
     pub fn read(data: &[u8]) -> Option<Self> {
         let take = |at: &mut usize, n: usize| -> Option<&[u8]> {
-            let out = data.get(*at..*at + n)?;
-            *at += n;
+            let end = (*at).checked_add(n)?;
+            let out = data.get(*at..end)?;
+            *at = end;
             Some(out)
         };
         let get32 = |at: &mut usize| -> Option<u32> {
@@ -2402,7 +2648,7 @@ impl Story {
         s.region_cleared = take(&mut at, 1)?[0];
         s.nickname = take(&mut at, 1)?[0] != 0;
         s.league_rewarded = take(&mut at, 1)?[0] != 0;
-        at += 1;
+        take(&mut at, 1)?;
         let teams = get32(&mut at)? as usize;
         if teams > 1024 {
             return None;
@@ -2507,6 +2753,7 @@ impl Story {
                     if n > 4096 || length != 4 + n * 6 {
                         return None;
                     }
+                    s.baller_points.clear();
                     for entry in body[4..].as_chunks::<6>().0 {
                         let record = u16::from_le_bytes(entry[..2].try_into().ok()?);
                         if s.baller_points.iter().any(|(r, _)| *r == record) {
@@ -2521,6 +2768,7 @@ impl Story {
                     if n > STAR_SLOTS {
                         return None;
                     }
+                    s.ballers.clear();
                     for _ in 0..n {
                         let head = take(&mut at, 4)?;
                         let weight = u16::from_le_bytes(take(&mut at, 2)?.try_into().unwrap());
@@ -2560,6 +2808,7 @@ impl Story {
                     if n > TEAM_SLOTS {
                         return None;
                     }
+                    s.teams.clear();
                     for _ in 0..n {
                         let mut name = || -> Option<String> {
                             let len = usize::from(take(&mut at, 1)?[0]);
@@ -2593,6 +2842,8 @@ impl Story {
                     } else if tag == b"CARS" {
                         let active = *body.first()?;
                         let mut rest = &body[1..];
+                        s.careers = Default::default();
+                        s.active = None;
                         for slot in 0..CAREER_SLOTS {
                             let present = *rest.first()?;
                             rest = &rest[1..];
@@ -2609,6 +2860,7 @@ impl Story {
                         }
                         had_careers = true;
                     } else if tag == b"UNLK" {
+                        pending_unlocked.clear();
                         let count = usize::from(*body.first()?);
                         let mut rest = &body[1..];
                         for _ in 0..count {
@@ -2622,11 +2874,17 @@ impl Story {
                     } else if tag == b"OPTS" {
                         s.settings = Some(crate::records::Settings::decode(body)?);
                     } else {
+                        s.brackets.clear();
                         let count = usize::from(*body.first()?);
+                        if count > EVENTS.len() {
+                            return None;
+                        }
                         let mut rest = &body[1..];
                         for _ in 0..count {
                             let ev = *rest.first()?;
-                            if usize::from(ev) >= EVENTS.len() {
+                            if usize::from(ev) >= EVENTS.len()
+                                || s.brackets.iter().any(|(e, _)| *e == ev)
+                            {
                                 return None;
                             }
                             let (b, used) = crate::bracket::Bracket::decode(&rest[1..])?;
@@ -2682,6 +2940,7 @@ impl Story {
                 b"CTEM" => {
                     let n = get32(&mut at)? as usize;
                     let body = take(&mut at, n)?;
+                    crew_teams.clear();
                     let count = usize::from(*body.first()?);
                     let mut rest = &body[1..];
                     let name = |rest: &mut &[u8]| -> Option<String> {
@@ -2759,7 +3018,7 @@ impl Story {
             }
         }
         for (slot, team) in crew_teams {
-            if s.active == Some(slot as u8) {
+            if s.active.map(usize::from) == Some(slot) {
                 s.crew_team = team.clone();
             }
             if let Some(Some(c)) = s.careers.get_mut(slot) {
@@ -2827,14 +3086,15 @@ impl Story {
             s.active = Some(0);
         }
         // An older shared pool belonged to its current career's baller.
-        // Without a career, choose the first saved baller deterministically.
+        // Without a career, choose the first valid saved baller deterministically.
         if s.baller_points.is_empty()
             && s.development_points > 0
-            && let Some(record) = s
-                .crew
-                .first()
-                .copied()
-                .or_else(|| s.ballers.first().map(|b| b.record() as u16))
+            && let Some(record) = s.crew.first().copied().or_else(|| {
+                s.ballers
+                    .iter()
+                    .find(|b| usize::from(b.slot) < STAR_SLOTS)
+                    .map(|b| b.record() as u16)
+            })
         {
             s.credit_baller(record, 0);
         }
@@ -2921,7 +3181,7 @@ impl TakeFrom for [i16; 9] {
 
 /// Every progress point an event can hold, for the menus.
 pub fn event_target(ev: usize) -> i32 {
-    i32::from(EVENTS[ev].target).max(0)
+    EVENTS.get(ev).map_or(0, |e| i32::from(e.target).max(0))
 }
 
 /// The tables and their consumers against the shipped program.
@@ -4399,5 +4659,227 @@ mod tests {
         assert!(b.assign(2, None, 55));
         assert_eq!(b.moves[2][0], 55);
         assert_eq!(b.moves[2][10], 54);
+    }
+
+    #[test]
+    fn story_read_replaces_duplicate_sections_clears_active_on_repeated_cars_and_bounds_take() {
+        // Duplicate BALR, TEAM, BRKT sections replace instead of accumulating.
+        let mut s = Story::default();
+        s.ballers.push(CreatedBaller {
+            slot: 0,
+            first_name: "FIRST".into(),
+            ..Default::default()
+        });
+        s.teams.push(CreatedTeam {
+            name: "T1".into(),
+            roster: [1, 2, 3, 4, 5],
+            ..Default::default()
+        });
+        s.brackets
+            .push((2, crate::bracket::Bracket::new(0, Some(40), 1)));
+        let base_bytes = s.write();
+
+        // Append duplicate BALR, TEAM, BRKT sections with different single entries.
+        let mut dup = base_bytes.clone();
+        // Second BALR with slot 1 ("SECOND")
+        let mut s2 = Story::default();
+        s2.ballers.push(CreatedBaller {
+            slot: 1,
+            first_name: "SECOND".into(),
+            ..Default::default()
+        });
+        let b2 = s2.write();
+        let balr_at = b2.windows(4).position(|w| w == b"BALR").unwrap();
+        let balr_end = b2.windows(4).position(|w| w == LEAGUE_BOSSES).unwrap();
+        dup.extend_from_slice(&b2[balr_at..balr_end]);
+        let parsed = Story::read(&dup).expect("duplicate BALR replaces");
+        assert_eq!(parsed.ballers.len(), 1);
+        assert_eq!(parsed.ballers[0].slot, 1);
+        assert_eq!(parsed.ballers[0].first_name, "SECOND");
+
+        // Repeated CARS with active = 0xff clears s.active and empties prior slots.
+        let mut with_career = Story::default();
+        assert!(with_career.start_career(0, 234));
+        let mut cars_bytes = with_career.write();
+        let mut cars2 = vec![0xffu8];
+        cars2.extend(std::iter::repeat_n(0u8, CAREER_SLOTS));
+        cars_bytes.extend_from_slice(b"CARS");
+        cars_bytes.extend_from_slice(&(cars2.len() as u32).to_le_bytes());
+        cars_bytes.extend_from_slice(&cars2);
+        let parsed = Story::read(&cars_bytes).expect("repeated CARS reads");
+        assert_eq!(parsed.active, None);
+        assert!(parsed.careers.iter().all(Option::is_none));
+
+        // Duplicate event inside Career::decode is rejected.
+        let mut bad_career = Vec::new();
+        Career::default().encode(&mut bad_career);
+        // Replace final bracket count byte (0) with 2 duplicate brackets for ev 2.
+        *bad_career.last_mut().unwrap() = 2;
+        let br = crate::bracket::Bracket::new(0, None, 1);
+        for _ in 0..2 {
+            bad_career.push(2);
+            br.encode(&mut bad_career);
+        }
+        assert!(Career::decode(&bad_career).is_none());
+
+        // Truncated right after league_rewarded (missing reserved byte at :2405) returns None.
+        let minimal = Story::default().write();
+        let short_cut = 4 + 4 + 4 * 5 + EVENTS.len() + 2 + 4 + SKILLS.len() * 2 + 4 + 4 + 8 + 3;
+        assert!(Story::read(&minimal[..short_cut]).is_none());
+    }
+
+    #[test]
+    fn write_caps_lengths_and_team_and_skips_bad_lge3_roster() {
+        let mut s = Story {
+            league_roster: vec![1, 2], // invalid length != 3 must not emit broken LGE3
+            sixth_men: vec![(300, 234), (5, 235)],
+            ..Default::default()
+        };
+        for ev in 0..30u8 {
+            s.brackets
+                .push((ev, crate::bracket::Bracket::new(0, None, u32::from(ev))));
+        }
+        let bytes = s.write();
+        let back = Story::read(&bytes).expect("written save must always decode cleanly");
+        assert!(back.league_roster.is_empty());
+        assert_eq!(back.sixth_men, vec![(5, 235)]);
+        assert_eq!(back.brackets.len(), EVENTS.len());
+    }
+
+    #[test]
+    fn sanitize_covers_unassigned_active_dedup_clamps_counts_and_legacy_dp() {
+        // Legacy DP migration skips invalid ballers[0].slot >= STAR_SLOTS.
+        let legacy = Story {
+            development_points: 500,
+            ballers: vec![
+                CreatedBaller {
+                    slot: STAR_SLOTS as u8,
+                    ..Default::default()
+                },
+                CreatedBaller {
+                    slot: 2,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut loaded = Story::read(&legacy.write()).expect("legacy reads");
+        assert_eq!(loaded.points_for(236), 500);
+        loaded.sanitize(240, 49, 93);
+        assert_eq!(loaded.points_for(236), 500);
+
+        // Even if DP was keyed to an invalid baller slot directly, sanitize recovers it.
+        let mut s = Story {
+            active: Some(3), // careers[3] is None -> invalid
+            sixth_men: vec![(5, 235), (5, 236), (6, 235)],
+            unlocked_players: vec![10, 10],
+            unlocked_teams: vec![5, 5],
+            owned: vec![3, 3],
+            baller_points: vec![(234 + STAR_SLOTS as u16, 400), (235, 100), (235, 50)],
+            league_team: Some(999),
+            league_unassigned: Some(crate::records::LeagueProgress {
+                roster: vec![1, 1, 2],
+                team: Some(999),
+                ..Default::default()
+            }),
+            brackets: vec![
+                (2, crate::bracket::Bracket::new(0, Some(999), 1)),
+                (99, crate::bracket::Bracket::new(0, None, 1)),
+            ],
+            ballers: vec![
+                CreatedBaller {
+                    slot: STAR_SLOTS as u8,
+                    ..Default::default()
+                },
+                CreatedBaller {
+                    slot: 1,
+                    build: 9,
+                    height_in: 120,
+                    weight_lb: 500,
+                    hair_style: -5,
+                    facial_hair_style: -5,
+                    clothing: 200,
+                    clothing_variant: 9,
+                    shoes: 99,
+                    skills: [120, 0, 0, 0, 0, 0, 0],
+                    icon: 99,
+                    ..Default::default()
+                },
+                CreatedBaller {
+                    slot: 2,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let dropped = s.sanitize(240, 49, 93);
+        assert!(dropped > 0);
+        assert_eq!(s.active, None);
+        assert_eq!(s.sixth_men, vec![(5, 235)]);
+        assert_eq!(s.unlocked_players, vec![10]);
+        assert_eq!(s.unlocked_teams, vec![5]);
+        assert_eq!(s.owned, vec![3]);
+        assert_eq!(s.league_team, None);
+        let u = s.league_unassigned.as_ref().unwrap();
+        assert!(u.roster.is_empty() && u.team.is_none());
+        assert!(s.brackets.is_empty());
+        assert_eq!(s.development_points, 400);
+        assert_eq!(s.baller_points, vec![(235, 150)]);
+        let b = &s.ballers[0];
+        assert_eq!(b.build, 5);
+        assert_eq!(b.height_in, 92);
+        assert_eq!(b.weight_lb, 350);
+        assert_eq!(b.hair_style, -1);
+        assert_eq!(b.facial_hair_style, -1);
+        assert_eq!(b.clothing_variant, 2);
+        assert_eq!(b.shoes, 0);
+        assert_eq!(b.skills[0], 99);
+        assert_eq!(b.icon, 6);
+        assert_eq!(s.sanitize(240, 49, 93), 0);
+    }
+
+    #[test]
+    fn career_at_start_league_region_saturation_and_event_bounds_are_safe() {
+        let mut s = Story::default();
+        assert!(s.start_career(0, 234));
+        assert!(s.career_at(0).is_some());
+        assert!(s.career_at(256).is_none());
+        assert!(s.career_at(CAREER_SLOTS).is_none());
+
+        // start_league_region must not erase a recorded league_lost bit when native_flags is None.
+        let mut loss_story = Story {
+            league_lost: 1 << 2,
+            league_native_flags: None,
+            ..Default::default()
+        };
+        loss_story.start_league_region(2);
+        assert_ne!(loss_story.league_lost & (1 << 2), 0);
+        assert_eq!(loss_story.league_native_flags.unwrap() & 0x40, 0);
+
+        // Saturating arithmetic on reward_points, games, wins, losses.
+        let mut sat = Story {
+            reward_points: u32::MAX - 10,
+            games: u32::MAX - 1,
+            wins: u32::MAX,
+            losses: u32::MAX,
+            ..Default::default()
+        };
+        sat.win_pickup(2);
+        assert_eq!(sat.reward_points, u32::MAX);
+        sat.play(0, &outcome(true, 0, 0));
+        assert_eq!((sat.games, sat.wins), (u32::MAX, u32::MAX));
+        sat.play(0, &outcome(false, 0, 0));
+        assert_eq!((sat.games, sat.losses), (u32::MAX, u32::MAX));
+
+        // Out-of-bounds event indices never panic in public helpers.
+        let oob = EVENTS.len() + 5;
+        let _ = event_rules(oob, &crate::Rules::default());
+        assert_eq!(kind_word(oob), (19, "Pick Up"));
+        assert!(!s.visible(oob));
+        assert!(!s.open(oob));
+        assert!(!s.cleared(oob));
+        let _ = s.tournament(oob);
+        assert!(s.play(oob, &outcome(true, 0, 0)).is_empty());
+        assert_eq!(event_target(oob), 0);
     }
 }

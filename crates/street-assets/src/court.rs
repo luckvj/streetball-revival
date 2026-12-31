@@ -17,7 +17,7 @@ use crate::{Error, Result, big::Big, eagl, iso::Iso, ssh};
 /// Archive with the textures and models every court shares.
 const SHARED: &str = "/XF/XF000003";
 /// Sheets the game loads from [`SHARED`] alongside a court's own.
-const SHARED_SHEETS: &[&str] = &["flare.ssh"];
+const SHARED_SHEETS: &[&str] = &["flare.ssh", "net.ssh"];
 
 /// Where the game puts a model, relative to the court's origin.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -265,4 +265,15 @@ fn add_sheet(court: &mut Court, name: &str, data: &[u8], replace: bool) -> Resul
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_sheets_include_flare_and_net() {
+        assert!(SHARED_SHEETS.contains(&"flare.ssh"));
+        assert!(SHARED_SHEETS.contains(&"net.ssh"));
+    }
 }

@@ -4,6 +4,9 @@
 use crate::{Action, BallState, Basket, Event, Goal, Phase, World, ball::Via};
 
 const LIMIT: f32 = 1_000_000.0;
+const MAX_ACTION_TICK: u16 = 4096;
+const MAX_SIGNED_TICK: i32 = i32::MAX / 4;
+const MAX_GUARD_TICK: i64 = i64::MAX / 4;
 type Result = std::result::Result<(), String>;
 
 fn require(ok: bool, field: &str) -> Result {
@@ -233,14 +236,14 @@ impl World {
             events,
             give_and_go,
             fresh_take: _,
-            recover_count: _,
+            recover_count,
             dribble_armed: _,
             rims,
             rim_rigs,
             windup,
             pass_flight: _,
             catch,
-            pass_tail: _,
+            pass_tail,
             contact_phase: _,
             turbo_releases,
             rng: _,
@@ -252,8 +255,8 @@ impl World {
             combo,
             assist,
             pump_fake_watch,
-            pump_fake_left: _,
-            pump_fake_shot: _,
+            pump_fake_left,
+            pump_fake_shot,
             clock,
             lesson: _,
             lesson_page: _,
@@ -488,7 +491,8 @@ impl World {
         for s in &combo.ring.slots {
             require(s.class == -1 || (0..=63).contains(&s.class), "combo class")?;
             require((-1..=63).contains(&s.extra), "combo extra")?;
-            require(s.span >= 0, "combo span")?;
+            require((0..=MAX_SIGNED_TICK).contains(&s.tick), "combo tick")?;
+            require((0..=MAX_SIGNED_TICK).contains(&s.span), "combo span")?;
         }
         require(combo.side <= 1, "combo side")?;
         require(
@@ -500,6 +504,26 @@ impl World {
             require(*p < players.len(), "assister")?;
         }
         require(pump_fake_watch.len() == players.len(), "pump fake watch")?;
+        require(
+            (0..=MAX_SIGNED_TICK).contains(pump_fake_left),
+            "pump fake left",
+        )?;
+        require(
+            (0..=MAX_SIGNED_TICK).contains(pump_fake_shot),
+            "pump fake shot",
+        )?;
+        require(
+            (0..=4 * crate::TICK_HZ as i32).contains(recover_count),
+            "recover count",
+        )?;
+        if let Some(t) = pass_tail {
+            require(t.player < players.len(), "pass tail player")?;
+            floats(&[t.frame], "pass tail frame")?;
+            require(
+                t.frame >= 0.0 && t.tick <= *tick && t.tick <= i64::MAX as u64 / 2,
+                "pass tail timing",
+            )?;
+        }
         require((-1..=1).contains(&clock.side), "shot clock side")?;
         require(
             stats.players.len() <= 64 && stats.on_court.len() <= 64,
@@ -593,7 +617,7 @@ impl World {
                 trick_held,
                 course,
                 wanted,
-                guard: _,
+                guard,
                 gait: _,
                 action,
                 action_buttons: _,
@@ -651,6 +675,13 @@ impl World {
                 check_held(&s.held, "channel start held")?;
             }
             floats(&[*course, *wanted], "player course")?;
+            require(
+                (-1..=MAX_GUARD_TICK).contains(&guard.entered)
+                    && (-1..=MAX_GUARD_TICK).contains(&guard.left)
+                    && (0..=MAX_GUARD_TICK).contains(&guard.jog_back)
+                    && (0..=MAX_GUARD_TICK).contains(&guard.other),
+                "guard clocks",
+            )?;
             require(*face_wait >= 0, "face time")?;
             require(
                 partner.is_none_or(|k| usize::from(k) < players.len())
@@ -660,13 +691,29 @@ impl World {
             require(
                 usize::from(look.situation) < crate::look::SITUATIONS.len()
                     && usize::from(look.target) < crate::look::TARGETS.len()
-                    && look.timer >= -1,
+                    && look.timer >= -1
+                    && look
+                        .last_holder
+                        .is_none_or(|k| usize::from(k) < players.len()),
                 "head look",
             )?;
+            match look.aim {
+                crate::look::Aim::Actor(k) => {
+                    require(usize::from(k) < players.len(), "head look actor")?;
+                }
+                crate::look::Aim::Point(pt) => floats(&pt, "head look point")?,
+                crate::look::Aim::Clear
+                | crate::look::Aim::Ball { .. }
+                | crate::look::Aim::Guard
+                | crate::look::Aim::Camera => {}
+            }
             if let Some(s) = stand {
                 let script = crate::stand::STAND_SCRIPTS.get(usize::from(s.script));
                 require(script.is_some(), "stand script")?;
                 script_clock(&s.run, script.map_or(0, |c| c.steps.len()))?;
+                if let Some((_, time)) = s.from {
+                    floats(&[time], "stand clip frame")?;
+                }
                 floats(&s.coast, "stand coast")?;
                 if let Some((_, at)) = s.plant {
                     floats(&at, "stand plant")?;
@@ -764,6 +811,9 @@ impl World {
                 "player gait channel",
             )?;
             floats(&gait_channel.motion, "player gait channel motion")?;
+            if let Some((_, time)) = gait_channel.blend_from {
+                floats(&[time], "player gait blend frame")?;
+            }
             check_held(&gait_channel.blend_held, "player gait blend held")?;
             if let Some(share) = gait_channel.share {
                 floats(&[share.frame], "player gait share frame")?;
@@ -839,10 +889,11 @@ impl World {
                     )?;
                 }
                 Action::None | Action::Stealing { .. } | Action::Jumping { .. } => {}
-                Action::Dive { script, .. } => {
+                Action::Dive { script, tick } => {
                     require(
-                        usize::from(script) < crate::timing::DIVE_SCRIPTS.len(),
-                        "dive script",
+                        usize::from(script) < crate::timing::DIVE_SCRIPTS.len()
+                            && tick <= MAX_ACTION_TICK,
+                        "dive script and tick",
                     )?;
                 }
                 Action::Scoop { play } => {
@@ -876,23 +927,27 @@ impl World {
                         floats(&[time], "rebound jump clip")?;
                     }
                 }
-                Action::PumpFake { script, .. } => {
+                Action::PumpFake { script, tick, .. } => {
                     require(
-                        usize::from(script) < crate::timing::SHOT_SCRIPTS.len(),
-                        "pump fake script",
+                        usize::from(script) < crate::timing::SHOT_SCRIPTS.len()
+                            && tick <= MAX_ACTION_TICK,
+                        "pump fake script and tick",
                     )?;
                 }
-                Action::Passing { row, .. } => {
+                Action::Passing { row, tick, .. } => {
                     require(
-                        row == crate::timing::NO_PASS_ROW
-                            || usize::from(row) < crate::timing::PASS_ROWS.len(),
-                        "passing row",
+                        (row == crate::timing::NO_PASS_ROW
+                            || usize::from(row) < crate::timing::PASS_ROWS.len())
+                            && tick <= MAX_ACTION_TICK,
+                        "passing row and tick",
                     )?;
                 }
                 Action::Shooting {
                     hoop: h,
                     gamebreaker,
+                    tick,
                     script,
+                    landed,
                     ..
                 } => {
                     hoop(h)?;
@@ -901,11 +956,16 @@ impl World {
                         usize::from(script) < crate::timing::SHOT_SCRIPTS.len(),
                         "shooting script",
                     )?;
+                    require(
+                        tick <= MAX_ACTION_TICK && (landed == 0 || tick >= landed),
+                        "shooting tick/landing",
+                    )?;
                 }
                 Action::Dunking {
                     hoop: h,
                     from,
                     to,
+                    tick,
                     row,
                     ..
                 }
@@ -913,6 +973,7 @@ impl World {
                     hoop: h,
                     from,
                     to,
+                    tick,
                     row,
                     ..
                 } => {
@@ -923,6 +984,7 @@ impl World {
                         row == crate::timing::NO_MOVE_ROW || crate::timing::move_row(row).is_some(),
                         "move row",
                     )?;
+                    require(tick <= MAX_ACTION_TICK, "dunk/layup tick")?;
                 }
                 Action::Trick { id, play } => {
                     require(
@@ -937,6 +999,11 @@ impl World {
                             .get(usize::from(id.slot))
                             .copied();
                         require(configured == Some(id), "latched trick slot identity")?;
+                    } else {
+                        require(
+                            id.equipped_row.is_none_or(|row| row < u8::MAX),
+                            "drawn trick equipped row",
+                        )?;
                     }
                     script_clock(
                         &play.run,
@@ -1304,9 +1371,12 @@ impl World {
                     player(p)?;
                     player(q)?;
                 }
+                Event::Dribble { holder: p, speed } => {
+                    player(p)?;
+                    require(speed.is_finite() && speed >= 0.0, "dribble speed")?;
+                }
                 Event::Catch { player: p }
                 | Event::Pickup { player: p }
-                | Event::Dribble { holder: p, .. }
                 | Event::SlamShake { player: p }
                 | Event::Take { player: p }
                 | Event::RimBump { player: p }
@@ -1928,5 +1998,209 @@ mod tests {
             w.validate().unwrap();
             assert_eq!(World::from_snapshot(&w.to_snapshot()).unwrap(), w);
         }
+    }
+
+    #[test]
+    fn validation_rejects_bad_action_ticks_clocks_pass_tail_look_and_dribble_speed() {
+        let bad: [fn(&mut World); 23] = [
+            // Shooting tick overflow and tick < landed underflow
+            |w| {
+                w.players[0].action = Action::Shooting {
+                    hoop: 0,
+                    elapsed: 0.0,
+                    gamebreaker: 0,
+                    fade: false,
+                    tick: u16::MAX,
+                    script: 0,
+                    release: 30,
+                    check: 15,
+                    end: 40,
+                    gate: 26,
+                    latest: 47,
+                    stall: 0,
+                    landed: 0,
+                }
+            },
+            |w| {
+                w.players[0].action = Action::Shooting {
+                    hoop: 0,
+                    elapsed: 0.0,
+                    gamebreaker: 0,
+                    fade: false,
+                    tick: 20,
+                    script: 0,
+                    release: 30,
+                    check: 15,
+                    end: 40,
+                    gate: 26,
+                    latest: 47,
+                    stall: 0,
+                    landed: 25,
+                }
+            },
+            |w| {
+                w.players[0].action = Action::Dunking {
+                    hoop: 0,
+                    elapsed: 0.0,
+                    from: [0.0; 2],
+                    to: [0.0; 2],
+                    style: crate::player::DunkStyle::Normal,
+                    layup: false,
+                    tick: u16::MAX,
+                    release: 20,
+                    end: 30,
+                    row: crate::timing::NO_MOVE_ROW,
+                    hang: None,
+                }
+            },
+            |w| {
+                w.players[0].action = Action::Layup {
+                    hoop: 0,
+                    elapsed: 0.0,
+                    from: [0.0; 2],
+                    to: [0.0; 2],
+                    tick: u16::MAX,
+                    release: 20,
+                    end: 30,
+                    row: crate::timing::NO_MOVE_ROW,
+                }
+            },
+            |w| {
+                w.players[0].action = Action::PumpFake {
+                    elapsed: 0.0,
+                    script: 0,
+                    tick: u16::MAX,
+                }
+            },
+            |w| {
+                w.players[0].action = Action::Passing {
+                    elapsed: 0.0,
+                    row: crate::timing::NO_PASS_ROW,
+                    tick: u16::MAX,
+                }
+            },
+            |w| {
+                w.players[0].action = Action::Trick {
+                    id: crate::TrickIdentity {
+                        slot: crate::trick::DRAWN,
+                        script: 0,
+                        level: 1,
+                        equipped_row: Some(u8::MAX),
+                    },
+                    play: crate::trick::Play::new(0, false, 0),
+                }
+            },
+            // Signed clock/counter bounds
+            |w| w.players[0].guard.entered = i64::MIN,
+            |w| w.players[0].guard.left = i64::MAX,
+            |w| w.players[0].guard.jog_back = -1,
+            |w| w.players[0].guard.other = i64::MAX,
+            |w| w.pump_fake_left = i32::MIN,
+            |w| w.pump_fake_shot = i32::MAX,
+            |w| w.recover_count = i32::MAX,
+            |w| w.combo.ring.slots[5].tick = i32::MAX,
+            |w| w.combo.ring.slots[5].span = i32::MAX,
+            // pass_tail player, frame, and tick
+            |w| {
+                w.pass_tail = Some(crate::PassTail {
+                    player: 9,
+                    record: 0,
+                    frame: 0.0,
+                    tick: 0,
+                    length: 5,
+                })
+            },
+            |w| {
+                w.pass_tail = Some(crate::PassTail {
+                    player: 0,
+                    record: 0,
+                    frame: f32::NAN,
+                    tick: 0,
+                    length: 5,
+                })
+            },
+            |w| {
+                w.pass_tail = Some(crate::PassTail {
+                    player: 0,
+                    record: 0,
+                    frame: 1.0,
+                    tick: u64::MAX,
+                    length: 5,
+                })
+            },
+            // gait_channel.blend_from, stand.from, look.aim, look.last_holder
+            |w| w.players[0].gait_channel.blend_from = Some((0, f32::NAN)),
+            |w| {
+                w.players[0].stand = Some(crate::stand::Standing {
+                    script: 0,
+                    run: crate::trick::Run::new(false, 0),
+                    from: Some((0, f32::INFINITY)),
+                    plant: None,
+                    coast: [0.0; 2],
+                    held: None,
+                    base: None,
+                })
+            },
+            |w| w.players[0].look.aim = crate::look::Aim::Point([f32::NAN, 0.0, 0.0]),
+            |w| {
+                w.events.push(Event::Dribble {
+                    holder: 0,
+                    speed: -1.0,
+                })
+            },
+        ];
+        for (idx, mutate) in bad.into_iter().enumerate() {
+            let mut w = world();
+            mutate(&mut w);
+            assert!(w.validate().is_err(), "case {idx} should fail validation");
+        }
+
+        // Also check Aim::Actor, look.last_holder, and NaN dribble speed.
+        for mutate in [
+            |w: &mut World| w.players[0].look.aim = crate::look::Aim::Actor(2),
+            |w: &mut World| w.players[0].look.last_holder = Some(2),
+            |w: &mut World| {
+                w.events.push(Event::Dribble {
+                    holder: 0,
+                    speed: f32::NAN,
+                })
+            },
+        ] {
+            let mut w = world();
+            mutate(&mut w);
+            assert!(w.validate().is_err());
+        }
+
+        // Legal DRAWN trick with equipped_row < 255 and legal landed shooting tick pass.
+        let mut ok = world();
+        ok.players[0].action = Action::Shooting {
+            hoop: 0,
+            elapsed: 0.5,
+            gamebreaker: 0,
+            fade: false,
+            tick: 45,
+            script: 0,
+            release: 30,
+            check: 15,
+            end: 40,
+            gate: 26,
+            latest: 47,
+            stall: 0,
+            landed: 42,
+        };
+        ok.players[1].action = Action::Trick {
+            id: crate::TrickIdentity {
+                slot: crate::trick::DRAWN,
+                script: 0,
+                level: 1,
+                equipped_row: Some(60),
+            },
+            play: crate::trick::Play::new(0, false, 0),
+        };
+        ok.events.push(Event::Dribble {
+            holder: 0,
+            speed: 3.5,
+        });
+        assert_eq!(ok.validate(), Ok(()));
     }
 }
