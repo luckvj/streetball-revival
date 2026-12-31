@@ -318,7 +318,8 @@ impl RowShake {
     /// One update's drop (raw `0x2f8a3c..`): the count goes down first, and
     /// its last update leaves the height alone.
     fn next(&mut self) -> f32 {
-        if self.left == 0 {
+        if self.left == 0 || self.updates == 0 || !self.amplitude.is_finite() {
+            self.left = 0;
             return 0.0;
         }
         self.left -= 1;
@@ -335,6 +336,9 @@ impl RowShake {
 /// turn (`cvt.w.s` of `x * 2/pi +- 0.5`, taken as truncation), then the
 /// single-precision sine or cosine polynomial.
 fn native_sin(mut x: f32) -> f32 {
+    if !x.is_finite() {
+        return 0.0;
+    }
     let turn = std::f32::consts::TAU;
     let whole = (x / turn) as i32;
     if 0 < whole {
@@ -638,9 +642,13 @@ impl NativeCameraState {
         self.initialized = false;
     }
 
+    fn row(&self) -> CameraModeRow {
+        CAMERA_MODE_ROWS[self.mode.min(CAMERA_MODE_ROWS.len() - 1)]
+    }
+
     /// The depth offset the pointer selects.
     fn depth_offset(&self) -> f32 {
-        let row = CAMERA_MODE_ROWS[self.mode];
+        let row = self.row();
         match self.depth {
             RowDepth::Base => row.focus_z_offset,
             RowDepth::Low => row.low_depth,
@@ -664,7 +672,7 @@ impl NativeCameraState {
     /// offsets, which then move toward the depth's targets), the shake and
     /// the live possession's bookkeeping.
     fn head(&mut self, input: &RowInputs) {
-        let row = CAMERA_MODE_ROWS[self.mode];
+        let row = self.row();
         self.eye[1] = row.eye_y;
         self.scalar = row.row_word7;
         if self.mode == 0 {
@@ -740,7 +748,7 @@ impl NativeCameraState {
     /// side and its top threshold. The low depth widens both and drops the
     /// top; a low Street base camera raises the bottom.
     fn windows(&self, input: &RowInputs) -> ([i32; 8], [i32; 8]) {
-        let row = CAMERA_MODE_ROWS[self.mode];
+        let row = self.row();
         let mut w = ROW_WINDOW;
         let low_street = self.depth == RowDepth::Base && self.mode == 0 && self.eye[1] < 9.333_333;
         match self.depth {
@@ -921,7 +929,7 @@ impl NativeCameraState {
     /// `focus.z × scale / 26.5 + depth` and its x toward `focus.x + side ×
     /// offset` within the bound; `FUN_002face8` turns to keep the focus.
     fn commands(&mut self, input: &RowInputs, rec: &mut RowRecord) {
-        let row = CAMERA_MODE_ROWS[self.mode];
+        let row = self.row();
         if self.mode <= 1 {
             self.move_depth(input);
         }
@@ -1235,7 +1243,7 @@ impl NativeCameraState {
         self.angles[0] = camera_add(self.angles[0], self.velocity[2]);
         self.eye[0] = camera_add(self.eye[0], self.velocity[0]);
         self.eye[2] = camera_add(self.eye[2], self.velocity[1]);
-        let bound = CAMERA_MODE_ROWS[self.mode].x_bound;
+        let bound = self.row().x_bound;
         if self.eye[0] > bound || self.eye[0] < -bound {
             self.eye[0] = self.eye[0].clamp(-bound, bound);
             rec[0] = 0.0;
@@ -1252,7 +1260,7 @@ impl NativeCameraState {
     /// framed, not centred.
     fn settle(&mut self, input: &RowInputs) {
         let (eye, at) = mode_camera_pose(input.focus, input.side, self.mode);
-        let row = CAMERA_MODE_ROWS[self.mode];
+        let row = self.row();
         self.eye = eye.to_array();
         self.eye[1] = row.eye_y;
         self.scalar = row.row_word7;
@@ -1709,8 +1717,9 @@ pub struct StagedView {
     pub eye: Vec3,
     pub at: Vec3,
     /// `+0x98`, the lens scalar the renderer's projection reads like any
-    /// helper's (zoom 1.3, measured in the Street School's Level 2 rerun:
-    /// a field of 50 degrees shows 63.74 across).
+    /// helper's: [`lens_vertical_fov`] applies [`SCREEN_ZOOM`] (`1.0`, since
+    /// viewport scales undo `+0x190`'s `1.3`; the pre-zoom projection object
+    /// `+0x110` holds 63.74° across at 4:3 for a 50° field).
     pub scalar: f32,
     /// `+0x1b0`, radians: the renderer turns the view by its negative about
     /// the view axis (`FUN_003046c0`'s third `FUN_00377b58`), so a positive
@@ -1822,7 +1831,13 @@ fn vu_add(a: f32, b: f32) -> f32 {
 /// (`cvt.w.s(x × 2/π ± 0.5)`, no whole turns off first), the odd
 /// polynomial on the rest, the cosine `sqrt(1 − s²)`, swapped and negated
 /// by the quarter.
-fn rotation_sin_cos(x: f32) -> (f32, f32) {
+fn rotation_sin_cos(mut x: f32) -> (f32, f32) {
+    if !x.is_finite() {
+        return (0.0, 1.0);
+    }
+    if x.abs() > 1e6 {
+        x = wrap_camera_angle(x);
+    }
     let two_over_pi = f32::from_bits(0x3f22_f983);
     let k = camera_mul(x, two_over_pi);
     let k = if x < 0.0 {
@@ -1838,7 +1853,7 @@ fn rotation_sin_cos(x: f32) -> (f32, f32) {
         p = camera_mul(camera_add(p, f32::from_bits(c)), r2);
     }
     let s = camera_mul(camera_add(p, 1.0), r);
-    let c = camera_add(1.0, -camera_mul(s, s)).sqrt();
+    let c = camera_add(1.0, -camera_mul(s, s)).max(0.0).sqrt();
     match quarter & 3 {
         0 => (s, c),
         1 => (c, -s),
@@ -1903,6 +1918,15 @@ fn vu_transform(a: &[[f32; 4]; 4], v: [f32; 4]) -> [f32; 4] {
 /// take it to the screen plane, and the lens (`FUN_002ff818`: × 4/3 across)
 /// to pixels.
 fn framing_projection(eye: Vec3, pitch: f32, yaw: f32, scalar: f32, point: Vec3) -> Option<Vec2> {
+    if !eye.is_finite()
+        || !pitch.is_finite()
+        || !yaw.is_finite()
+        || !scalar.is_finite()
+        || scalar <= 0.0
+        || !point.is_finite()
+    {
+        return None;
+    }
     let identity = [
         [1.0, 0.0, 0.0, 0.0],
         [0.0, 1.0, 0.0, 0.0],
@@ -1920,16 +1944,19 @@ fn framing_projection(eye: Vec3, pitch: f32, yaw: f32, scalar: f32, point: Vec3)
     }
     view[3] = vu_transform(&view, [-eye.x, -eye.y, -eye.z, 1.0]);
     let p = vu_transform(&view, [point.x, point.y, point.z, 1.0]);
-    if p[2] <= 0.5 {
+    if !(p[2] > 0.5 && p[2].is_finite()) {
         return None;
     }
     let q = camera_chop(1.0 / p[2] as f64);
     let tan_h = camera_mul(scalar, f32::from_bits(0x3faa_aaab));
+    if !(tan_h > 0.0 && tan_h.is_finite()) {
+        return None;
+    }
     let across = camera_mul(640.0 / tan_h, -0.5);
     let down = camera_mul(480.0 / scalar, -0.5);
     let x = camera_mul(vu_add(camera_mul(p[0], q), -tan_h), across);
     let y = camera_mul(vu_add(camera_mul(p[1], q), -scalar), down);
-    Some(Vec2::new(x, y))
+    (x.is_finite() && y.is_finite()).then_some(Vec2::new(x, y))
 }
 
 /// `FUN_002ff830` with no top margin: the zone bits of a framing position
@@ -2444,8 +2471,8 @@ pub struct CameraTick<'a> {
 /// What the manager publishes for the renderer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CameraLens {
-    /// A native lens scalar `+0x98`, converted with the renderer's zoom and
-    /// the Widescreen row's picture.
+    /// A native lens scalar `+0x98`, converted with [`SCREEN_ZOOM`] (`1.0`)
+    /// and the Widescreen row's picture.
     Scalar(f32),
     /// An authored script's vertical FOV.
     Fov(f32),
@@ -2514,6 +2541,10 @@ pub struct CameraManager {
     /// Manager `+0x58`: this update's replay request, 1 for a release or
     /// the actor plus 3.
     pub replay_request: usize,
+    /// Manager `+0x5c`: the world tick (`game + 0x128`) on which
+    /// `replay_request` was posted, compared against the current update's
+    /// tick (`+0x60`) in `replay_cut` (`FUN_003041f0`).
+    pub replay_request_tick: Option<u64>,
     /// Game phase 1, the opening toss (`game + 0xf4 == 1`).
     pub referee_phase: bool,
     /// `FUN_003a16b8` for placements.
@@ -2582,6 +2613,7 @@ impl CameraManager {
             replay_side: 0,
             shooter: None,
             replay_request: 0,
+            replay_request_tick: None,
             referee_phase: false,
             placement_random: NativeWideRandom::default(),
             coin_random: crate::progression_trace::NativeRandom::new(1),
@@ -2725,6 +2757,13 @@ impl CameraManager {
         self.start_blend(CameraHelperKind::Row, GAMEBREAKER_BLEND_TICKS, false);
     }
 
+    /// Record a replay request (`+0x58`) along with the world tick (`+0x5c`)
+    /// on which it was posted.
+    fn request_replay(&mut self, request: usize, tick: u64) {
+        self.replay_request = request;
+        self.replay_request_tick = Some(tick);
+    }
+
     /// Slot `+0xd4`, `FUN_00302c20` (the basket publisher `FUN_001515a8`):
     /// a gamebreaker basket (or with Explosive Rims any basket) turns the
     /// camera to the basket and shakes the row; a Level 1 gamebreaker's
@@ -2737,9 +2776,9 @@ impl CameraManager {
             _ => 0,
         };
         let won = matches!(world.phase, street_sim::Phase::Over { .. });
-        if !self.gamebreaker && (level != 0 || self.won || tick.explosive_rims) {
+        if !self.gamebreaker && (level != 0 || won || tick.explosive_rims) {
             self.shooter = Some(player);
-            if level != 0 || self.won {
+            if level != 0 || won {
                 let side = if world.ball.position[0] > 0.0 {
                     1.0
                 } else {
@@ -2766,20 +2805,22 @@ impl CameraManager {
             self.celebration = CELEBRATION_TICKS[1];
             self.celebrate = true;
             self.won = true;
-            self.replay_request = player + 3;
+            self.request_replay(player + 3, world.tick);
             self.shooter = Some(player);
         }
     }
 
     /// `FUN_003041f0`, while the courtside camera films a replay: a release
-    /// re-places it; the owner's takeoff or an alley-oop catch either films
-    /// from beside the basket (60 in 101) or from the baseline view.
+    /// or a request from another update (`+0x60 != +0x5c`) re-places it; the
+    /// owner's takeoff or an alley-oop catch either films from beside the
+    /// basket (60 in 101) or from the baseline view.
     fn replay_cut(&mut self, tick: &CameraTick) {
         let request = self.replay_request;
+        let request_tick = self.replay_request_tick;
         if request == 0 || self.toss_pending {
             return;
         }
-        if request == 1 {
+        if request == 1 || request_tick != Some(tick.world.tick) {
             self.select_positioned(tick.court);
             return;
         }
@@ -2948,7 +2989,6 @@ impl CameraManager {
             replay: false,
             ..now
         });
-        self.replay_request = 0;
         self.referee_phase = world.opening_toss != street_sim::OpeningToss::None;
         let stepped = now.tick != before.tick;
         // ball+0x154: FUN_00153790 at each catch (FUN_0014cb28) and launch
@@ -3121,7 +3161,7 @@ impl CameraManager {
             2
         };
         if takeoff && let Some(o) = owner {
-            self.replay_request = o + 3;
+            self.request_replay(o + 3, world.tick);
             self.replay_side = side_of_ball;
             if tick.attract && self.coin() {
                 self.select_positioned(tick.court);
@@ -3134,9 +3174,9 @@ impl CameraManager {
         let dunk = before
             .owner
             .and_then(|o| world.players.get(o))
-            .is_some_and(|p| matches!(p.action, Action::Dunking { .. }));
+            .is_some_and(|p| matches!(p.action, Action::Dunking { layup: false, .. }));
         if released && !dunk {
-            self.replay_request = 1;
+            self.request_replay(1, world.tick);
             // The coin and the eye's four values were the update's
             // (`World::shot_cut`, [`street_sim::World::camera_draws`]).
             if tick.attract && world.shot_cut {
@@ -3157,9 +3197,9 @@ impl CameraManager {
             let flying = world
                 .players
                 .get(o)
-                .is_some_and(|p| matches!(p.action, Action::Dunking { .. }));
+                .is_some_and(|p| matches!(p.action, Action::Dunking { layup: false, .. }));
             if flying {
-                self.replay_request = o + 3;
+                self.request_replay(o + 3, world.tick);
                 self.replay_side = side_of_ball;
             }
             // The coin and the eye's four values were the update's
@@ -3252,20 +3292,27 @@ impl CameraManager {
                 self.select_positioned(tick.court);
             }
         }
+        // FUN_00304a38 step 6: consume the frame's replay request after
+        // `replay_cut` has had its chance to inspect `+0x58`/`+0x5c`.
+        self.replay_request = 0;
+        self.replay_request_tick = None;
 
         // The side byte of the possession (FUN_001404c0): the direction it
         // attacks, in the simulation's own frame.
         let side = street_sim::restart::side(tick.world.possession);
         match self.active_helper {
-            CameraHelperKind::Staged => {
-                let p = self.staged_pose.unwrap_or(StagedView {
-                    eye: Vec3::ZERO,
-                    at: Vec3::Z,
-                    scalar: self.row_helper.scalar,
-                    roll: 0.0,
-                });
-                (p.eye, p.at, CameraLens::Scalar(p.scalar))
-            }
+            CameraHelperKind::Staged => match self.staged_pose {
+                Some(p) => (p.eye, p.at, CameraLens::Scalar(p.scalar)),
+                None => {
+                    self.select_row();
+                    let pose = self.step_row(tick, side, mode);
+                    (
+                        pose.eye,
+                        pose.eye + pose.forward() * 10.0,
+                        CameraLens::Scalar(pose.scalar),
+                    )
+                }
+            },
             CameraHelperKind::Row => {
                 // The row's own pitch and yaw (FUN_002fa558): it frames the
                 // focus, it does not aim at it.
@@ -3390,7 +3437,6 @@ impl CameraManager {
         focus: Vec3,
         side: f32,
     ) -> RowInputs {
-        use street_sim::BallState;
         let w = tick.world;
         let opening = w.opening_toss != street_sim::OpeningToss::None;
         // Nobody has the ball through the opening phase (game+0x110 -1):
@@ -3414,13 +3460,8 @@ impl CameraManager {
             )
         };
         let holder = w.handler();
-        let ball_state = match w.ball.state {
-            BallState::Held(_) => 3,
-            BallState::Pass => 4,
-            BallState::Shot => 5,
-            BallState::Loose => 1,
-        };
-        let shot = w.ball.shot.filter(|_| ball_state == 5);
+        let ball_state = w.native_ball_state() as u32;
+        let shot = w.ball.shot.filter(|_| matches!(ball_state, 5 | 6));
         let far_shot = shot
             .and_then(|s| w.players.get(s.shooter))
             .is_some_and(|p| rim_distance(w, p.position) > 42.0);
@@ -3436,7 +3477,11 @@ impl CameraManager {
                 .any(|(i, p)| p.team == team && seated(i))
         };
         // FUN_00300b08: a computer carrier on a side a person plays.
-        let computer_carrier = holder.is_some_and(|h| people(w.players[h].team) && !seated(h));
+        let computer_carrier = holder.is_some_and(|h| {
+            w.players
+                .get(h)
+                .is_some_and(|p| people(p.team) && !seated(h))
+        });
         let flier = possession >= 0
             && w.players
                 .iter()
@@ -3465,7 +3510,7 @@ impl CameraManager {
             opening,
             possession,
             side,
-            live: matches!(w.phase, street_sim::Phase::Live) && !opening,
+            live: w.is_live(),
             ball_state,
             gamebreaker_shot: shot.is_some_and(|s| s.gamebreaker != 0),
             ball_distance: self.ball_distance,
@@ -3554,6 +3599,12 @@ pub fn native_camera_atan2(y: f32, x: f32) -> f32 {
 }
 
 pub fn wrap_camera_angle(mut angle: f32) -> f32 {
+    if !angle.is_finite() {
+        return 0.0;
+    }
+    if angle.abs() > 16.0 * PI {
+        angle = angle.rem_euclid(std::f32::consts::TAU);
+    }
     while angle > PI {
         angle -= 2.0 * PI;
     }
@@ -3719,6 +3770,36 @@ pub fn game_ended(world: &street_sim::World, tape: Option<&crate::tape::Tape>) -
     matches!(world.phase, street_sim::Phase::Over { .. }) && !tape.is_some_and(|t| t.holding())
 }
 
+/// Wrap a looping animation phase into `[0, total)` safely, guarding against
+/// negative phases, non-finite inputs, and empty clips.
+fn wrap_clip_frame(phase: f32, total: f32) -> f32 {
+    if total.is_finite() && total > 0.0 && phase.is_finite() {
+        phase.rem_euclid(total)
+    } else {
+        0.0
+    }
+}
+
+/// Finite playback speed for a timed action clip (including stumbling).
+fn action_playback_speed(clip_seconds: f32, seconds: Option<f32>, max_speed: f32) -> f32 {
+    let max_speed = if max_speed.is_finite() && max_speed >= 1.0 {
+        max_speed
+    } else {
+        1.0
+    };
+    match seconds {
+        Some(seconds) if seconds.is_finite() && seconds > 0.0 && clip_seconds.is_finite() => {
+            let ratio = clip_seconds / seconds;
+            if ratio.is_finite() {
+                ratio.clamp(1.0, max_speed)
+            } else {
+                max_speed
+            }
+        }
+        _ => 1.0,
+    }
+}
+
 pub fn sync_players(
     sim: Res<Sim>,
     clips: Res<GameClips>,
@@ -3759,7 +3840,13 @@ pub fn sync_players(
                     end += n;
                 }
                 let frame = x.frame + (end - x.frame) * t;
-                shown.current.frame = frame;
+                shown.current.frame = if x.looping {
+                    wrap_clip_frame(frame, n)
+                } else if frame.is_finite() {
+                    frame
+                } else {
+                    0.0
+                };
             }
             shown.hold();
             *animator = shown;
@@ -3816,10 +3903,15 @@ pub fn sync_players(
                 );
                 animator.current.looping = looping;
                 animator.current.frame = match staged.looping {
-                    Some(false) => staged
-                        .frame
-                        .clamp(0.0, clip.frames().saturating_sub(1) as f32),
-                    _ => staged.frame.rem_euclid(clip.frames().max(1) as f32),
+                    Some(false) => {
+                        let max_frame = clip.frames().saturating_sub(1) as f32;
+                        if staged.frame.is_finite() {
+                            staged.frame.clamp(0.0, max_frame)
+                        } else {
+                            0.0
+                        }
+                    }
+                    _ => wrap_clip_frame(staged.frame, clip.frames().max(1) as f32),
                 };
                 animator.current.speed = 0.0;
             }
@@ -3969,7 +4061,7 @@ pub fn sync_players(
                 Some((clip::TURBO_BLOCK, Some(tuning::JUMP_TIME), 1.5))
             }
             Action::Passing { .. } => {
-                let name = match sim.pass_style[i] {
+                let name = match sim.pass_style.get(i).copied().unwrap_or(PassStyle::Normal) {
                     PassStyle::Kick => clip::KICK_PASS,
                     PassStyle::Heezay => clip::HEEZAY,
                     PassStyle::Glass => clip::GLASS,
@@ -4048,10 +4140,7 @@ pub fn sync_players(
                 Some(heading),
                 just_started,
             );
-            animator.current.speed = match seconds {
-                Some(seconds) => (clip.seconds() / seconds).clamp(1.0, max_speed),
-                None => 1.0,
-            };
+            animator.current.speed = action_playback_speed(clip.seconds(), seconds, max_speed);
             continue;
         }
         // The winners' outros at the buzzer, one each.
@@ -4113,7 +4202,7 @@ pub fn sync_players(
                 let row = clips.timeline.animations.get(usize::from(row))?;
                 let from = clips.clips.get(row.name.as_deref()?)?.clone();
                 let total = from.frames() as f32;
-                let frame = if total > 0.0 { time % total } else { 0.0 };
+                let frame = wrap_clip_frame(time, total);
                 Some((from, row.mirrored, frame))
             });
         if let Some(from) = held_from {
@@ -4122,7 +4211,7 @@ pub fn sync_players(
             let shown = channel::Shown {
                 clip: clip.clone(),
                 mirrored,
-                frame: if total > 0.0 { g.phase % total } else { 0.0 },
+                frame: wrap_clip_frame(g.phase, total),
                 blend: Some(channel::ShownBlend {
                     from: Some(from),
                     weight: (blend + 1 - g.blend_counter) as f32 / blend as f32,
@@ -4146,7 +4235,7 @@ pub fn sync_players(
         if top_speed > 0.0 && p.gait != Gait::Stand {
             let total = clip.frames() as f32;
             if total > 0.0 {
-                animator.current.frame = p.gait_channel.phase % total;
+                animator.current.frame = wrap_clip_frame(p.gait_channel.phase, total);
             }
             // The simulation's channel owns the frame; the render clock
             // must not advance it a second time.
@@ -4232,7 +4321,7 @@ impl Staging<'_> {
         {
             return None;
         }
-        let pose = self.plan.pose_at(self.frame)[role]?;
+        let pose = self.plan.pose_at(self.frame).get(role).copied().flatten()?;
         let anim = clips.timeline.animation(pose.animation, self.mirrored)?;
         let phase = self
             .sequence
@@ -4258,7 +4347,11 @@ impl Staging<'_> {
     fn ball(&self, w: &street_sim::World, hand_of: impl Fn(usize) -> Option<Vec3>) -> Vec3 {
         use street_sim::gamebreaker::{BallEnd, BallPlace};
         let player = |role: u8| self.actors.get(usize::from(role)).copied().flatten();
-        let rim = Vec3::from_array(w.hoops[self.hoop].rim);
+        let rim = w
+            .hoops
+            .get(self.hoop)
+            .or_else(|| w.hoops.first())
+            .map_or(Vec3::ZERO, |h| Vec3::from_array(h.rim));
         let end = |e: BallEnd| match e {
             BallEnd::Actor(r) => player(r).and_then(&hand_of).unwrap_or(rim),
             BallEnd::Rim => rim + Vec3::Y * 1.0,
@@ -4292,7 +4385,7 @@ fn referee_hold(
     let current = &animator.current;
     let mask = current
         .clip
-        .state_at_mirrored(current.frame as usize, current.mirrored)
+        .state_at_mirrored(current.frame.max(0.0) as usize, current.mirrored)
         & 0xc;
     let joint = |bone: usize| {
         let entity = rig.joints.get(bone).or_else(|| rig.joints.get(hand))?;
@@ -4356,6 +4449,30 @@ pub fn sync_hands(
     }
 }
 
+/// Advance the ball's rendered spin quaternion to `tick`, resetting on
+/// rewind or a large jump (> 8 ticks) and rejecting non-finite spin inputs.
+fn step_ball_spin(last: &mut u64, q: &mut Quat, tick: u64, spin_axis: [f32; 3], spin: f32) {
+    if !q.is_finite() || q.length_squared() < 1e-8 {
+        *q = Quat::IDENTITY;
+    }
+    if tick < *last || tick.saturating_sub(*last) > 8 {
+        *last = tick;
+        *q = Quat::IDENTITY;
+    }
+    let axis = Vec3::from_array(spin_axis);
+    while *last < tick {
+        *last += 1;
+        if axis.is_finite() && spin.is_finite() && axis.length_squared() > 1e-8 {
+            let next = Quat::from_axis_angle(axis.normalize(), spin) * *q;
+            if next.is_finite() && next.length_squared() > 1e-8 {
+                *q = next.normalize();
+            } else {
+                *q = Quat::IDENTITY;
+            }
+        }
+    }
+}
+
 /// Put the ball where the simulation has it. While it is held the renderer
 /// decides where exactly: in the hand during a shot or dunk, otherwise
 /// dribbled from the active hand, bouncing once per stride cycle.
@@ -4378,21 +4495,14 @@ pub fn sync_ball(
     // The ball's orientation (ball+0x50): turned each update by its spin
     // about its axis (`ball+0x14c`, `+0x70`), held (`0x14f5d4..0x14f660`)
     // or free (`FUN_0014d1f8`).
-    let tick = sim.world.tick;
     let (last, q) = &mut *turned;
-    if tick < *last {
-        *last = tick;
-        *q = Quat::IDENTITY;
-    } else if tick - *last > 8 {
-        *last = tick;
-    }
-    let axis = Vec3::from_array(sim.world.ball.spin_axis);
-    while *last < tick {
-        *last += 1;
-        if axis.length_squared() > 1e-8 {
-            *q = (Quat::from_axis_angle(axis.normalize(), sim.world.ball.spin) * *q).normalize();
-        }
-    }
+    step_ball_spin(
+        last,
+        q,
+        sim.world.tick,
+        sim.world.ball.spin_axis,
+        sim.world.ball.spin,
+    );
     for mut transform in &mut balls {
         transform.rotation = *q;
     }
@@ -4406,24 +4516,38 @@ pub fn sync_ball(
     }
     // A replay: the recorded ball place and orientation, blended.
     if let Some((a, b, t)) = tape.as_deref().and_then(|tape| tape.shown()) {
-        if let Some(from) = a.ball {
-            let at = from.lerp(b.ball.unwrap_or(from), t);
-            for mut transform in &mut balls {
-                transform.translation = at;
+        let t = if t.is_finite() {
+            t.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if let Some(from) = a.ball.filter(|v| v.is_finite()) {
+            let to = b.ball.filter(|v| v.is_finite()).unwrap_or(from);
+            let at = from.lerp(to, t);
+            if at.is_finite() {
+                for mut transform in &mut balls {
+                    transform.translation = at;
+                }
             }
         }
-        if let Some(from) = a.ball_rotation {
-            let rot = from.slerp(b.ball_rotation.unwrap_or(from), t);
-            for mut transform in &mut balls {
-                transform.rotation = rot;
+        if let Some(from) = a.ball_rotation.filter(|r| r.is_finite()) {
+            let to = b.ball_rotation.filter(|r| r.is_finite()).unwrap_or(from);
+            let rot = from.slerp(to, t);
+            if rot.is_finite() {
+                for mut transform in &mut balls {
+                    transform.rotation = rot;
+                }
             }
         }
         return;
     }
     let ball = &sim.world.ball;
+    let ball_pos = Vec3::from_array(ball.position);
     if sim.world.sequence.is_some() {
-        for mut transform in &mut balls {
-            transform.translation = Vec3::from_array(ball.position);
+        if ball_pos.is_finite() {
+            for mut transform in &mut balls {
+                transform.translation = ball_pos;
+            }
         }
         return;
     }
@@ -4431,13 +4555,18 @@ pub fn sync_ball(
         players
             .iter()
             .find(|(p, _, _)| p.0 == i)
-            .and_then(|(_, _, rig)| Some(joints.get(rig.joints[hand.0]).ok()?.translation()))
+            .and_then(|(_, _, rig)| {
+                let joint = *rig.joints.get(hand.0)?;
+                Some(joints.get(joint).ok()?.translation())
+            })
     };
     // The intro's scripts carry their own ball (the toss waits behind
     // them, so this comes before the referee's hold).
     if let Some(at) = staging(&sim.world, intro.as_deref()).map(|s| s.ball(&sim.world, hand_of)) {
-        for mut transform in &mut balls {
-            transform.translation = at;
+        if at.is_finite() {
+            for mut transform in &mut balls {
+                transform.translation = at;
+            }
         }
         return;
     }
@@ -4447,8 +4576,10 @@ pub fn sync_ball(
         && let Ok((animator, rig)) = referee.single()
         && let Some(at) = referee_hold(animator, rig, &joints, hand.0, ball.radius)
     {
-        for mut transform in &mut balls {
-            transform.translation = at;
+        if at.is_finite() {
+            for mut transform in &mut balls {
+                transform.translation = at;
+            }
         }
         return;
     }
@@ -4457,15 +4588,23 @@ pub fn sync_ball(
             .iter()
             .find(|(p, _, _)| p.0 == i)
             .and_then(|(_, animator, rig)| {
-                let p = &sim.world.players[i];
-                let clip_state = animator
-                    .current
-                    .clip
-                    .state_at_mirrored(animator.current.frame as usize, animator.current.mirrored);
+                let p = sim.world.players.get(i)?;
+                let clip_state = animator.current.clip.state_at_mirrored(
+                    animator.current.frame.max(0.0) as usize,
+                    animator.current.mirrored,
+                );
                 let mask = clip_state & 0xc;
                 let (hand_at, hand_rot, scale_x, mode) = if mask == 12 {
-                    let bone_l = rig.joints.get(15).copied().unwrap_or(rig.joints[hand.0]);
-                    let bone_r = rig.joints.get(19).copied().unwrap_or(rig.joints[hand.0]);
+                    let bone_l = rig
+                        .joints
+                        .get(15)
+                        .or_else(|| rig.joints.get(hand.0))
+                        .copied()?;
+                    let bone_r = rig
+                        .joints
+                        .get(19)
+                        .or_else(|| rig.joints.get(hand.0))
+                        .copied()?;
                     let jl = joints.get(bone_l).ok()?;
                     let jr = joints.get(bone_r).ok()?;
                     let (sl, rl, pl) = jl.to_scale_rotation_translation();
@@ -4474,10 +4613,12 @@ pub fn sync_ball(
                 } else {
                     let mode = if mask == 4 { 2u8 } else { 1u8 };
                     let bone = if mode == 2 {
-                        rig.joints.get(15).copied().unwrap_or(rig.joints[hand.0])
+                        rig.joints.get(15)
                     } else {
-                        rig.joints.get(19).copied().unwrap_or(rig.joints[hand.0])
-                    };
+                        rig.joints.get(19)
+                    }
+                    .or_else(|| rig.joints.get(hand.0))
+                    .copied()?;
                     let joint_transform = joints.get(bone).ok()?;
                     let (scale, hand_rot, hand_at) =
                         joint_transform.to_scale_rotation_translation();
@@ -4491,7 +4632,7 @@ pub fn sync_ball(
                 // played captures). The bounce below stands in only
                 // without the disc's animations.
                 if sim.world.channel(i).is_some() {
-                    return Some(Vec3::from_array(ball.position));
+                    return Some(ball_pos);
                 }
                 if p.action != Action::None {
                     return Some(native_held_attachment(
@@ -4503,21 +4644,28 @@ pub fn sync_ball(
                     ));
                 }
                 // One dribble per animation cycle, or synchronized gait phase
-                let phase = if p.gait == Gait::Stand {
+                let raw_phase = if p.gait == Gait::Stand {
                     (p.gait_channel.phase / 6.0).fract()
                 } else {
                     animator.current.frame / animator.current.clip.frames().max(1) as f32
+                };
+                let phase = if raw_phase.is_finite() {
+                    raw_phase
+                } else {
+                    0.0
                 };
                 let lift = (PI * phase).cos().abs();
                 let low = ball::RADIUS;
                 let high = (hand_at.y - 0.3).max(low);
                 Some(Vec3::new(hand_at.x, low + (high - low) * lift, hand_at.z))
             })
-            .unwrap_or(Vec3::from_array(ball.position)),
-        _ => Vec3::from_array(ball.position),
+            .unwrap_or(ball_pos),
+        _ => ball_pos,
     };
-    for mut transform in &mut balls {
-        transform.translation = position;
+    if position.is_finite() {
+        for mut transform in &mut balls {
+            transform.translation = position;
+        }
     }
 }
 
@@ -4587,11 +4735,13 @@ pub fn shot_dot_colour(tier: u8) -> Color {
 /// centered under the player's body during dunks, dives, tricks, and stands;
 /// falls back to `p.position` when disc poses are unavailable.
 pub fn indicator_xz(world: &street_sim::World, slot: usize) -> [f32; 2] {
-    if let Some(pose) = world.actor_pose(slot) {
-        let root = pose.joints[0].position;
+    if let Some(pose) = world.actor_pose(slot)
+        && let Some(joint) = pose.joints.first()
+    {
+        let root = joint.position;
         return [root[0], root[2]];
     }
-    world.players[slot].position
+    world.players.get(slot).map_or([0.0; 2], |p| p.position)
 }
 
 /// Which team gets the 3 under-foot team discs + stars (`0x314a0c`):
@@ -4769,7 +4919,7 @@ pub fn sync_indicator(
         xz
     };
     for (ti, mut transform, mut visibility) in &mut team_inds {
-        let want = match team_slots[ti.slot] {
+        let want = match team_slots.get(ti.slot).copied().flatten() {
             Some(s) => {
                 let xz = xz_of(s);
                 let y = if ti.star { IND_STAR_Y } else { IND_DISC_Y };
@@ -4901,6 +5051,44 @@ pub fn native_camera_row(front_end_mode: u32, users: usize, saved: u8) -> usize 
     }
 }
 
+/// Resolve the active staged camera view and whether `replay_playing` should
+/// be reported to [`CameraManager`]. During a `mode::STAGED` replay, if the
+/// staged script or camera track is missing, returns `(None, true)` so the
+/// camera falls back to the ordinary replay camera instead of latching
+/// `Staged` or pretending no replay is running.
+fn resolve_staged_camera(
+    tape: Option<&crate::tape::Tape>,
+    world: &street_sim::World,
+    intro: Option<&crate::intro::MatchIntro>,
+    scripts: &[street_assets::timeline::Timeline],
+    follow: impl Fn(i16, u8) -> Vec3,
+    last_scalar: f32,
+    replay_playing: bool,
+) -> (Option<StagedView>, bool) {
+    let tape_replaying = tape.is_some_and(|t| t.replaying());
+    let is_staged_replay =
+        tape.is_some_and(|t| t.replaying() && t.mode == crate::tape::mode::STAGED);
+    let rerun = tape
+        .filter(|t| t.replaying() && t.mode == crate::tape::mode::STAGED)
+        .and_then(|t| t.staged);
+    let script_camera = if is_staged_replay {
+        rerun.map(|r| (r.script, r.mirrored, r.camera, r.shown))
+    } else {
+        staging(world, intro).map(|s| (s.script, s.mirrored, s.camera.0, s.camera.1))
+    };
+    let staged = if let Some((script, mirrored, id, frame)) = script_camera
+        && let Some(timeline) = scripts.get(script)
+        && let Some(camera) = timeline.camera(frame, mirrored, id)
+    {
+        Some(staged_pose(&camera, follow, last_scalar))
+    } else {
+        None
+    };
+    let staged_rerun = rerun.is_some() && staged.is_some();
+    let replay_active = !staged_rerun && (replay_playing || tape_replaying);
+    (staged, replay_active)
+}
+
 /// The 60 Hz camera update: gathers the manager's inputs from the match.
 #[allow(clippy::too_many_arguments)]
 pub fn step_camera(
@@ -4924,19 +5112,6 @@ pub fn step_camera(
     cheats: Option<Res<setup::MatchCheats>>,
     mut active_camera: ResMut<ActiveCamera>,
 ) {
-    // A staged script's replay (mode 7) stays on the script's own cameras:
-    // the command's, at the script manager's replay frame (`FUN_00336868`);
-    // the camera's replay start and end (`FUN_003030c0`, `FUN_00303248`)
-    // return for it.
-    let rerun = tape
-        .as_deref()
-        .filter(|t| t.replaying() && t.mode == crate::tape::mode::STAGED)
-        .and_then(|t| t.staged);
-    let script_camera = match rerun {
-        Some(r) => Some((r.script, r.mirrored, r.camera, r.shown)),
-        None => staging(&sim.world, intro.as_deref())
-            .map(|s| (s.script, s.mirrored, s.camera.0, s.camera.1)),
-    };
     // The script's actors as the game binds them (`FUN_00337588`), for a
     // following camera: the drawn player's root across, its bone 0 or 21
     // up (`FUN_00331d08`), or the ball's place.
@@ -4969,14 +5144,15 @@ pub fn step_camera(
         .manager
         .staged_pose
         .map_or(CAMERA_MODE_ROWS[0].row_word7, |p| p.scalar);
-    let staged = if let Some((script, mirrored, id, frame)) = script_camera
-        && let Some(timeline) = clips.timeline.scripts.get(script)
-        && let Some(camera) = timeline.camera(frame, mirrored, id)
-    {
-        Some(staged_pose(&camera, follow, last_scalar))
-    } else {
-        None
-    };
+    let (staged, replay_playing) = resolve_staged_camera(
+        tape.as_deref(),
+        &sim.world,
+        intro.as_deref(),
+        &clips.timeline.scripts,
+        follow,
+        last_scalar,
+        replay.as_ref().is_some_and(|r| r.playing.is_some()),
+    );
     let court = setup.as_ref().zip(disc.as_ref()).and_then(|(setup, disc)| {
         disc.courts
             .iter()
@@ -4999,9 +5175,7 @@ pub fn step_camera(
         events: events.as_ref().map_or(&sim.world.events, |e| &e.events),
         staged,
         intro_playing: intro.as_ref().is_some_and(|i| i.current.is_some()),
-        replay_playing: rerun.is_none()
-            && (replay.as_ref().is_some_and(|r| r.playing.is_some())
-                || tape.as_ref().is_some_and(|t| t.replaying())),
+        replay_playing,
         gamebreaker_over: gamebreaker_task.as_ref().is_some_and(|t| t.ended),
         camera_mode: native_camera_row(
             crate::game::front_end_mode(
@@ -5194,7 +5368,12 @@ pub fn spawn_hud(
 
 /// A bar of `width` characters, `fill` (0..1) of it full.
 fn bar(fill: f32, width: usize) -> String {
-    let full = ((fill.clamp(0.0, 1.0) * width as f32).round() as usize).min(width);
+    let clamped = if fill.is_finite() {
+        fill.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let full = ((clamped * width as f32).round() as usize).min(width);
     format!("[{}{}]", "#".repeat(full), "-".repeat(width - full))
 }
 
@@ -5258,12 +5437,18 @@ pub fn update_hud(
             let bars: Vec<String> = control
                 .seats
                 .iter()
-                .map(|s| format!("{}P {}", s.number + 1, bar(w.players[s.player].turbo, 6)))
+                .map(|s| {
+                    let turbo = w.players.get(s.player).map_or(0.0, |p| p.turbo);
+                    format!("{}P {}", s.number + 1, bar(turbo, 6))
+                })
                 .collect();
             format!("{}{}", bars.join("  "), call)
         } else {
-            let player = control.seats[0].player;
-            format!("turbo {}{}", bar(w.players[player].turbo, 10), call)
+            let turbo = w
+                .players
+                .get(control.seats[0].player)
+                .map_or(0.0, |p| p.turbo);
+            format!("turbo {}{}", bar(turbo, 10), call)
         };
     }
 }
@@ -7014,9 +7199,10 @@ mod camera_pose_tests {
             "{:?}",
             t.up()
         );
-        // The lens through the shared projection (zoom 1.3): 63.74 degrees
-        // across at 4:3, the projection object's +0x110.
-        let (across, _) = scalar_camera_projection(p.scalar, 4.0 / 3.0, CAMERA_PROJECTION_ZOOM);
+        // The lens through the shared projection: 63.74 degrees across at 4:3
+        // is the projection object's pre-zoom +0x110 (the picture displays it
+        // with SCREEN_ZOOM = 1.0 after viewport scales undo +0x190's 1.3).
+        let (across, _) = scalar_camera_projection(p.scalar, 4.0 / 3.0, SCREEN_ZOOM);
         assert!((across - 63.740_67).abs() < 1e-3, "{across}");
     }
 
@@ -8203,5 +8389,393 @@ mod camera_pose_tests {
             )
             .any(|e| matches!(e, AssetEvent::Modified { id } if *id == mat.id()));
         assert!(!modified);
+    }
+
+    #[test]
+    fn winning_ordinary_basket_refocuses_rim_and_shakes_row() {
+        let mut w = camera_world();
+        let mut mgr = on_the_row(&w);
+        w.ball.state = street_sim::BallState::Loose;
+        w.ball.position = [35.0, 10.0, 0.5];
+        w.phase = street_sim::Phase::Over { winner: 0 };
+        let jumper = street_sim::Event::Score {
+            team: 0,
+            player: 2,
+            points: 1,
+            basket: street_sim::Basket::Jumper { long: false },
+        };
+        stepped(&mut mgr, &mut w, vec![jumper]);
+        // Local `won` refocuses the rim and shakes the row even on a
+        // non-gamebreaker winning basket when `self.won` started false.
+        assert_eq!(
+            mgr.row_focus,
+            CameraFocus::Point(Vec3::new(36.75, 11.956_775, 0.0))
+        );
+        assert_eq!(mgr.row_helper.shake.amplitude, BASKET_SHAKE);
+        assert_eq!(mgr.row_helper.shake.left, 39);
+        assert!(mgr.won);
+        assert!(mgr.celebrate);
+        assert_eq!(mgr.celebration, CELEBRATION_TICKS[1] - 1);
+        assert_eq!(mgr.shooter, Some(2));
+
+        // A non-winning basket must NOT trigger the rim focus/shake even if
+        // persistent `self.won` is already set.
+        mgr.row_focus = CameraFocus::Default;
+        mgr.row_helper.shake = RowShake::default();
+        w.phase = street_sim::Phase::Live;
+        stepped(&mut mgr, &mut w, vec![jumper]);
+        assert_eq!(mgr.row_focus, CameraFocus::Default);
+        assert_eq!(mgr.row_helper.shake.left, 0);
+    }
+
+    #[test]
+    fn dunk_converted_layup_is_not_treated_as_dunk_in_observe() {
+        let dunk_action = |layup: bool| Action::Dunking {
+            hoop: 0,
+            elapsed: 0.2,
+            from: [28.0, 0.0],
+            to: [34.0, 0.0],
+            style: DunkStyle::Normal,
+            layup,
+            tick: 12,
+            release: 12,
+            end: 24,
+            row: 0,
+            hang: None,
+        };
+        fn replay(w: &street_sim::World) -> CameraTick<'_> {
+            CameraTick {
+                replay_playing: true,
+                ..tick(w)
+            }
+        }
+        // Release while `Action::Dunking { layup: true, .. }` counts as a
+        // layup (requests a release cut = 1), whereas `layup: false` does not.
+        for (layup, expect_cut) in [(true, true), (false, false)] {
+            let mut w = camera_world();
+            let mut mgr = on_the_row(&w);
+            mgr.toss_pending = false;
+            mgr.update(&replay(&w));
+            let eye = mgr.positioned_helper.eye;
+            w.tick += 1;
+            w.players[0].action = dunk_action(layup);
+            w.ball.state = street_sim::BallState::Shot;
+            mgr.update(&replay(&w));
+            assert_eq!(mgr.positioned_helper.eye != eye, expect_cut);
+        }
+
+        // Gaining the ball in live play while `Action::Dunking { layup: true }`
+        // must not set the alley-oop replay_side / request, whereas `layup: false` does.
+        for (layup, expect_side) in [(true, 0), (false, 3)] {
+            let mut w = camera_world();
+            w.phase = street_sim::Phase::Live;
+            w.ball.state = street_sim::BallState::Pass;
+            w.ball.position = [20.0, 8.0, 2.0];
+            let mut mgr = on_the_row(&w);
+            mgr.replay_side = 0;
+            w.tick += 1;
+            w.players[1].action = dunk_action(layup);
+            w.ball.state = street_sim::BallState::Held(1);
+            mgr.update(&tick(&w));
+            assert_eq!(mgr.replay_side, expect_side);
+        }
+    }
+
+    #[test]
+    fn replay_cut_replaces_courtside_camera_for_stale_request_tick() {
+        fn replay(w: &street_sim::World) -> CameraTick<'_> {
+            CameraTick {
+                replay_playing: true,
+                ..tick(w)
+            }
+        }
+        let mut w = camera_world();
+        w.tick = 10;
+        let mut mgr = on_the_row(&w);
+        mgr.toss_pending = false;
+        mgr.update(&replay(&w));
+        assert_eq!(mgr.active_helper, CameraHelperKind::Positioned);
+
+        // Stale request from another update (`+0x60 != +0x5c`) must re-place
+        // the courtside camera even when `self.won` is set, and then clear.
+        let eye = mgr.positioned_helper.eye;
+        mgr.won = true;
+        mgr.celebration = 0;
+        mgr.celebrate = false;
+        mgr.replay_request = 3;
+        mgr.replay_request_tick = Some(w.tick - 1);
+        mgr.update(&replay(&w));
+        assert_ne!(mgr.positioned_helper.eye, eye);
+        assert!(mgr.positioned_helper.eye.z <= -35.0);
+        assert_eq!(mgr.celebration, 0);
+        assert_eq!(mgr.replay_request, 0);
+        assert_eq!(mgr.replay_request_tick, None);
+
+        // Matching tick (`+0x60 == +0x5c`) enters the `self.won` branch.
+        let eye = mgr.positioned_helper.eye;
+        mgr.replay_request = 3;
+        mgr.replay_request_tick = Some(w.tick);
+        mgr.update(&replay(&w));
+        assert_eq!(mgr.positioned_helper.eye, eye);
+        assert_eq!(mgr.celebration, CELEBRATION_TICKS[1]);
+        assert!(mgr.celebrate);
+        assert_eq!(mgr.replay_request, 0);
+        assert_eq!(mgr.replay_request_tick, None);
+    }
+
+    #[test]
+    fn row_inputs_exposes_native_rim_state_and_is_live() {
+        let mut w = camera_world();
+        w.phase = street_sim::Phase::Live;
+        w.game_phase.phase = street_sim::game_phase::phase::FRONT_COURT;
+        w.possession = 0;
+        w.players[0].position = [25.0, 0.0];
+        for (i, p) in w.players.iter_mut().enumerate().skip(1) {
+            p.position = [-20.0 - i as f32 * 2.0, 15.0];
+        }
+        w.ball.hold(0);
+        let mgr = on_the_row(&w);
+        let sample = CameraSourceSample::from_world(&w);
+        let inputs = |w: &street_sim::World| mgr.row_inputs(&tick(w), &sample, Vec3::ZERO, 1.0);
+
+        // Hold shoot past the pump-fake window so `flight_left` is active, then guide it onto the rim.
+        let mut shoot = vec![street_sim::Input::default(); w.players.len()];
+        shoot[0].buttons = street_sim::button::SHOOT;
+        let idle = vec![street_sim::Input::default(); w.players.len()];
+        for _ in 0..60 {
+            if w.ball.state == street_sim::BallState::Shot {
+                break;
+            }
+            w.step(&shoot);
+        }
+        assert_eq!(w.ball.state, street_sim::BallState::Shot);
+        assert_eq!(w.native_ball_state(), street_sim::game_phase::ball::SHOT);
+        assert_eq!(inputs(&w).ball_state, 5);
+
+        let rim = w.hoops[0].rim;
+        w.ball.position = [rim[0] - w.hoops[0].rim_radius, rim[1] + 0.5, rim[2]];
+        w.ball.velocity = [0.0, -18.0, 0.0];
+        for _ in 0..10 {
+            w.step(&idle);
+            if w.native_ball_state() == street_sim::game_phase::ball::RIM {
+                break;
+            }
+        }
+        assert_eq!(w.native_ball_state(), street_sim::game_phase::ball::RIM);
+        assert_eq!(inputs(&w).ball_state, 6);
+
+        // Live play follows `World::is_live()` (`FUN_00140558`): phases 2..=5
+        // and `clock.pass == false`.
+        w.game_phase.phase = street_sim::game_phase::phase::FRONT_COURT;
+        w.clock.pass = false;
+        assert!(inputs(&w).live);
+        w.clock.pass = true;
+        assert!(!inputs(&w).live);
+        w.clock.pass = false;
+        w.game_phase.phase = street_sim::game_phase::phase::RESTART;
+        assert!(!inputs(&w).live);
+    }
+
+    #[test]
+    fn step_ball_spin_and_sync_ball_guard_non_finite_and_jumps() {
+        let mut last = 0u64;
+        let mut q = Quat::IDENTITY;
+        step_ball_spin(&mut last, &mut q, 3, [0.0, 1.0, 0.0], 0.25);
+        assert_eq!(last, 3);
+        assert_ne!(q, Quat::IDENTITY);
+        assert!(q.is_finite());
+
+        // Rewind resets orientation to identity.
+        step_ball_spin(&mut last, &mut q, 1, [0.0, 1.0, 0.0], 0.25);
+        assert_eq!(last, 1);
+        assert_eq!(q, Quat::IDENTITY);
+
+        // Large jump (> 8 ticks) also resets orientation cleanly.
+        step_ball_spin(&mut last, &mut q, 4, [1.0, 0.0, 0.0], 0.4);
+        assert_ne!(q, Quat::IDENTITY);
+        step_ball_spin(&mut last, &mut q, 20, [1.0, 0.0, 0.0], 0.4);
+        assert_eq!(last, 20);
+        assert_eq!(q, Quat::IDENTITY);
+
+        // Non-finite spin / axis / quaternion inputs stay finite.
+        q = Quat::from_xyzw(f32::NAN, 0.0, 0.0, 1.0);
+        step_ball_spin(&mut last, &mut q, 21, [f32::NAN, 1.0, 0.0], f32::INFINITY);
+        assert!(q.is_finite());
+        assert_eq!(q, Quat::IDENTITY);
+
+        // `sync_ball` refuses to overwrite a ball Transform with NaN coordinates.
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let mut w = camera_world();
+        w.ball.state = street_sim::BallState::Loose;
+        w.ball.position = [f32::NAN, 4.0, 0.0];
+        world.insert_resource(crate::game::Sim {
+            world: w,
+            inputs: Vec::new(),
+            call: String::new(),
+            pass_style: Vec::new(),
+        });
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(HandJoint(0));
+        let start = Vec3::new(1.0, 2.0, 3.0);
+        let ball_entity = world
+            .spawn((
+                Transform::from_translation(start),
+                Visibility::Inherited,
+                BallView,
+            ))
+            .id();
+        world.run_system_once(sync_ball).unwrap();
+        assert_eq!(
+            world.get::<Transform>(ball_entity).unwrap().translation,
+            start
+        );
+    }
+
+    #[test]
+    fn camera_math_helpers_handle_edge_cases_without_nan_or_hang() {
+        // `wrap_camera_angle`: non-finite and huge finite values terminate in [-PI, PI].
+        assert_eq!(wrap_camera_angle(f32::NAN), 0.0);
+        assert_eq!(wrap_camera_angle(f32::INFINITY), 0.0);
+        assert_eq!(wrap_camera_angle(f32::NEG_INFINITY), 0.0);
+        for huge in [1e20_f32, -1e20_f32, f32::MAX, -f32::MAX] {
+            let w = wrap_camera_angle(huge);
+            assert!(w.is_finite() && (-PI..=PI).contains(&w), "{huge} -> {w}");
+        }
+
+        // `RowShake::next`: `updates == 0` and non-finite amplitude do not divide by zero.
+        let mut zero_updates = RowShake {
+            left: 5,
+            updates: 0,
+            cycles: 15,
+            amplitude: 0.75,
+        };
+        assert_eq!(zero_updates.next(), 0.0);
+        assert_eq!(zero_updates.left, 0);
+        let mut nan_amp = RowShake {
+            left: 5,
+            updates: 40,
+            cycles: 15,
+            amplitude: f32::NAN,
+        };
+        assert_eq!(nan_amp.next(), 0.0);
+        assert_eq!(nan_amp.left, 0);
+
+        // `rotation_sin_cos`: non-finite and huge finite inputs stay finite and unit-length.
+        assert_eq!(rotation_sin_cos(f32::NAN), (0.0, 1.0));
+        assert_eq!(rotation_sin_cos(f32::INFINITY), (0.0, 1.0));
+        for huge in [1e20_f32, -1e20_f32, f32::MAX] {
+            let (s, c) = rotation_sin_cos(huge);
+            assert!(s.is_finite() && c.is_finite());
+            assert!((s * s + c * c - 1.0).abs() < 1e-4, "{huge} -> ({s}, {c})");
+        }
+
+        // `framing_projection`: non-positive/non-finite scalar and non-finite inputs return None.
+        let eye = Vec3::new(0.0, 12.0, -30.0);
+        let pt = Vec3::new(0.0, 4.0, 0.0);
+        assert!(framing_projection(eye, 0.0, 0.0, 0.0, pt).is_none());
+        assert!(framing_projection(eye, 0.0, 0.0, -0.33, pt).is_none());
+        assert!(framing_projection(eye, 0.0, 0.0, f32::NAN, pt).is_none());
+        assert!(framing_projection(Vec3::new(f32::NAN, 12.0, -30.0), 0.0, 0.0, 0.33, pt).is_none());
+        assert!(framing_projection(eye, f32::INFINITY, 0.0, 0.33, pt).is_none());
+        assert!(framing_projection(eye, 0.0, 0.0, 0.33, Vec3::new(0.0, 0.0, f32::NAN)).is_none());
+    }
+
+    #[test]
+    fn checked_indexing_gait_wrapping_and_stumble_speed_clamp() {
+        let w = camera_world();
+        assert_eq!(indicator_xz(&w, 99), [0.0, 0.0]);
+        let mut cam = NativeCameraState::new(0);
+        cam.mode = 99;
+        cam.update(&RowInputs::default());
+        assert!(cam.eye.iter().all(|v| v.is_finite()));
+
+        // `wrap_clip_frame`: wraps negative phases via `rem_euclid` and guards non-finite/empty.
+        assert!((wrap_clip_frame(-1.5, 10.0) - 8.5).abs() < 1e-6);
+        assert_eq!(wrap_clip_frame(f32::NAN, 10.0), 0.0);
+        assert_eq!(wrap_clip_frame(f32::INFINITY, 10.0), 0.0);
+        assert_eq!(wrap_clip_frame(3.0, 0.0), 0.0);
+
+        // `action_playback_speed`: guards zero/negative/NaN stumbling duration and Inf ratios.
+        assert_eq!(action_playback_speed(1.0, Some(0.0), 1.5), 1.0);
+        assert_eq!(action_playback_speed(1.0, Some(-0.5), 1.5), 1.0);
+        assert_eq!(action_playback_speed(1.0, Some(f32::NAN), 1.5), 1.0);
+        assert_eq!(action_playback_speed(f32::NAN, Some(0.5), 1.5), 1.0);
+        assert_eq!(action_playback_speed(1.0, Some(1e-40), 1.5), 1.5);
+        assert_eq!(action_playback_speed(1.0, Some(0.5), 1.5), 1.5);
+    }
+
+    #[test]
+    fn missing_staged_replay_script_falls_back_cleanly() {
+        let mut w = camera_world();
+        w.phase = street_sim::Phase::Live;
+        let mut tape = crate::tape::Tape::default();
+        let mut director = street_sim::replay::Director::default();
+        let mut task = street_sim::replay::GamebreakerTask::default();
+        let mut events = Vec::new();
+        // Record enough frames so `Event::StagedRerun` enters `mode::STAGED` playback.
+        for t in 1..=10u64 {
+            w.tick = t;
+            street_sim::replay::update(
+                &mut tape.control,
+                &mut director,
+                &mut task,
+                &mut tape.staged,
+                &mut w,
+                &mut events,
+                true,
+                &[],
+                1,
+                false,
+            );
+        }
+        w.tick = 11;
+        events.push(street_sim::Event::StagedRerun {
+            script: 999,
+            mirrored: false,
+            from: 0,
+            frames: 5,
+            speed: 100,
+            camera: 0,
+        });
+        street_sim::replay::update(
+            &mut tape.control,
+            &mut director,
+            &mut task,
+            &mut tape.staged,
+            &mut w,
+            &mut events,
+            true,
+            &[],
+            1,
+            false,
+        );
+        assert!(tape.replaying());
+        assert_eq!(tape.mode, crate::tape::mode::STAGED);
+        assert!(tape.staged.is_some());
+
+        // Missing script 999 in empty `scripts` slice: does not panic, returns
+        // `staged = None`, and leaves `replay_playing = true` so the manager
+        // falls back to the ordinary courtside replay camera.
+        let (staged, replay_playing) =
+            resolve_staged_camera(Some(&tape), &w, None, &[], |_, _| Vec3::ZERO, 0.33, false);
+        assert!(staged.is_none());
+        assert!(replay_playing);
+
+        let mut mgr = on_the_row(&w);
+        mgr.update(&CameraTick {
+            staged,
+            replay_playing,
+            ..tick(&w)
+        });
+        assert_eq!(mgr.active_helper, CameraHelperKind::Positioned);
+
+        // Defensive guard: if `active_helper == Staged` without a `staged_pose`,
+        // `CameraManager::update` falls back to `Row` instead of returning a bogus pose.
+        mgr.active_helper = CameraHelperKind::Staged;
+        mgr.staged_pose = None;
+        let (eye, at, _) = mgr.update(&tick(&w));
+        assert_eq!(mgr.active_helper, CameraHelperKind::Row);
+        assert!(eye.is_finite() && at.is_finite());
     }
 }

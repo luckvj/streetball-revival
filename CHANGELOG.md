@@ -5,6 +5,14 @@ its version's part.
 
 ## Unreleased
 
+- **Harden view camera, replay cuts, row inputs, and ball/gait sync (`street-game/src/view.rs`).**
+  Wired native rim state and `is_live` into camera row inputs, refocused and
+  shook on winning ordinary baskets, avoided misclassifying dunk-converted
+  layups, replaced courtside cameras cleanly on stale replay requests, added
+  missing staged-replay fallbacks, guarded camera/rotation/ball-spin math
+  against non-finite inputs and jumps, and hardened clip/gait wrapping and
+  playback speed clamping.
+
 - **Add disc-free regression tests for Be A Legend, League Challenge, and Manual replays (`street-sim/src/{story,replay}.rs`, `street-game/src/rewards.rs`).**
   Added disc-free regression coverage for Be A Legend progression, League
   Challenge rewards/unlocks, and Manual replay handling.
