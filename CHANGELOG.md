@@ -5,6 +5,13 @@ its version's part.
 
 ## Unreleased
 
+- **Wire rim/net hooks and harden pause, rematch, results, and school resets (`street-game/src/game.rs`).**
+  Wired `show_rims` hoop shadow posing and ball net-collider position updates;
+  hardened pause dialog guards, rematch rules/notice/pause clearing, leave/load-
+  error `AfterGame` and audio preview resets, results overlay/online-pause
+  handling, checked `PostAction` lookups, and full camera/events/stats/sim/
+  crowd/smooth/referee resets on school menu return.
+
 - **Fix online replay/resync/stats bugs, add P0 net tests, and sync recovery docs (`street-game/src/online.rs`, `street-net/src/{lib,server,session}.rs`, `docs/{CAMERA_RECOVERY,FORMATS,FRONTEND_RECOVERY,TRACE}.md`).**
   Preserved `tick_events.replay` on `due == 0` clock-hold ticks, cleared
   `Smooth` offsets on `ClientEvent::Resynced`, and synced box-score `Stats`

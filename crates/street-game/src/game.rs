@@ -440,7 +440,10 @@ impl Plugin for GamePlugin {
                 FixedUpdate,
                 (
                     |p: Res<Paused>, mut n: ResMut<street_render::net::NetPaused>| n.0 = p.on,
-                    show_rims.after(SimStep).run_if(|p: Res<Paused>| !p.on),
+                    show_rims
+                        .after(SimStep)
+                        .after(crate::tape::step)
+                        .run_if(|p: Res<Paused>| !p.on),
                 )
                     .before(street_render::net::step)
                     .run_if(in_state(Screen::Playing)),
@@ -500,7 +503,7 @@ impl Plugin for GamePlugin {
                     (
                         school_menu_keys.before(pause),
                         school_page_keys.before(pause),
-                        pause,
+                        pause.before(results),
                         results,
                     )
                         .in_set(InGameOverlayInput),
@@ -859,6 +862,12 @@ fn leave_return(
     );
 }
 
+fn clear_after_game_on_load_error(world: &mut World) {
+    if let Some(mut after) = world.get_resource_mut::<AfterGame>() {
+        *after = AfterGame::default();
+    }
+}
+
 /// Load once the loading screen has been drawn and shown a moment.
 fn load_after_a_frame(world: &mut World, mut frames: Local<u32>, mut since: Local<Option<f64>>) {
     // Loaded: the screen waits for Cross (`loading_keys`).
@@ -922,32 +931,33 @@ fn load_after_a_frame(world: &mut World, mut frames: Local<u32>, mut since: Loca
         }
         Err(e) => {
             error!("could not load the match: {e}");
+            clear_after_game_on_load_error(world);
             world.resource_mut::<menu::Message>().0 = format!("Could not load the match: {e}");
             world.resource_mut::<NextState<Screen>>().set(Screen::Menu);
         }
     }
 }
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn spawn_scene(
     mut commands: Commands,
     scene: Res<Scene>,
     disc: Res<Disc>,
     clips: Res<GameClips>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut images: ResMut<Assets<Image>>,
-    mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
-    mut paused: ResMut<Paused>,
-    mut finished: ResMut<Finished>,
-    mut replay: ResMut<Replay>,
+    (mut meshes, mut materials, mut images, mut bindposes): (
+        ResMut<Assets<Mesh>>,
+        ResMut<Assets<StandardMaterial>>,
+        ResMut<Assets<Image>>,
+        ResMut<Assets<SkinnedMeshInverseBindposes>>,
+    ),
+    (mut paused, mut finished, mut replay): (ResMut<Paused>, ResMut<Finished>, ResMut<Replay>),
     (mut tape, mut gamebreaker_task, mut director, mut referee): (
         ResMut<crate::tape::Tape>,
         ResMut<crate::tape::GamebreakerTask>,
         ResMut<crate::tape::Director>,
         ResMut<crate::referee::Referee>,
     ),
-    mut lesson_passed: ResMut<LessonPassed>,
-    mut lesson_run: ResMut<school::LessonRun>,
+    (mut lesson_passed, mut lesson_run): (ResMut<LessonPassed>, ResMut<school::LessonRun>),
     sim: Res<Sim>,
     art: Option<Res<crate::art::Art>>,
 ) {
@@ -1019,6 +1029,7 @@ fn spawn_scene(
         street_render::net::NetCollider {
             radius: sim.world.ball.radius,
         },
+        street_render::net::NetColliderPosition::default(),
         scoped.clone(),
     ));
     if let Some(crowd) = &scene.crowd {
@@ -1064,7 +1075,9 @@ fn show_rims(
     sim: Res<Sim>,
     tape: Option<Res<crate::tape::Tape>>,
     mut skins: Query<&mut street_render::court::HoopSkin>,
+    mut hoop_shadows: Query<&mut street_render::shadow::ShadowSource>,
     mut nets: Query<&mut street_render::net::Net>,
+    mut ball_colliders: Query<&mut street_render::net::NetColliderPosition, With<view::BallView>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     use street_render::court::BoneMove;
@@ -1087,13 +1100,40 @@ fn show_rims(
             }
         }
     }
+    let posed = [0, 1].map(|side| moves[side].map(shown));
     for mut skin in &mut skins {
-        let side = skin.side;
-        skin.pose(moves[side].map(shown), &mut meshes);
+        if let Some(&pose) = posed.get(skin.side) {
+            skin.pose(pose, &mut meshes);
+        }
+    }
+    for mut src in &mut hoop_shadows {
+        if let Some(side) = src.hoop_side()
+            && let Some(&pose) = posed.get(side)
+        {
+            src.pose_hoop(pose);
+        }
     }
     for mut net in &mut nets {
-        let side = net.side();
+        let side = net.side().min(1);
         net.rim = shown(moves[side][4].to_court(side));
+    }
+    let ball_world_pos = if let Some((a, b, t)) = shown_frames {
+        let t = if t.is_finite() {
+            t.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if let Some(from) = a.ball.filter(|v| v.is_finite()) {
+            let to = b.ball.filter(|v| v.is_finite()).unwrap_or(from);
+            from.lerp(to, t)
+        } else {
+            Vec3::from_array(a.world.ball.position).lerp(Vec3::from_array(b.world.ball.position), t)
+        }
+    } else {
+        Vec3::from_array(w.ball.position)
+    };
+    for mut pos in &mut ball_colliders {
+        pos.0 = ball_world_pos.is_finite().then_some(ball_world_pos);
     }
 }
 
@@ -1157,9 +1197,17 @@ pub(crate) fn leave(
     mut time: ResMut<Time<Virtual>>,
     sim: Option<Res<Sim>>,
     session: Option<ResMut<crate::session::Session>>,
+    mut rules: Option<ResMut<crate::rematch_rules::RematchRules>>,
+    mut preview: Option<ResMut<crate::audio::Preview>>,
 ) {
     time.unpause();
     commands.remove_resource::<street_render::shadow::ShadowStyle>();
+    if let Some(rules) = rules.as_deref_mut() {
+        rules.0 = None;
+    }
+    if let Some(preview) = preview.as_deref_mut() {
+        preview.0 = None;
+    }
     // The generator runs on from where the match left it, into the next
     // (a rematch's too: `session.rs`).
     if let (Some(sim), Some(mut session)) = (sim, session) {
@@ -1331,22 +1379,30 @@ pub(crate) fn note_events(
     stats.sync(&sim.world.stats);
     for event in events {
         use street_sim::Event::*;
-        let name = |i: usize| names.0[i].clone();
+        let name = |i: usize| names.0.get(i).cloned().unwrap_or_default();
+        let team_name = |i: usize| teams.0.get(i).map_or("", String::as_str);
         match event {
             Pass { from, style, .. } => {
-                sim.pass_style[from] = style;
+                if let Some(slot) = sim.pass_style.get_mut(from) {
+                    *slot = style;
+                }
                 if matches!(
                     style,
                     PassStyle::Heezay | PassStyle::Glass | PassStyle::Kick
-                ) {
-                    stats.passouts[from] += 1;
+                ) && let Some(count) = stats.passouts.get_mut(from)
+                {
+                    *count += 1;
                 }
             }
             Trick {
                 player,
                 fakeout: Some(_),
                 ..
-            } => stats.fakeouts[player] += 1,
+            } => {
+                if let Some(count) = stats.fakeouts.get_mut(player) {
+                    *count += 1;
+                }
+            }
             _ => {}
         }
         let call = match event {
@@ -1377,8 +1433,8 @@ pub(crate) fn note_events(
             } => format!("{}: BACK 2 PAPA!", name(from)),
             Block { player, shooter } => format!("{} blocks {}", name(player), name(shooter)),
             Steal { player, .. } => format!("{} steals it", name(player)),
-            ShotClockViolation { team } => format!("Shot clock: {} lose it", teams.0[team]),
-            GameOver { winner } => format!("{} win!", teams.0[winner]),
+            ShotClockViolation { team } => format!("Shot clock: {} lose it", team_name(team)),
+            GameOver { winner } => format!("{} win!", team_name(winner)),
             Trick {
                 player,
                 fakeout: Some(victim),
@@ -1389,12 +1445,12 @@ pub(crate) fn note_events(
             Combo {
                 points, multiplier, ..
             } => format!("COMBO x{multiplier}: {points} trick points"),
-            GamebreakerReady { team } => format!("{}: GAMEBREAKER ready", teams.0[team]),
+            GamebreakerReady { team } => format!("{}: GAMEBREAKER ready", team_name(team)),
             Gamebreaker { player, level } => {
                 format!("{}: LEVEL {level} GAMEBREAKER!", name(player))
             }
-            Pocket { team } => format!("{} pocket a gamebreaker", teams.0[team]),
-            Cancel { team } => format!("{} cancel the pocketed gamebreaker", teams.0[team]),
+            Pocket { team } => format!("{} pocket a gamebreaker", team_name(team)),
+            Cancel { team } => format!("{} cancel the pocketed gamebreaker", team_name(team)),
             Goaltend { player, shooter } => {
                 format!("{} rejects {} at the rim!", name(player), name(shooter))
             }
@@ -1486,8 +1542,12 @@ fn pause(
 ) {
     use crate::pause::{Page, row};
     // The rematch rules over the court (`FUN_0025dc88`): their keys, the
-    // game held; Continue starts it again with them.
-    if let Some(d) = rules.0.as_mut() {
+    // game held; Continue starts it again with them. Yield to an active
+    // controller-unplugged notice dialog (`paused.notice`) so Quit stays
+    // reachable.
+    if paused.notice.is_none()
+        && let Some(d) = rules.0.as_mut()
+    {
         // The press that opened it is not the dialog's.
         let fresh = d.ticks == 0;
         d.ticks += 1;
@@ -1505,10 +1565,13 @@ fn pause(
             d.edit.apply(&mut setup.rules);
             rules.0 = None;
             rematch.0 = true;
+            paused.on = false;
+            time.unpause();
             next.set(Screen::Loading);
+        } else {
+            paused.on = online.is_none();
+            time.pause();
         }
-        paused.on = online.is_none();
-        time.pause();
         return;
     }
     // The attract's game has no pause: Start on any pad ends it
@@ -1530,6 +1593,14 @@ fn pause(
     }
     let over = matches!(sim.world.phase, Phase::Over { .. });
     let held = paused.notice.is_some();
+    if over && online.is_some() && paused.open && !held {
+        paused.open = false;
+        paused.asking = false;
+        paused.challenge = false;
+        paused.on = false;
+        time.unpause();
+        return;
+    }
     let was_open = paused.open;
     let mode = front_end_mode(&running, &setup.seats);
     let disabled = crate::pause::disabled(crate::pause::Context {
@@ -1586,7 +1657,7 @@ fn pause(
         if input.back() {
             paused.open = false;
             paused.challenge = false;
-        } else if input.confirm() {
+        } else if input.cross() {
             paused.open = false;
             paused.challenge = false;
             if paused.choice == 0 {
@@ -1612,7 +1683,7 @@ fn pause(
             } else {
                 paused.open = false;
             }
-        } else if input.confirm() {
+        } else if input.cross() {
             if online.is_some() || held {
                 // Online and while a controller is missing: keep playing
                 // or leave.
@@ -1664,12 +1735,12 @@ fn pause(
                 if input.down() {
                     paused.cursor = crate::pause::next_row(paused.cursor, 1, &disabled);
                 }
-                if step != 0 && !disabled[paused.cursor] {
+                if step != 0 && !disabled.get(paused.cursor).copied().unwrap_or(true) {
                     crate::pause::step(paused.cursor, step, &mut opts.0, &mut sound);
                 }
                 if input.back() {
                     paused.open = false;
-                } else if input.confirm() && !disabled[paused.cursor] {
+                } else if input.cross() && !disabled.get(paused.cursor).copied().unwrap_or(true) {
                     match paused.cursor {
                         row::LAYOUT => {
                             paused.page = Page::Layout;
@@ -1719,7 +1790,7 @@ fn pause(
                 // `0x4678d0`: Music Experience, the active experience's songs
                 // (Interactive or Playlist), Song Rotation, Track Info, Exit.
                 let songs = sounds.as_ref().map_or(0, |s| s.songs().len());
-                let kinds = crate::pause::trax_kinds(&opts.0, songs);
+                let mut kinds = crate::pause::trax_kinds(&opts.0, songs);
                 let count = kinds.len();
                 if count > 0 {
                     paused.trax_cursor = paused.trax_cursor.min(count - 1);
@@ -1729,16 +1800,19 @@ fn pause(
                     if input.down() {
                         paused.trax_cursor = (paused.trax_cursor + 1) % count;
                     }
-                    if step != 0 {
-                        let kind = kinds[paused.trax_cursor];
+                    if step != 0
+                        && let Some(&kind) = kinds.get(paused.trax_cursor)
+                    {
                         crate::pause::trax_step(&mut opts.0, kind);
-                        let new_count = crate::pause::trax_kinds(&opts.0, songs).len();
-                        if new_count > 0 {
-                            paused.trax_cursor = paused.trax_cursor.min(new_count - 1);
+                        kinds = crate::pause::trax_kinds(&opts.0, songs);
+                        if !kinds.is_empty() {
+                            paused.trax_cursor = paused.trax_cursor.min(kinds.len() - 1);
                         }
                     }
-                    if input.confirm() {
-                        match kinds[paused.trax_cursor] {
+                    if input.cross()
+                        && let Some(&kind) = kinds.get(paused.trax_cursor)
+                    {
+                        match kind {
                             crate::pause::TraxKind::Exit => paused.page = Page::List,
                             crate::pause::TraxKind::Song { bit } => {
                                 if bit >= street_sim::records::FRONT_END_BIT {
@@ -1824,7 +1898,7 @@ fn open_school_menu(
 /// The lesson menu's keys (`FUN_002b3ad0`) while no lesson runs and the
 /// pause is down; Cross on a lesson launches it (`FUN_002b4400`: the
 /// manager's `FUN_0018ec28`, [`school::stage_world`]).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn school_menu_keys(
     input: MenuInput,
     mut menu: ResMut<crate::school_menu::LessonMenu>,
@@ -1834,7 +1908,10 @@ fn school_menu_keys(
     mut save: ResMut<crate::story::Save>,
     (setup, control): (Res<setup::MatchSetup>, Res<crate::controls::Control>),
     (mut lesson_passed, mut lesson_run): (ResMut<LessonPassed>, ResMut<school::LessonRun>),
-    mut prompt: ResMut<crate::school_prompt::Prompt>,
+    (mut prompt, mut page_overlay): (
+        ResMut<crate::school_prompt::Prompt>,
+        Option<ResMut<crate::school_prompt::Page>>,
+    ),
     mut narration: Option<ResMut<crate::audio::Narration>>,
     (mut fx, mut replay, mut tape, mut gamebreaker_task, mut director, mut hud): (
         Option<ResMut<crate::screen_fx::ScreenFx>>,
@@ -1843,6 +1920,21 @@ fn school_menu_keys(
         Option<ResMut<crate::tape::GamebreakerTask>>,
         Option<ResMut<crate::tape::Director>>,
         Option<ResMut<crate::hud::HudState>>,
+    ),
+    (
+        mut active_camera,
+        mut tick_events,
+        mut stats,
+        mut crowd_applied,
+        mut smooth_clock,
+        mut referee,
+    ): (
+        Option<ResMut<view::ActiveCamera>>,
+        Option<ResMut<TickEvents>>,
+        Option<ResMut<Stats>>,
+        Option<ResMut<CrowdApplied>>,
+        Option<ResMut<crate::smooth::SmoothClock>>,
+        Option<ResMut<crate::referee::Referee>>,
     ),
 ) {
     use crate::school_menu::Key;
@@ -1888,6 +1980,10 @@ fn school_menu_keys(
         // the Cross that launched it is no pass.
         let held = sim.inputs.clone();
         sim.world.settle_presses(&held);
+        let player_count = sim.world.players.len();
+        sim.call.clear();
+        sim.pass_style.fill(PassStyle::Normal);
+        sim.pass_style.resize(player_count, PassStyle::Normal);
         lesson_passed.0 = None;
         *lesson_run = school::LessonRun::default();
         if let Some(fx) = fx.as_mut() {
@@ -1907,6 +2003,27 @@ fn school_menu_keys(
         }
         if let Some(hud) = hud.as_mut() {
             **hud = default();
+        }
+        if let Some(camera) = active_camera.as_mut() {
+            **camera = default();
+        }
+        if let Some(events) = tick_events.as_mut() {
+            **events = default();
+        }
+        if let Some(stats) = stats.as_mut() {
+            **stats = Stats::new(sim.world.players.len());
+        }
+        if let Some(applied) = crowd_applied.as_mut() {
+            **applied = default();
+        }
+        if let Some(clock) = smooth_clock.as_mut() {
+            **clock = default();
+        }
+        if let Some(referee) = referee.as_mut() {
+            **referee = default();
+        }
+        if let Some(page_overlay) = page_overlay.as_mut() {
+            **page_overlay = default();
         }
         prompt.launch(lesson);
         menu.open = false;
@@ -2081,7 +2198,12 @@ fn draw_pause(
 ) {
     use crate::pause::{Dialog, Page, View};
     let mut out = Vec::new();
-    if let (Some(d), Some(look), Some(gm)) = (rules.0.as_ref(), look.as_deref(), gm.as_deref()) {
+    if let (None, Some(d), Some(look), Some(gm)) = (
+        paused.notice,
+        rules.0.as_ref(),
+        look.as_deref(),
+        gm.as_deref(),
+    ) {
         labels.tidy();
         // The sides' people (the rewrite's side 0 is home), "CPU" for a
         // side with nobody.
@@ -2145,7 +2267,11 @@ fn draw_pause(
         } else {
             let trax = if paused.page == Page::Trax {
                 let songs = sounds.as_ref().map_or(&[][..], |s| s.songs());
-                crate::pause::trax_rows(&opts.0, songs, &disc.radio)
+                if disc.common.is_empty() {
+                    crate::pause::trax_rows(&opts.0, songs, &disc.radio)
+                } else {
+                    crate::pause::trax_rows_with_common(&opts.0, songs, &disc.radio, &disc.common)
+                }
             } else {
                 Default::default()
             };
@@ -2200,21 +2326,101 @@ fn is_challenger(seats: &[controls::Seat], device: controls::Device) -> bool {
         .any(|s| s.device.is_none() || s.device == Some(device))
 }
 
+/// Post-game menu actions (`FUN_002d4ed0`, `common_gm.txt` 9, 10, 28, 29, 30).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PostAction {
+    Rematch,
+    QuitToChooseTeam,
+    QuitToMainMenu,
+    QuitToRewards,
+    Continue,
+}
+
+impl PostAction {
+    const fn text_id(self) -> u16 {
+        match self {
+            Self::Rematch => 0x570a,
+            Self::QuitToChooseTeam => 0x571e,
+            Self::QuitToMainMenu => 0x571c,
+            Self::QuitToRewards => 0x571d,
+            Self::Continue => 0x5709,
+        }
+    }
+
+    const fn fallback(self) -> &'static str {
+        match self {
+            Self::Rematch => "REMATCH",
+            Self::QuitToChooseTeam => "QUIT TO CHOOSE TEAM",
+            Self::QuitToMainMenu => "QUIT TO MAIN MENU",
+            Self::QuitToRewards => "QUIT TO REWARDS",
+            Self::Continue => "CONTINUE",
+        }
+    }
+
+    fn label(self, gm: Option<&crate::boards::Gm>) -> String {
+        let text = gm.map_or("", |g| g.text(self.text_id()));
+        if text.is_empty() {
+            self.fallback().to_owned()
+        } else {
+            text.to_owned()
+        }
+    }
+}
+
+fn post_game_actions(was_pickup: bool, online: bool, may_vote: bool) -> Vec<PostAction> {
+    if was_pickup {
+        // A Pick Up game's choices (`FUN_002d4ed0`: `common_gm.txt` 10,
+        // 30, 28, 29; REMATCH first and lit).
+        vec![
+            PostAction::Rematch,
+            PostAction::QuitToChooseTeam,
+            PostAction::QuitToMainMenu,
+            PostAction::QuitToRewards,
+        ]
+    } else if online && may_vote {
+        // As a Pick Up game's: REMATCH first and lit.
+        vec![PostAction::Rematch, PostAction::Continue]
+    } else {
+        vec![PostAction::Continue]
+    }
+}
+
+/// Close an open online pause menu once the match is over (unless a
+/// controller-unplugged notice holds it), and report whether `results` must
+/// yield to an active overlay (`RematchRules`, `Rematch`, or `Paused`).
+fn results_blocked_by_overlay(
+    paused: &mut Paused,
+    online: bool,
+    rules_open: bool,
+    rematching: bool,
+) -> bool {
+    if rules_open || rematching {
+        return true;
+    }
+    if online && paused.open() && !paused.has_notice() {
+        paused.open = false;
+        paused.asking = false;
+        paused.challenge = false;
+    }
+    paused.open()
+}
+
 /// After the final buzzer: the result and the box score, what the story
 /// paid out, then back to the menus. The boards are drawn by
 /// [`crate::boards`] on the game's own layouts; without them, as text.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn results(
     time: Res<Time>,
     input: MenuInput,
     sim: Res<Sim>,
     stats: Res<Stats>,
-    mut running: ResMut<crate::story::Running>,
-    mut save: ResMut<crate::story::Save>,
-    mut lesson_passed: ResMut<LessonPassed>,
-    mut menus: ResMut<menu::Menus>,
-    names: Res<PlayerNames>,
-    teams: Res<TeamNames>,
+    (mut running, mut save, mut lesson_passed, mut menus): (
+        ResMut<crate::story::Running>,
+        ResMut<crate::story::Save>,
+        ResMut<LessonPassed>,
+        ResMut<menu::Menus>,
+    ),
+    (names, teams): (Res<PlayerNames>, Res<TeamNames>),
     (setup, disc, mut post, look, gm): (
         Res<setup::MatchSetup>,
         Res<setup::Disc>,
@@ -2229,22 +2435,35 @@ fn results(
         ResMut<AfterGame>,
     ),
     (mut screen, mut choice, mut was_pickup): (Local<usize>, Local<usize>, Local<bool>),
-    (mut online, mut rules, mut demo, real): (
+    (mut online, mut rules, mut demo, real, rematch): (
         Option<ResMut<crate::online::Online>>,
         ResMut<crate::rematch_rules::RematchRules>,
         Option<ResMut<crate::attract::Before>>,
         Res<Time<Real>>,
+        Option<Res<Rematch>>,
     ),
+    mut paused: ResMut<Paused>,
     mut next: ResMut<NextState<Screen>>,
     mut text: Query<(&mut Text, &mut Visibility), With<ResultsText>>,
 ) {
     let Phase::Over { winner } = sim.world.phase else {
         return;
     };
-    // The rematch rules are up over the court (the pause's keys run
-    // them): the post-game dialog is gone.
-    if rules.0.is_some() {
+    let rules_open = rules.0.is_some();
+    let rematching = rematch.as_ref().is_some_and(|r| r.0);
+    // The rematch rules are up over the court (or just confirmed a rematch
+    // this frame): the post-game dialog is gone.
+    if rules_open || rematching {
         post.options = Vec::new();
+    }
+    // Online has no pause over post-game; offline pause or an unplugged
+    // controller notice holds the results screen underneath.
+    if results_blocked_by_overlay(
+        &mut paused,
+        online.is_some() || setup.online,
+        rules_open,
+        rematching,
+    ) {
         return;
     }
     // The won game's replay plays first (FUN_003248d8's forced replay; the
@@ -2322,7 +2541,7 @@ fn results(
                         kind = crate::boards::Kind::Lesson;
                         lines.push(format!(
                             "LESSON COMPLETE: {}",
-                            school::LESSONS[lesson].title
+                            school::LESSONS.get(lesson).map_or("Lesson", |l| l.title)
                         ));
                         menus.set_return(Some(menu::Page::PlayIt));
                     }
@@ -2412,8 +2631,9 @@ fn results(
                     shown.push(street_sim::story::Notice::StreetChamp);
                 }
                 // A tournament goes back to its bracket.
-                let tournament =
-                    street_sim::story::EVENTS[ev].kind == street_sim::story::EventKind::Tournament;
+                let tournament = street_sim::story::EVENTS
+                    .get(ev)
+                    .is_some_and(|e| e.kind == street_sim::story::EventKind::Tournament);
                 menus.set_return(Some(if tournament {
                     menu::Page::Bracket(ev)
                 } else {
@@ -2585,32 +2805,26 @@ fn results(
     } else {
         pages.len()
     };
-    // After the pages, what next (`common_gm.txt` 9, 10, 28, 30): a Pick
+    // After the pages, what next (`common_gm.txt` 9, 10, 28, 29, 30): a Pick
     // Up game can be played again or its teams picked anew; an online game
     // votes to replay the round with everyone else.
     let may_vote = online.as_ref().is_some_and(|o| o.can_rematch());
     let voted = online.as_ref().is_some_and(|o| o.rematch_voted());
-    let options: Vec<&str> = if *was_pickup {
-        // A Pick Up game's choices (`FUN_002d4ed0`: `common_gm.txt` 10,
-        // 30, 28, 29; REMATCH first and lit).
-        vec![
-            "REMATCH",
-            "QUIT TO CHOOSE TEAM",
-            "QUIT TO MAIN MENU",
-            "QUIT TO REWARDS",
-        ]
-    } else if setup.online && may_vote {
-        // As a Pick Up game's: REMATCH first and lit.
-        vec!["REMATCH", "CONTINUE"]
-    } else {
-        vec!["CONTINUE"]
-    };
-    *choice = (*choice).min(options.len().saturating_sub(1));
+    let actions = post_game_actions(*was_pickup, setup.online, may_vote);
+    let options: Vec<String> = actions.iter().map(|a| a.label(gm.as_deref())).collect();
+    *choice = (*choice).min(actions.len().saturating_sub(1));
     let mut lines = if let Some(page) = pages.get(*screen) {
         page.clone()
     } else {
         let mut l = vec![
-            format!("{} WIN", teams.0[winner].to_uppercase()),
+            format!(
+                "{} WIN",
+                teams
+                    .0
+                    .get(winner)
+                    .map_or("", String::as_str)
+                    .to_uppercase()
+            ),
             String::new(),
         ];
         for (k, o) in options.iter().enumerate() {
@@ -2631,11 +2845,7 @@ fn results(
     ));
     if post.active() {
         post.page = *screen;
-        post.options = if *screen >= last {
-            options.iter().map(|o| (*o).to_owned()).collect()
-        } else {
-            Vec::new()
-        };
+        post.options = if *screen >= last { options } else { Vec::new() };
         post.choice = *choice;
         post.waiting = setup.online && voted;
         for (_, mut visibility) in &mut text {
@@ -2647,12 +2857,12 @@ fn results(
             t.0 = lines.join("\n");
         }
     }
-    if *screen >= last {
+    if *screen >= last && !actions.is_empty() {
         if input.up() {
-            *choice = (*choice + options.len() - 1) % options.len();
+            *choice = (*choice + actions.len() - 1) % actions.len();
         }
         if input.down() {
-            *choice = (*choice + 1) % options.len();
+            *choice = (*choice + 1) % actions.len();
         }
     }
     if !input.confirm() {
@@ -2662,30 +2872,32 @@ fn results(
         *screen += 1;
         return;
     }
-    match options[*choice] {
-        "REMATCH" if setup.online => {
+    match actions.get(*choice).copied() {
+        Some(PostAction::Rematch) if setup.online => {
             // The vote goes to the server; the new round comes back
             // through the lobby when everyone agrees.
             if let Some(o) = online.as_mut() {
                 o.request_rematch();
             }
         }
-        "REMATCH" => {
+        Some(PostAction::Rematch) => {
             // The rematch rules first (`FUN_0025dc88`), then the same
             // teams and court again, with no load.
             menus.set_return(None);
             rules.0 = Some(crate::rematch_rules::RulesDialog::new(&setup.rules));
         }
-        "QUIT TO CHOOSE TEAM" => {
+        Some(PostAction::QuitToChooseTeam) => {
             menus.set_return(Some(menu::Page::ChooseTeam));
             next.set(Screen::Returning);
         }
-        "QUIT TO REWARDS" => {
+        Some(PostAction::QuitToRewards) => {
             menus.set_return(Some(menu::Page::Rewards));
             next.set(Screen::Returning);
         }
         // The front end comes back through its load (class 0x2f).
-        _ => next.set(Screen::Returning),
+        Some(PostAction::QuitToMainMenu | PostAction::Continue) | None => {
+            next.set(Screen::Returning);
+        }
     }
 }
 
@@ -2712,12 +2924,14 @@ fn postgame_pages(
         ("REBOUNDS", &stats.rebounds),
         ("TRICK POINTS", trick_points),
     ];
+    let team0 = teams.first().map_or("", String::as_str);
+    let team1 = teams.get(1).map_or("", String::as_str);
     let head = vec![
-        format!("{} WIN", teams[winner].to_uppercase()),
         format!(
-            "{} {}  -  {} {}",
-            teams[0], w.score[0], w.score[1], teams[1]
+            "{} WIN",
+            teams.get(winner).map_or("", String::as_str).to_uppercase()
         ),
+        format!("{team0} {}  -  {} {team1}", w.score[0], w.score[1]),
         String::new(),
     ];
     // Top Ballers.
@@ -2764,7 +2978,7 @@ fn postgame_pages(
             .map(|i| v.get(i).copied().unwrap_or(0))
             .sum()
     };
-    rundown.push(format!("{:<22} {:>10} {:>10}", "", teams[0], teams[1]));
+    rundown.push(format!("{:<22} {:>10} {:>10}", "", team0, team1));
     let rows: [(&str, [u32; 2]); 6] = [
         (
             "TRICK POINTS",
@@ -4074,5 +4288,381 @@ mod tests {
         assert_eq!(paused.choice, 0);
         assert!(!paused.challenge);
         assert!(!paused.asking);
+    }
+
+    #[test]
+    fn show_rims_poses_hoop_shadows_and_updates_ball_net_collider_position() {
+        let mut app = school_app(0);
+        {
+            let mut sim = app.world_mut().resource_mut::<Sim>();
+            sim.world.rims[0].hang(true);
+            sim.world.rims[0].update();
+            sim.world.ball.position = [12.0, 9.5, -2.0];
+        }
+        let expected_moves = {
+            let sim = app.world().resource::<Sim>();
+            sim.world.rims[0].moves(&sim.world.rim_rigs[0])
+        };
+        let hoop_shadow = app
+            .world_mut()
+            .spawn(street_render::shadow::ShadowSource::hoop(
+                0,
+                std::iter::empty(),
+            ))
+            .id();
+        let ball_entity = app
+            .world_mut()
+            .spawn((
+                view::BallView,
+                street_render::net::NetColliderPosition::default(),
+            ))
+            .id();
+        app.init_resource::<Assets<Mesh>>()
+            .add_systems(Update, show_rims);
+        app.update();
+
+        let shadow = app
+            .world()
+            .get::<street_render::shadow::ShadowSource>(hoop_shadow)
+            .unwrap();
+        let hoop = shadow.hoop.expect("hoop shadow state");
+        assert_eq!(hoop.side, 0);
+        assert_ne!(hoop.moves, [street_render::court::BoneMove::STILL; 5]);
+        assert_eq!(
+            hoop.moves[4].to,
+            Vec3::from_array(expected_moves[4].to),
+            "hoop shadow bone 4 matches sim rim move"
+        );
+        let collider = app
+            .world()
+            .get::<street_render::net::NetColliderPosition>(ball_entity)
+            .unwrap();
+        assert_eq!(collider.0, Some(Vec3::new(12.0, 9.5, -2.0)));
+
+        // Non-finite ball coordinates clear the live override instead of poisoning net physics.
+        app.world_mut().resource_mut::<Sim>().world.ball.position = [f32::NAN, 9.5, -2.0];
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<street_render::net::NetColliderPosition>(ball_entity)
+                .unwrap()
+                .0,
+            None
+        );
+    }
+
+    #[test]
+    fn pause_rejects_start_on_dialogs_and_rematch_rules_guards_notice_and_clears_paused_on() {
+        let build_pause_app = |paused: Paused, rules: crate::rematch_rules::RematchRules| {
+            let mut app = school_app(0);
+            app.add_plugins(bevy::state::app::StatesPlugin)
+                .insert_state(Screen::Playing)
+                .insert_resource(paused)
+                .insert_resource(rules)
+                .init_resource::<Time<Virtual>>()
+                .init_resource::<Time<Real>>()
+                .init_resource::<ButtonInput<KeyCode>>()
+                .init_resource::<crate::pads::PadNav>()
+                .init_resource::<crate::audio::AudioSettings>()
+                .init_resource::<crate::pads::PadSettings>()
+                .init_resource::<crate::audio::Preview>()
+                .init_resource::<menu::Menus>()
+                .init_resource::<Rematch>()
+                .add_systems(Update, pause);
+            app
+        };
+
+        // Start must NOT confirm Quit ("Yes" at choice 0), Accept Challenge
+        // (choice 0), or Missing-Controller Quit (choice 1) when pause_pressed
+        // falls through.
+        for setup_paused in [
+            Paused {
+                open: true,
+                asking: true,
+                choice: 0,
+                ..default()
+            },
+            Paused {
+                open: true,
+                challenge: true,
+                choice: 0,
+                ..default()
+            },
+            Paused {
+                open: true,
+                notice: Some("Controller disconnected"),
+                choice: 1,
+                ..default()
+            },
+        ] {
+            let mut app = build_pause_app(setup_paused, default());
+            let mut pad = Gamepad::default();
+            pad.digital_mut().press(GamepadButton::Start);
+            app.world_mut().spawn(pad);
+            app.update();
+            assert!(
+                matches!(
+                    *app.world().resource::<NextState<Screen>>(),
+                    NextState::Unchanged
+                ),
+                "Start must not confirm dialog and leave Playing"
+            );
+            assert!(app.world().resource::<Paused>().open);
+        }
+
+        // RematchRules yields while `paused.notice` is active, then clears
+        // `paused.on` when confirmed with Cross once the notice is released.
+        let mut dialog = crate::rematch_rules::RulesDialog::new(&street_sim::Rules::default());
+        dialog.ticks = 5;
+        let mut held = Paused {
+            on: true,
+            ..default()
+        };
+        held.hold("Controller disconnected");
+        let mut app = build_pause_app(held, crate::rematch_rules::RematchRules(Some(dialog)));
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Space);
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<crate::rematch_rules::RematchRules>()
+                .0
+                .as_ref()
+                .expect("RematchRules stays open while notice is held")
+                .ticks,
+            5
+        );
+        assert!(matches!(
+            *app.world().resource::<NextState<Screen>>(),
+            NextState::Unchanged
+        ));
+
+        // Release notice and confirm RematchRules with Cross: clears `paused.on`,
+        // `paused.open`, and `rules.0`, sets `rematch.0`, and transitions to Loading.
+        app.world_mut()
+            .resource_mut::<Paused>()
+            .release("Controller disconnected");
+        app.world_mut().resource_mut::<Paused>().on = true;
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::Space);
+        app.world_mut().insert_resource(keys);
+        app.update();
+        assert!(
+            app.world()
+                .resource::<crate::rematch_rules::RematchRules>()
+                .0
+                .is_none()
+        );
+        assert!(app.world().resource::<Rematch>().0);
+        assert!(!app.world().resource::<Paused>().on);
+        assert!(!app.world().resource::<Paused>().open);
+        assert!(!app.world().resource::<Time<Virtual>>().is_paused());
+        assert!(matches!(
+            *app.world().resource::<NextState<Screen>>(),
+            NextState::Pending(Screen::Loading)
+        ));
+    }
+
+    #[test]
+    fn leave_clears_rematch_rules_and_audio_preview_and_load_error_resets_after_game() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let mut time = Time::<Virtual>::default();
+        time.pause();
+        world.insert_resource(time);
+        world.insert_resource(crate::rematch_rules::RematchRules(Some(
+            crate::rematch_rules::RulesDialog::new(&street_sim::Rules::default()),
+        )));
+        world.insert_resource(crate::audio::Preview(Some(
+            crate::audio::PreviewTrack::Interactive(0),
+        )));
+        world.run_system_once(leave).unwrap();
+        assert!(!world.resource::<Time<Virtual>>().is_paused());
+        assert!(
+            world
+                .resource::<crate::rematch_rules::RematchRules>()
+                .0
+                .is_none()
+        );
+        assert!(world.resource::<crate::audio::Preview>().0.is_none());
+
+        world.insert_resource(AfterGame {
+            finished: true,
+            options: Some(street_sim::records::Settings::default()),
+            saves: true,
+        });
+        clear_after_game_on_load_error(&mut world);
+        let after = world.resource::<AfterGame>();
+        assert!(!after.finished && after.options.is_none() && !after.saves);
+    }
+
+    #[test]
+    fn results_overlay_guard_respects_pause_and_closes_online_pause_on_over() {
+        // Offline pause blocks results.
+        let mut offline = Paused {
+            open: true,
+            ..default()
+        };
+        assert!(results_blocked_by_overlay(
+            &mut offline,
+            false,
+            false,
+            false
+        ));
+        assert!(offline.open);
+
+        // Online pause without notice is closed on match over so results can run.
+        let mut online = Paused {
+            open: true,
+            asking: true,
+            ..default()
+        };
+        assert!(!results_blocked_by_overlay(&mut online, true, false, false));
+        assert!(!online.open);
+        assert!(!online.asking);
+
+        // Controller-unplugged notice still holds results even online.
+        let mut held = Paused::default();
+        held.hold("Controller disconnected");
+        assert!(results_blocked_by_overlay(&mut held, true, false, false));
+        assert!(held.open);
+
+        // RematchRules or active rematch blocks results even when pause is closed.
+        let mut clear = Paused::default();
+        assert!(results_blocked_by_overlay(&mut clear, false, true, false));
+        assert!(results_blocked_by_overlay(&mut clear, false, false, true));
+    }
+
+    #[test]
+    fn post_game_actions_labels_and_checked_lookups_are_safe() {
+        assert_eq!(
+            post_game_actions(true, false, false),
+            vec![
+                PostAction::Rematch,
+                PostAction::QuitToChooseTeam,
+                PostAction::QuitToMainMenu,
+                PostAction::QuitToRewards,
+            ]
+        );
+        assert_eq!(
+            post_game_actions(false, true, true),
+            vec![PostAction::Rematch, PostAction::Continue]
+        );
+        assert_eq!(
+            post_game_actions(false, false, false),
+            vec![PostAction::Continue]
+        );
+        assert_eq!(PostAction::Rematch.text_id(), 0x570a);
+        assert_eq!(PostAction::QuitToChooseTeam.text_id(), 0x571e);
+        assert_eq!(PostAction::QuitToMainMenu.text_id(), 0x571c);
+        assert_eq!(PostAction::QuitToRewards.text_id(), 0x571d);
+        assert_eq!(PostAction::Continue.text_id(), 0x5709);
+        assert_eq!(PostAction::Rematch.label(None), "REMATCH");
+        assert_eq!(
+            PostAction::QuitToChooseTeam.label(None),
+            "QUIT TO CHOOSE TEAM"
+        );
+        assert_eq!(PostAction::QuitToMainMenu.label(None), "QUIT TO MAIN MENU");
+        assert_eq!(PostAction::QuitToRewards.label(None), "QUIT TO REWARDS");
+        assert_eq!(PostAction::Continue.label(None), "CONTINUE");
+
+        // Out-of-bounds indices in `note_events` and `postgame_pages` do not panic.
+        let mut app = school_app(0);
+        let mut sim = app.world_mut().remove_resource::<Sim>().unwrap();
+        let mut stats = Stats::new(2);
+        note_events(
+            &mut sim,
+            &mut stats,
+            vec![
+                street_sim::Event::Pass {
+                    from: 99,
+                    to: 98,
+                    style: PassStyle::Heezay,
+                },
+                street_sim::Event::Trick {
+                    player: 99,
+                    points: 500,
+                    level: 0,
+                    script: 0,
+                    fakeout: Some(98),
+                },
+                street_sim::Event::GameOver { winner: 9 },
+            ],
+            &PlayerNames(vec![]),
+            &TeamNames(["A".into(), "B".into()], ["A".into(), "B".into()]),
+        );
+        let pages = postgame_pages(&sim.world, &stats, &[], &[], 9, &[]);
+        assert_eq!(pages.len(), 3);
+    }
+
+    #[test]
+    fn school_menu_keys_resets_camera_events_stats_sim_crowd_smooth_referee_and_page() {
+        let mut app = school_app(0);
+        {
+            let mut sim = app.world_mut().resource_mut::<Sim>();
+            sim.call = "STALE CALL".into();
+            sim.pass_style = vec![PassStyle::Heezay; 6];
+        }
+        let mut stats = Stats::new(6);
+        stats.points[0] = 21;
+        stats.fakeouts[0] = 4;
+        let mut active_camera = view::ActiveCamera::default();
+        active_camera.eye = Vec3::new(99.0, 99.0, 99.0);
+        let tick_events = TickEvents {
+            events: vec![street_sim::Event::GameOver { winner: 0 }],
+            replay: true,
+        };
+        let mut referee = crate::referee::Referee::default();
+        referee.on_court = true;
+        let page = crate::school_prompt::Page {
+            open: Some(street_sim::school::page::TURBO),
+            ..default()
+        };
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::Space);
+        app.init_resource::<Paused>()
+            .insert_resource(keys)
+            .init_resource::<crate::pads::PadNav>()
+            .init_resource::<crate::school_prompt::Prompt>()
+            .insert_resource(page)
+            .insert_resource(active_camera)
+            .insert_resource(tick_events)
+            .insert_resource(stats)
+            .insert_resource(CrowdApplied(77, 3))
+            .init_resource::<crate::smooth::SmoothClock>()
+            .insert_resource(referee)
+            .insert_resource(crate::school_menu::LessonMenu {
+                open: true,
+                category: 0,
+                row: 0,
+                top: 0,
+                state: crate::school_menu::State::Play,
+                ticks: 10,
+            })
+            .add_systems(Update, school_menu_keys);
+        app.update();
+
+        let sim = app.world().resource::<Sim>();
+        assert!(sim.call.is_empty());
+        assert!(sim.pass_style.iter().all(|&s| s == PassStyle::Normal));
+        assert_eq!(
+            app.world().resource::<view::ActiveCamera>().eye,
+            view::ActiveCamera::default().eye
+        );
+        let te = app.world().resource::<TickEvents>();
+        assert!(te.events.is_empty() && !te.replay);
+        let st = app.world().resource::<Stats>();
+        assert_eq!(st.points, vec![0; 6]);
+        assert_eq!(st.fakeouts, vec![0; 6]);
+        let ca = app.world().resource::<CrowdApplied>();
+        assert_eq!((ca.0, ca.1), (0, 0));
+        assert!(!app.world().resource::<crate::referee::Referee>().on_court);
+        assert!(
+            app.world()
+                .resource::<crate::school_prompt::Page>()
+                .open
+                .is_none()
+        );
     }
 }
