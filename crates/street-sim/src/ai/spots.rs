@@ -609,15 +609,16 @@ impl CutMove {
                 r = rr / native_sin_1024(ang).abs().max(1e-4);
             }
         }
+        let side = ctx.side(ctx.team(i)) as f32;
         let mut t = [r * native_cos_1024(ang) + 36.75, r * native_sin_1024(ang)];
         let p = ctx.pos(i);
-        if 25.5 <= p[1].abs() {
-            let out = if 0.0 <= p[1] { t[1] } else { -t[1] };
+        let pz = p[1] * side;
+        if 25.5 <= pz.abs() {
+            let out = if 0.0 <= pz { t[1] } else { -t[1] };
             if 0.0 < out {
                 t = [if 0.0 <= t[0] { 1.0 } else { -1.0 }, 0.0];
             }
         }
-        let side = ctx.side(ctx.team(i)) as f32;
         let t = [t[0] * side, t[1] * side];
         let heading = angle_toward(p, t);
         let level = if 5.0 < dist(p, self.spot) {
@@ -1101,5 +1102,48 @@ mod tests {
         let mut b = Brain::default();
         super::super::with_ctx(&w, |ctx| c.round(ctx, &mut b, 0));
         assert_ne!(b.pad.angle, 0);
+    }
+
+    #[test]
+    fn cut_move_round_sideline_turn_is_symmetric_across_both_teams() {
+        let run = |team: usize, pos: [f32; 2], spot: [f32; 2], init_angle: i32| {
+            let mut w = crate::World::new(
+                crate::tests::hoops(),
+                vec![crate::Player::new(team, pos, 0.0)],
+                crate::Rules::default(),
+                1,
+            );
+            w.tick = 100;
+            w.possession = team;
+            w.game_phase.phase = crate::game_phase::phase::FRONT_COURT;
+            let mut c = CutMove {
+                kind: CutKind::Out,
+                zone: 0,
+                long: false,
+                again: false,
+                spot,
+                there: false,
+                stage: false,
+                dir: 1,
+                radius: 30.0,
+                mid: [0.0; 2],
+                start: 0,
+                last: 0,
+            };
+            let mut b = Brain::default();
+            b.motion.history = [init_angle; 12];
+            super::super::with_ctx(&w, |ctx| {
+                for _ in 0..10 {
+                    c.round(ctx, &mut b, 0);
+                }
+            });
+            b.pad.angle
+        };
+        let a0 = run(0, [20.0, 26.0], [5.0, 26.0], 0);
+        let a1 = run(1, [-20.0, -26.0], [-5.0, -26.0], 512);
+        assert_eq!(a0, angle_toward([20.0, 26.0], [1.0, 0.0]));
+        assert_eq!(a1, angle_toward([-20.0, -26.0], [-1.0, 0.0]));
+        // Exact 180-degree symmetry modulo `angle_toward`'s 1-unit truncate-toward-zero rounding.
+        assert!(turn(a1, (a0 + 512) & 0x3ff).abs() <= 1, "a0={a0}, a1={a1}");
     }
 }

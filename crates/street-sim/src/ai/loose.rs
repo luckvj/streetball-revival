@@ -617,8 +617,8 @@ words! {
     /// ball (opponents nearer the rim than the shot came from, in the paint
     /// over `fps × 6` frames, `FUN_001174e8`) and runs at him, the speed
     /// level by the gap every `fps × 0.15` frames, stopping within 1.4;
-    /// within 4 he presses the pad's 0x4000000 (an action the rewrite does
-    /// not map) once and stands facing the rim.
+    /// within 4 he presses the pad's 0x4000000 (`bits::PICK`,
+    /// [`crate::World::pick_press`]) once and stands facing the rim.
     pub(crate) struct BoxOut {
         target: i32,
         frames: i32,
@@ -660,6 +660,7 @@ impl BoxOut {
         };
         let d = ctx.between(i, t);
         if d < 4.0 {
+            b.press(super::pad::bits::PICK);
             self.pushed = true;
         } else {
             self.settle += 1;
@@ -873,5 +874,48 @@ mod tests {
             lb.wait
         });
         assert_eq!(wait_free, 0);
+    }
+
+    #[test]
+    fn box_out_presses_pick_once_within_four_units_of_paint_camper() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                Player::new(0, [30.0, 0.0], 0.0),
+                Player::new(1, [32.0, 0.0], std::f32::consts::PI),
+                Player::new(0, [10.0, 0.0], 0.0),
+            ],
+            Rules::default(),
+            1,
+        );
+        w.possession = 0;
+        w.ball.state = crate::BallState::Shot;
+        w.ball.shot = Some(crate::Shot {
+            shooter: 2,
+            hoop: 0,
+            made: false,
+            points: 2,
+            gamebreaker: 0,
+            layup: false,
+            tried: 0,
+            slam: None,
+        });
+        let ((push_buttons, next_buttons), _) = super::super::with_ctx(&w, |ctx| {
+            ctx.game.paint[1] = 361;
+            let mut bo = BoxOut::new();
+            let mut b = Brain::default();
+            // First update selects target 1 (frames starts at 12).
+            bo.update(ctx, &mut b, 0);
+            b.pad.buttons = 0;
+            // Second update sees target 1 at d == 2.0 < 4.0 and presses PICK.
+            bo.update(ctx, &mut b, 0);
+            let push_buttons = b.pad.buttons;
+            b.pad.buttons = 0;
+            // Next update has pushed == true and stands facing the rim without pressing PICK.
+            bo.update(ctx, &mut b, 0);
+            (push_buttons, b.pad.buttons)
+        });
+        assert_eq!(push_buttons, super::super::pad::bits::PICK);
+        assert_eq!(next_buttons, 0);
     }
 }

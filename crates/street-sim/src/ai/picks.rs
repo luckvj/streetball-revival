@@ -10,8 +10,9 @@
 //! he waits at his spot, `0x4000000` as he steps into the defender) start
 //! the original's pick animations (families `0x28a..0x28c`, which
 //! `FUN_0016eb80` asks after): the sim plays the press as
-//! [`crate::trick::PICKS`] ([`crate::World::pick_press`]); the stance is
-//! not played.
+//! [`crate::trick::PICKS`] ([`crate::World::pick_press`]) and holds the
+//! stance as [`crate::stand::PICK_STANCE`]
+//! ([`crate::World::pick_stance_hold`]).
 //!
 //! Its timing constants are the static initialisers' (`FUN_00118188`
 //! raw `0x118358..0x1183b8`, `FUN_00119630` raw `0x119800..0x119854`):

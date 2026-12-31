@@ -408,7 +408,7 @@ fn edges(ctx: &Ctx, i: usize, angle: i32) -> i32 {
         return angle;
     }
     let p = ctx.pos(i);
-    let mut a = angle;
+    let mut a = angle & 0x3ff;
     if 40.5 <= p[0] {
         if 512 < a {
             a = if 768 < a { 0 } else { 512 };
@@ -441,3 +441,28 @@ const AVOID: [[i32; 8]; 8] = [
     [-8, -16, -33, -33, 34, 34, 17, 9],
     [-8, -8, -16, -16, 17, 17, 9, 9],
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn edge_angle(pos: [f32; 2], angle: i32) -> i32 {
+        let mut w = crate::World::new(
+            crate::tests::hoops(),
+            vec![crate::Player::new(0, pos, 0.0)],
+            crate::Rules::default(),
+            1,
+        );
+        w.game_phase.phase = crate::game_phase::phase::FRONT_COURT;
+        super::super::with_ctx(&w, |ctx| edges(ctx, 0, angle)).0
+    }
+
+    #[test]
+    fn edges_masks_unwrapped_angles_before_clamping() {
+        assert_eq!(edge_angle([0.0, -25.5], -20), 768);
+        assert_eq!(edge_angle([0.0, -25.5], 1004), 768);
+        assert_eq!(edge_angle([41.0, 0.0], -20), 0);
+        assert_eq!(edge_angle([-41.0, 0.0], 1040), 0);
+        assert_eq!(edge_angle([-41.0, 0.0], -20), 1004);
+    }
+}

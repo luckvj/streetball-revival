@@ -671,7 +671,7 @@ impl Defense {
     ///
     /// The level is the first whose reach (`0x3c69e0` × `skill(3, 1.8, 1,
     /// 1)`) the distance is within; a post defender on a man posting up
-    /// with the ball within 4 stands (the sim has neither). A lower level
+    /// with the ball within 4 stands. A lower level
     /// applies at once; a higher one waits while the distance is within the
     /// current level's second reach, then rises a level at a time (from
     /// standing to 1, or to 2 when it needs 2 or more) once the level has

@@ -5,6 +5,13 @@ its version's part.
 
 ## Unreleased
 
+- **Fix AI `CutMove` sideline frame, edge angle masking, fallen bump check, and `BoxOut` pick press (`street-sim/src/ai/{court,defence,loose,pad,picks,spots}.rs`).**
+  Made `CutMove` sideline turns symmetric across both teams in `spots.rs`,
+  masked unwrapped edge angles before clamping in `pad.rs`, aligned `fallen`
+  with `World::down` during bump reactions in `court.rs`, and pressed pick
+  once within four units of a paint camper in `BoxOut` (`loose.rs`,
+  `defence.rs`, `picks.rs`).
+
 - **Fix HUD meters/offscreen/replay prompt, boards panel cache, pause trax strings, and shared picker counter (`street-game/src/{boards,choose,hud,pause}.rs`).**
   Reset meter blink/pulse/lit state on ready/cancel, cleared song keys on
   track-info toggle, guarded offscreen NDC projection against non-finite/

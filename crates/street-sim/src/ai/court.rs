@@ -383,11 +383,9 @@ impl Ctx<'_> {
         )
     }
 
+    /// Off balance or on the floor (animation flag 0x40, `FUN_0016ea70`).
     pub fn fallen(&self, i: usize) -> bool {
-        matches!(
-            self.w.players[i].action,
-            Action::Stumbling { .. } | Action::Dive { .. }
-        )
+        self.w.down(i)
     }
 
     /// `FUN_001817e0` → `FUN_0016eb80`: channel 0 plays a pick's clip,
@@ -674,5 +672,22 @@ mod tests {
         assert!((d[0] + 1.0).abs() < 1e-6 && d[1].abs() < 1e-6);
         assert_eq!(turn(10, 1000), 34);
         assert_eq!(turn(1000, 10), -34);
+    }
+
+    #[test]
+    fn fallen_matches_world_down_during_bump_reaction() {
+        let mut w = crate::World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [20.0, 0.0], 0.0),
+                crate::Player::new(1, [22.0, 0.0], std::f32::consts::PI),
+            ],
+            crate::Rules::default(),
+            1,
+        );
+        w.start_stand(1, crate::stand::BUMP_REACTION);
+        let (fallen, _) = super::super::with_ctx(&w, |ctx| ctx.fallen(1));
+        assert!(w.down(1));
+        assert_eq!(fallen, w.down(1));
     }
 }
