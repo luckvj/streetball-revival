@@ -2258,4 +2258,133 @@ mod tests {
         let back = Replays::decode(&r.encode()).unwrap();
         assert_eq!(back, r);
     }
+
+    #[test]
+    fn manual_replay_offer_lifecycle_and_suppression() {
+        const MANUAL: u8 = 2;
+        let step_live =
+            |r: &mut Replays, w: &mut World, events: &mut Vec<Event>, presses: &[Press]| {
+                w.tick += 1;
+                r.update(w, events, true, presses, MANUAL, false);
+            };
+
+        // (a) Ordinary basket opens offer -> Replay plays offered span -> Cancel exits cleanly and unfreezes.
+        let mut w = world();
+        let mut r = Replays::default();
+        for _ in 0..120 {
+            step_live(&mut r, &mut w, &mut Vec::new(), &[]);
+        }
+        assert!(!r.manager.offered() && !r.holds_world());
+
+        let score = Event::Score {
+            team: 0,
+            player: 0,
+            points: 1,
+            basket: Basket::Jumper { long: false },
+        };
+        step_live(&mut r, &mut w, &mut vec![score], &[]);
+        assert!(r.manager.offered());
+        assert_eq!(r.manager.prompt, Some(0));
+        assert!(!r.holds_world());
+
+        let replay_press = Press {
+            team: 0,
+            buttons: button::TRICK,
+            other_human: false,
+        };
+        r.update(
+            &mut w,
+            &mut Vec::new(),
+            false,
+            &[replay_press],
+            MANUAL,
+            false,
+        );
+        assert!(r.manager.started);
+        assert!(r.manager.busy() && r.holds_world());
+        assert_eq!(r.manager.speed(), REPEAT_SPEED);
+        let first_shown = r.manager.shown().expect("replay must show offered span");
+
+        for _ in 0..5 {
+            r.update(&mut w, &mut Vec::new(), false, &[], MANUAL, false);
+            assert!(r.holds_world());
+        }
+        let later_shown = r.manager.shown().expect("replay must keep advancing");
+        assert!(later_shown.0.tick >= first_shown.0.tick);
+
+        let cancel_press = Press {
+            team: 0,
+            buttons: button::PASS,
+            other_human: false,
+        };
+        r.update(
+            &mut w,
+            &mut Vec::new(),
+            false,
+            &[cancel_press],
+            MANUAL,
+            false,
+        );
+        assert!(r.manager.ended);
+        assert!(!r.manager.busy() && !r.holds_world());
+        assert!(!r.manager.offered() && r.manager.prompt.is_none());
+
+        // World ticks resume recording cleanly after cancel.
+        step_live(&mut r, &mut w, &mut Vec::new(), &[]);
+        assert!(r.manager.recorded_now && !r.holds_world());
+
+        // (b) Full meter or active Gamebreaker suppresses the Manual offer.
+        w.teams[0].meter = crate::street::METER_FULL;
+        step_live(&mut r, &mut w, &mut vec![score], &[]);
+        assert!(!r.manager.offered() && r.manager.prompt.is_none() && !r.holds_world());
+
+        w.teams[0].meter = 0;
+        let gb_score = Event::Score {
+            team: 0,
+            player: 0,
+            points: 2,
+            basket: Basket::Gamebreaker {
+                level: 1,
+                long: false,
+                dunk: false,
+            },
+        };
+        step_live(&mut r, &mut w, &mut vec![gb_score], &[]);
+        assert!(!r.manager.offered() && r.manager.prompt.is_none() && !r.holds_world());
+
+        // An active Gamebreaker task also blocks playing an offer on Replay press.
+        r.task.step = Some(Step::Wait(30));
+        step_live(&mut r, &mut w, &mut vec![score], &[]);
+        r.update(
+            &mut w,
+            &mut Vec::new(),
+            false,
+            &[replay_press],
+            MANUAL,
+            false,
+        );
+        assert!(!r.manager.busy() && !r.holds_world());
+        r.task.step = None;
+        r.manager.withdraw();
+        step_live(&mut r, &mut w, &mut Vec::new(), &[]);
+
+        // (c) Completing inbound without pressing Replay withdraws the offer without stalling ticks.
+        step_live(&mut r, &mut w, &mut vec![score], &[]);
+        assert!(r.manager.offered() && r.manager.prompt == Some(0) && !r.holds_world());
+        let tick_before = w.tick;
+        for _ in 0..10 {
+            step_live(&mut r, &mut w, &mut Vec::new(), &[]);
+            assert!(!r.holds_world());
+        }
+        assert_eq!(w.tick, tick_before + 10);
+        assert!(r.manager.offered());
+
+        step_live(&mut r, &mut w, &mut vec![Event::Inbound { player: 1 }], &[]);
+        assert!(!r.manager.offered() && r.manager.prompt.is_none());
+        assert!(!r.manager.busy() && !r.holds_world());
+
+        // Pressing Replay after inbound does not start a stale replay; world keeps recording.
+        step_live(&mut r, &mut w, &mut Vec::new(), &[replay_press]);
+        assert!(!r.manager.busy() && !r.holds_world() && r.manager.recorded_now);
+    }
 }

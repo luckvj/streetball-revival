@@ -5,6 +5,10 @@ its version's part.
 
 ## Unreleased
 
+- **Add disc-free regression tests for Be A Legend, League Challenge, and Manual replays (`street-sim/src/{story,replay}.rs`, `street-game/src/rewards.rs`).**
+  Added disc-free regression coverage for Be A Legend progression, League
+  Challenge rewards/unlocks, and Manual replay handling.
+
 - **Align Edit Baller, Edit Moves, premade presets, CAB/Users pulsing, `Look`, and original save import (`street-game/src/{ballers,cab_view,edit_moves,look,menu,original_save,users}.rs`).**
   Immediately deducted/refunded DP and synced wardrobe/moves via
   `sync_wardrobe_to_story` and `sync_moves_to_story` without double-charging

@@ -4882,4 +4882,195 @@ mod tests {
         assert!(s.play(oob, &outcome(true, 0, 0)).is_empty());
         assert_eq!(event_target(oob), 0);
     }
+
+    #[test]
+    fn be_a_legend_full_career_arc_switch_and_round_trip() {
+        let win = |diff: u8| MatchOutcome {
+            won: true,
+            trick_points: 100_000,
+            level1_gamebreakers: 1,
+            level2_gamebreakers: 0,
+            difficulty: diff,
+        };
+        let assert_no_dups = |s: &Story| {
+            let mut owned = s.owned.clone();
+            owned.sort_unstable();
+            owned.dedup();
+            assert_eq!(
+                owned.len(),
+                s.owned.len(),
+                "duplicate owned cards: {:?}",
+                s.owned
+            );
+
+            let mut players = s.unlocked_players.clone();
+            players.sort_unstable();
+            players.dedup();
+            assert_eq!(
+                players.len(),
+                s.unlocked_players.len(),
+                "duplicate unlocked players: {:?}",
+                s.unlocked_players
+            );
+
+            let mut teams = s.unlocked_teams.clone();
+            teams.sort_unstable();
+            teams.dedup();
+            assert_eq!(
+                teams.len(),
+                s.unlocked_teams.len(),
+                "duplicate unlocked teams: {:?}",
+                s.unlocked_teams
+            );
+        };
+
+        let mut s = Story::default();
+        assert!(s.start_career(0, 234));
+        assert_eq!(s.crew, vec![234]);
+        assert!(!s.visible(10) && !s.open(10));
+
+        // 1. Clear Pick-Up (ev 0: target 15, 3/game -> 5 wins) and Pick-Up (ev 1: target 20, 4/game).
+        for _ in 0..5 {
+            s.play(0, &win(1));
+        }
+        assert!(s.cleared(0));
+        assert!(s.open(1));
+        for _ in 0..5 {
+            s.play(1, &win(1));
+        }
+        assert!(s.cleared(1));
+        assert!(s.open(2));
+
+        // 2. Clear multi-round Tournament (ev 2: Single Elimination, rival 145) + Update Team recruit.
+        let mut saw_next_round = false;
+        let mut rounds = 0;
+        while !s.cleared(2) {
+            let notes = s.play(2, &win(1));
+            rounds += 1;
+            assert!(rounds <= 4);
+            if !s.cleared(2) {
+                saw_next_round |= notes.iter().any(|n| matches!(n, Notice::NextRound { .. }));
+                assert!(!s.offers_update(2, true, &[145]));
+            }
+        }
+        assert!(saw_next_round && rounds == 3);
+        assert!(s.unlocked_players.contains(&145));
+        assert!(s.unlocked_teams.contains(&40));
+        assert!(s.offers_update(2, true, &[145]));
+        assert!(s.update_team(1, 145));
+        assert_eq!(s.crew, vec![234, 145]);
+        assert!(
+            !s.update_team(2, 145),
+            "duplicate crew recruit must be rejected"
+        );
+
+        // 3. Progress through remaining events (0..10 and 11..=16), verifying monotonic
+        //    milestones/unlocks, tier-3 nickname trigger, and >= 450 PPs gate for '78 Challenge.
+        let mut prev_milestones = s.milestones;
+        let mut prev_owned_len = s.owned.len();
+        let mut prev_players_len = s.unlocked_players.len();
+        let mut saw_nickname_notice = false;
+        let mut steps = 0;
+        while (0..EVENTS.len()).any(|ev| ev != 10 && !s.cleared(ev)) {
+            let next_ev = (0..EVENTS.len())
+                .find(|&ev| ev != 10 && !s.cleared(ev) && s.open(ev))
+                .expect("at least one non-'78 event should remain open");
+            if s.overall_points() < OVERALL_TARGET {
+                assert!(!s.open(10), "'78 Challenge must stay locked below 450 PPs");
+            }
+            let notes = s.play(next_ev, &win(2));
+            if notes.contains(&Notice::Nickname) {
+                saw_nickname_notice = true;
+            }
+            assert_eq!(
+                prev_milestones & !s.milestones,
+                0,
+                "milestones must be monotonic"
+            );
+            assert!(s.owned.len() >= prev_owned_len);
+            assert!(s.unlocked_players.len() >= prev_players_len);
+            assert_no_dups(&s);
+            prev_milestones = s.milestones;
+            prev_owned_len = s.owned.len();
+            prev_players_len = s.unlocked_players.len();
+            steps += 1;
+            assert!(steps < 200);
+        }
+
+        // Reach tier 5 reputation so overall_points hits 450 (400 event PPs + 50 rep PPs).
+        while s.overall_points() < OVERALL_TARGET {
+            assert!(!s.open(10));
+            let notes = s.play(9, &win(2));
+            if notes.contains(&Notice::Nickname) {
+                saw_nickname_notice = true;
+            }
+            steps += 1;
+            assert!(steps < 300);
+        }
+        assert!(saw_nickname_notice && s.nickname && s.nickname_pending);
+        assert_eq!(s.reputation_level(), REP_MAX_LEVEL);
+        assert!(s.overall_points() >= OVERALL_TARGET);
+        assert!(s.open(10), "'78 Challenge must unlock at >= 450 PPs");
+
+        // 4. Clear '78 Challenge (ev 10) and verify trophy_rewards().
+        assert!(!s.cleared(10));
+        let notes_78 = s.play(10, &win(2));
+        assert!(s.cleared(10));
+        assert!(s.legend_complete());
+        assert_eq!(s.overall_points(), overall_total());
+        assert!(notes_78.contains(&Notice::Player(158)));
+        assert!(notes_78.contains(&Notice::Team(46)));
+        assert!(s.unlocked_players.contains(&158));
+        assert!(s.unlocked_teams.contains(&46));
+
+        // Grant School + League trophies so the 4th trophy reward triggers once.
+        s.school = (1 << SCHOOL_LESSONS) - 1;
+        s.school_trophy = true;
+        s.league_rewarded = true;
+        assert_eq!(s.trophies(), [true, true, true, true]);
+        assert_eq!(
+            s.trophy_rewards(),
+            vec![Notice::Jersey(34), Notice::BossMove(44), Notice::Card(34)]
+        );
+        assert!(s.owned.contains(&34));
+        assert!(s.unlocked_players.contains(&167));
+        assert!(s.unlocked_teams.contains(&34));
+        assert!(
+            s.trophy_rewards().is_empty(),
+            "trophy_rewards must be idempotent"
+        );
+        assert_no_dups(&s);
+
+        let expected_milestones = s.milestones;
+        let expected_owned = s.owned.clone();
+        let expected_players = s.unlocked_players.clone();
+        let expected_teams = s.unlocked_teams.clone();
+
+        // 5. Switch to Career 2 and round-trip through Story::write / Story::read.
+        assert!(s.start_career(1, 235));
+        assert_eq!(s.crew, vec![235]);
+        assert_eq!(s.games, 0);
+        assert_eq!(s.overall_points(), 0);
+        assert!(!s.cleared(0) && !s.cleared(10) && !s.nickname);
+        assert_eq!(s.career_standing(0), Some((overall_total(), true)));
+        assert_eq!(s.career_standing(1), Some((0, false)));
+
+        let mut loaded = Story::read(&s.write()).expect("round-trip must decode");
+        assert_eq!(loaded, s);
+        assert_eq!(loaded.trophies(), [true, true, true, true]);
+        assert!(loaded.trophy_rewards().is_empty());
+        assert_eq!(loaded.milestones, expected_milestones);
+        assert_eq!(loaded.owned, expected_owned);
+        assert_eq!(loaded.unlocked_players, expected_players);
+        assert_eq!(loaded.unlocked_teams, expected_teams);
+        assert_no_dups(&loaded);
+
+        // Career 2 remains isolated while Career 1 restores cleanly after reload.
+        assert_eq!(loaded.crew, vec![235]);
+        assert_eq!(loaded.overall_points(), 0);
+        assert!(loaded.switch_career(0));
+        assert_eq!(loaded.crew, vec![234, 145]);
+        assert_eq!(loaded.overall_points(), overall_total());
+        assert!(loaded.legend_complete() && loaded.nickname);
+    }
 }

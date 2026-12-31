@@ -1033,4 +1033,205 @@ mod tests {
         repair_card_unlocks_for(&cards, &mut story);
         assert!(story.unlocked_players.contains(&168));
     }
+
+    fn synthetic_league_disc(tag: &str) -> (crate::setup::Disc, std::path::PathBuf) {
+        const SECTOR: usize = 2048;
+        let path =
+            std::env::temp_dir().join(format!("street-game-{tag}-{}.iso", std::process::id()));
+        let mut image = vec![0u8; 18 * SECTOR];
+        let pvd = &mut image[16 * SECTOR..17 * SECTOR];
+        pvd[0] = 1;
+        pvd[1..6].copy_from_slice(b"CD001");
+        pvd[156] = 34;
+        pvd[156 + 2..156 + 6].copy_from_slice(&17u32.to_le_bytes());
+        pvd[156 + 10..156 + 14].copy_from_slice(&(SECTOR as u32).to_le_bytes());
+        std::fs::write(&path, &image).unwrap();
+        let iso = street_assets::iso::Iso::open(&path).unwrap();
+
+        let max_team = street_sim::story::REGION_REWARDS
+            .iter()
+            .map(|&(team, _)| usize::from(team))
+            .max()
+            .unwrap();
+        let mut teams: Vec<street_assets::db::Team> = (0..=max_team)
+            .map(|index| street_assets::db::Team {
+                index,
+                name: format!("Team {index}"),
+                city: String::new(),
+                nickname: String::new(),
+                roster: Vec::new(),
+                logo: 0,
+            })
+            .collect();
+        let mut cards = Vec::new();
+        for (region, &(team, court)) in street_sim::story::REGION_REWARDS.iter().enumerate() {
+            let base = region * 3;
+            let roster = vec![
+                usize::from(LEAGUE_RECORDS[base]),
+                usize::from(LEAGUE_RECORDS[base + 1]),
+                usize::from(LEAGUE_RECORDS[base + 2]),
+            ];
+            teams[usize::from(team)].roster = roster;
+            for offset in 0..3 {
+                let idx = base + offset;
+                cards.push(Card {
+                    id: (10 + idx) as i16,
+                    category: LEAGUE_LEGENDS,
+                    index: idx as i16,
+                    cost: 500,
+                    poster: 0,
+                    param: -1,
+                });
+            }
+            let court_idx = COURT_RECORDS
+                .iter()
+                .position(|&c| c == court)
+                .expect("region court mapped in COURT_RECORDS");
+            cards.push(Card {
+                id: (40 + region) as i16,
+                category: COURTS,
+                index: court_idx as i16,
+                cost: 500,
+                poster: 0,
+                param: -1,
+            });
+        }
+
+        let disc = crate::setup::Disc {
+            iso,
+            players: Vec::new(),
+            teams,
+            courts: Vec::new(),
+            cards,
+            ball: (
+                street_assets::eagl::Model::default(),
+                std::collections::BTreeMap::new(),
+            ),
+            base_teams: max_team + 1,
+            poster: Vec::new(),
+            common: Vec::new(),
+            moves: Vec::new(),
+            score: Vec::new(),
+            radio: Vec::new(),
+            nicknames: Vec::new(),
+            nickname_intro: Vec::new(),
+            nickname_flavor: Vec::new(),
+            intros: Default::default(),
+        };
+        (disc, path)
+    }
+
+    #[test]
+    fn league_challenge_five_regions_multi_user_boss_payout_and_shared_unlocks() {
+        use street_sim::story::{
+            LEAGUE_DONE_RP, LEAGUE_RP, MatchOutcome, Notice, REGION_MATCHES, REGION_REWARDS, Story,
+        };
+
+        let (disc, tmp_iso) = synthetic_league_disc("league-multi-user");
+        let hard_win = MatchOutcome {
+            won: true,
+            difficulty: 2,
+            ..Default::default()
+        };
+
+        let mut story = Story::default();
+        let user_a = story.records.add_user("Alice").unwrap();
+        let user_b = story.records.add_user("Bob").unwrap();
+        assert!(story.select_league_user(Some(user_a)));
+
+        let mut expected_rp = 0u32;
+        for (region, &(boss_team, court)) in REGION_REWARDS.iter().enumerate() {
+            let count = REGION_MATCHES[region].len();
+            assert!(!story.league_boss_open(region));
+            assert!(
+                story.play_league(region, count, &hard_win).is_empty(),
+                "region {region} boss must stay locked before ordinary teams"
+            );
+            assert!(!court_unlocked(&story, &disc, usize::from(court)));
+
+            let owned_before = story.owned.clone();
+            for index in 0..count {
+                let notes = story.play_league(region, index, &hard_win);
+                assert_eq!(notes, vec![Notice::RewardPoints(LEAGUE_RP[2])]);
+                expected_rp += LEAGUE_RP[2];
+                assert_eq!(story.reward_points, expected_rp);
+                if index + 1 < count {
+                    assert!(!story.league_boss_open(region));
+                    assert!(story.play_league(region, count, &hard_win).is_empty());
+                }
+            }
+            assert_eq!(story.owned, owned_before);
+            assert!(story.league_boss_open(region));
+
+            let boss_notes = story.play_league(region, count, &hard_win);
+            expected_rp += LEAGUE_RP[2];
+            if region == 4 {
+                expected_rp += LEAGUE_DONE_RP[2];
+                assert!(boss_notes.contains(&Notice::RewardPoints(LEAGUE_DONE_RP[2])));
+                assert!(story.complete_league());
+                assert!(story.league_rewarded);
+                assert!(story.trophies()[1]);
+            } else {
+                assert!(!boss_notes.contains(&Notice::RewardPoints(LEAGUE_DONE_RP[2])));
+                assert!(!story.complete_league());
+                assert!(!story.league_rewarded);
+                assert!(!story.trophies()[1]);
+            }
+            assert_eq!(story.reward_points, expected_rp);
+            assert!(story.unlocked_teams.contains(&boss_team));
+
+            grant_league_region(&mut story, &disc, region);
+            assert!(court_unlocked(&story, &disc, usize::from(court)));
+            for &player in &disc.teams[usize::from(boss_team)].roster {
+                assert!(story.unlocked_players.contains(&(player as u16)));
+            }
+            let after_grant = story.clone();
+            grant_league_region(&mut story, &disc, region);
+            assert_eq!(
+                story, after_grant,
+                "region {region} card/court reward must grant once"
+            );
+        }
+
+        // Replaying the 5th regional boss must not pay LEAGUE_DONE_RP[2] again.
+        let replay_notes = story.play_league(4, REGION_MATCHES[4].len(), &hard_win);
+        expected_rp += LEAGUE_RP[2];
+        assert_eq!(replay_notes, vec![Notice::RewardPoints(LEAGUE_RP[2])]);
+        assert_eq!(story.reward_points, expected_rp);
+
+        // Switch to User B and round-trip through Story::write / Story::read.
+        assert!(story.select_league_user(Some(user_b)));
+        let mut loaded = Story::read(&story.write()).expect("round-trip must decode");
+        assert!(loaded.select_league_user(Some(user_b)));
+        assert_eq!(loaded, story);
+
+        // User B starts at 0/5 regions while retaining shared unlocked cards/courts/trophies.
+        assert_eq!(loaded.region_cleared, 0);
+        assert_eq!(loaded.league_played, 0);
+        assert!(!loaded.complete_league());
+        assert!((0..5).all(|r| !loaded.league_boss_open(r)));
+        assert!(loaded.league_rewarded && loaded.trophies()[1]);
+        assert_eq!(loaded.reward_points, expected_rp);
+        assert_eq!(loaded.owned.len(), 20);
+        let mut dedup_owned = loaded.owned.clone();
+        dedup_owned.sort_unstable();
+        dedup_owned.dedup();
+        assert_eq!(dedup_owned.len(), loaded.owned.len());
+        for &(boss_team, court) in &REGION_REWARDS {
+            assert!(court_unlocked(&loaded, &disc, usize::from(court)));
+            assert!(loaded.unlocked_teams.contains(&boss_team));
+            for &player in &disc.teams[usize::from(boss_team)].roster {
+                assert!(loaded.unlocked_players.contains(&(player as u16)));
+            }
+        }
+
+        // User A's 5/5 progress survives the user switch and save round-trip.
+        let mut back_to_a = loaded;
+        assert!(back_to_a.select_league_user(Some(user_a)));
+        assert!(back_to_a.complete_league());
+        assert_eq!(back_to_a.region_cleared, 0x1f);
+
+        drop(disc);
+        let _ = std::fs::remove_file(&tmp_iso);
+    }
 }
