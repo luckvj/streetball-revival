@@ -237,8 +237,15 @@ pub fn character(c: &Character) -> std::io::Result<Vec<u8>> {
         .materials
         .iter()
         .map(|m| {
+            let color = m.color.map(|v| {
+                if v.is_finite() {
+                    v.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                }
+            });
             let mut pbr = json!({
-                "baseColorFactor": m.color,
+                "baseColorFactor": color,
                 "metallicFactor": 0.0,
                 "roughnessFactor": 1.0,
             });
@@ -300,7 +307,13 @@ pub fn character(c: &Character) -> std::io::Result<Vec<u8>> {
                 .colors
                 .iter()
                 .flatten()
-                .map(|v| v.clamp(0.0, 1.0))
+                .map(|v| {
+                    if v.is_finite() {
+                        v.clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    }
+                })
                 .collect();
             attributes.insert(
                 "COLOR_0".into(),
@@ -326,12 +339,15 @@ pub fn character(c: &Character) -> std::io::Result<Vec<u8>> {
             b.floats(&flat, 4, "VEC4", false, Some(ARRAY_BUFFER)).into(),
         );
         let indices = b.indices(&p.indices);
-        primitives.push(json!({
+        let mut prim = json!({
             "attributes": attributes,
             "indices": indices,
-            "material": p.material,
             "extras": { "name": p.name },
-        }));
+        });
+        if p.material < c.materials.len() {
+            prim["material"] = p.material.into();
+        }
+        primitives.push(prim);
     }
 
     let mut extras = Map::new();
@@ -389,7 +405,7 @@ pub fn library(l: &Library) -> Vec<u8> {
     let mut times: HashMap<(usize, u32), usize> = HashMap::new();
     let mut animations = Vec::new();
     for clip in &l.clips {
-        if let Some(a) = animation(&mut b, &mut times, clip) {
+        if let Some(a) = animation(&mut b, &mut times, clip, l.joints.len()) {
             animations.push(a);
         }
     }
@@ -410,6 +426,7 @@ fn animation(
     b: &mut Builder,
     times: &mut HashMap<(usize, u32), usize>,
     clip: &Clip,
+    joint_count: usize,
 ) -> Option<Value> {
     if !clip.fps.is_finite() || clip.fps <= 0.0 {
         return None;
@@ -424,7 +441,7 @@ fn animation(
     let mut samplers = Vec::new();
     let mut channels = Vec::new();
     for (joint, keys) in &clip.rotations {
-        if keys.is_empty() {
+        if keys.is_empty() || *joint >= joint_count {
             continue;
         }
         let mut flat = Vec::with_capacity(frames * 4);
@@ -449,7 +466,7 @@ fn animation(
         }));
     }
     for (joint, keys) in &clip.translations {
-        if keys.is_empty() {
+        if keys.is_empty() || *joint >= joint_count {
             continue;
         }
         let flat: Vec<f32> = (0..frames)
@@ -597,8 +614,82 @@ mod tests {
                     rotations: Vec::new(),
                     translations: Vec::new(),
                 },
+                2,
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn sanitizes_colors_guards_material_index_and_skips_oob_animation_joints() {
+        let ch = Character {
+            id: "vol2:1".into(),
+            name: "Sanitize".into(),
+            skeleton: "vol2".into(),
+            joints: vec![joint("Root", None)],
+            primitives: vec![Primitive {
+                name: "body".into(),
+                positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                normals: vec![[0.0, 0.0, 1.0]; 3],
+                uvs: vec![[0.0, 0.0]; 3],
+                colors: vec![
+                    [f32::NAN, f32::INFINITY, -0.5, 2.0],
+                    [0.25, 0.5, 0.75, 1.0],
+                    [f32::NEG_INFINITY, 0.0, 1.0, 0.5],
+                ],
+                joints: vec![[0; 4]; 3],
+                weights: vec![[1.0, 0.0, 0.0, 0.0]; 3],
+                indices: vec![0, 1, 2],
+                material: 99,
+            }],
+            materials: vec![Material {
+                name: "m".into(),
+                image: None,
+                color: [f32::NAN, -1.0, 2.0, 0.5],
+                alpha_mask: false,
+            }],
+            images: Vec::new(),
+            scale: 1.0,
+            turn: false,
+            extras: Map::new(),
+        };
+        let bytes = super::character(&ch).unwrap();
+        let (doc, buffers, _) = gltf::import_slice(&bytes).unwrap();
+        let mat = doc.materials().next().unwrap();
+        assert_eq!(
+            mat.pbr_metallic_roughness().base_color_factor(),
+            [1.0, 0.0, 1.0, 0.5]
+        );
+        let prim = doc.meshes().next().unwrap().primitives().next().unwrap();
+        assert!(prim.material().index().is_none());
+        let reader = prim.reader(|b| Some(&buffers[b.index()]));
+        let colors: Vec<[f32; 4]> = reader.read_colors(0).unwrap().into_rgba_f32().collect();
+        assert_eq!(colors[0], [1.0, 1.0, 0.0, 1.0]);
+        assert_eq!(colors[2], [1.0, 0.0, 1.0, 0.5]);
+
+        let lib = Library {
+            name: "lib".into(),
+            skeleton: "vol2".into(),
+            joints: vec![joint("Root", None)],
+            scale: 1.0,
+            turn: false,
+            clips: vec![Clip {
+                name: "oob".into(),
+                fps: 30.0,
+                frames: 2,
+                rotations: vec![
+                    (0, vec![[0.0, 0.0, 0.0, 1.0]; 2]),
+                    (5, vec![[0.0, 0.0, 0.0, 1.0]; 2]),
+                ],
+                translations: vec![(0, vec![[0.0; 3]; 2]), (1, vec![[0.0; 3]; 2])],
+            }],
+        };
+        let bytes = super::library(&lib);
+        let (doc, _, _) = gltf::import_slice(&bytes).unwrap();
+        let anim = doc.animations().next().unwrap();
+        assert_eq!(anim.channels().count(), 2);
+        for channel in anim.channels() {
+            assert_eq!(channel.target().node().index(), 1);
+        }
     }
 }

@@ -1,9 +1,9 @@
 //! The neutral character and animation shapes the glTF writer takes.
 //!
-//! Every game's reader fills these: Vol. 2's PS2 players ([`crate::vol2`]),
-//! and later V3's and Vol. 1's GameCube characters (`street_assets` GC
-//! readers): a skeleton in the game's own bone names and units, skinned
-//! triangle lists, and their images. Nothing here knows a disc format.
+//! Every game's reader fills these: Vol. 2's PS2 players ([`crate::vol2`])
+//! and Street V3's and Street V1's GameCube characters ([`crate::gamecube`]):
+//! a skeleton in the game's own bone names and units, skinned triangle lists,
+//! and their images. Nothing here knows a disc format.
 
 /// One joint, parents first (a joint's parent comes before it).
 #[derive(Clone, Debug, PartialEq)]

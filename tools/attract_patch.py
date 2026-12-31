@@ -57,13 +57,23 @@ class Pine:
             d += p
         return d
 
+    def close(self):
+        self.s.close()
+
     def rpc(self, cmd):
         self.s.sendall(struct.pack("<I", len(cmd) + 4) + cmd)
         n = struct.unpack("<I", self.exact(4))[0]
-        return self.exact(n - 4)
+        if not (5 <= n <= 65536):
+            raise ValueError(f"invalid PINE reply length: {n}")
+        r = self.exact(n - 4)
+        if r[0] != 0:
+            raise RuntimeError(f"PINE RPC failed with status {r[0]}")
+        return r
 
     def read(self, a):
         r = self.rpc(b"\x02" + struct.pack("<I", a))
+        if len(r) < 5:
+            raise ValueError(f"truncated PINE read reply: {len(r)} bytes")
         return struct.unpack_from("<I", r, 1)[0]
 
     def write(self, a, v):
@@ -119,6 +129,23 @@ def extra_draws(p, n):
     return writes
 
 
+def encode_immediate_site(value):
+    if not (0 <= value <= 0xFFFF):
+        raise ValueError(f"patch immediate out of range 0..=0xffff: {value}")
+    return 0x24020000 | value
+
+
+def validate_args(a):
+    for key in SITES:
+        value = getattr(a, key)
+        if value is not None and not (0 <= value <= 0xFFFF):
+            raise ValueError(f"--{key} out of range 0..=0xffff: {value}")
+    if a.extra < 0:
+        raise ValueError(f"--extra must be non-negative: {a.extra}")
+    if not (0 <= a.count <= 0xFFFFFFFF):
+        raise ValueError(f"--count out of u32 range: {a.count}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--court", type=int, required=True)
@@ -129,61 +156,72 @@ def main():
     ap.add_argument("--intro", type=int, nargs=2)
     ap.add_argument("--note")
     a = ap.parse_args()
+    try:
+        validate_args(a)
+    except ValueError as e:
+        raise SystemExit(str(e))
     t0 = time.time()
     p = None
     while p is None:
+        conn = None
         try:
-            p = Pine()
-            p.read(0x3A16B8)
+            conn = Pine()
+            conn.read(0x3A16B8)
+            p = conn
         except Exception:
+            if conn is not None:
+                conn.close()
             p = None
             time.sleep(1)
             if time.time() - t0 > 120:
                 raise SystemExit("no PINE")
-    while p.read(0x3A16B8) != 0x3C040043:
-        time.sleep(0.05)
-    print("ELF up after", round(time.time() - t0, 1), "s", flush=True)
-    writes = []
-    for key, at in SITES.items():
-        value = getattr(a, key)
-        if value is None:
-            continue
-        assert p.read(at) == JAL_RNG, f"{at:#x} is not the generator's call"
-        writes.append((at, 0x24020000 | value))
-    assert p.read(COUNT) == JAL_COUNT and p.read(COUNT + 4) == 0, "count call moved"
-    timer = [
-        0x3C020000 | a.count >> 16,          # lui v0, count
-        0x34420000 | a.count & 0xFFFF,       # ori v0, v0, count
-        I(0x0F, 0, 8, 0x004B),               # lui t0, 0x4b
-        I(0x2B, 8, 2, 0x32E4),               # sw v0, 0x32e4(t0)
-        0x03E00008,                          # jr ra
-        0,
-    ]
-    assert all(p.read(TIMER_STUB + 4 * i) == 0 for i in range(len(timer))), "stub RAM in use"
-    writes += [(TIMER_STUB + 4 * i, w) for i, w in enumerate(timer)]
-    writes += [(COUNT, 0x0C000000 | (TIMER_STUB >> 2))]
-    if a.extra:
-        writes += extra_draws(p, a.extra)
-    if a.intro:
-        pair = 0x3DB318 + a.court * 16
-        for k in range(2):
-            if k != a.intro[0]:
-                writes.append((pair + 8 * k + 4, 1))
-        for j in range(13):
-            if j != a.intro[1]:
-                writes.append((0x3DB2B0 + 8 * j + 4, 1))
-    for at, w in writes:
-        p.write(at, w)
-    for at, w in writes:
-        assert p.read(at) == w
-    print("patched", [(hex(at), hex(w)) for at, w in writes], flush=True)
-    if a.note:
-        with open(a.note, "w") as f:
-            json.dump({"court": a.court, "slot0": a.slot0, "side0": a.side0, "count": a.count,
-                   "extra": a.extra, "intro": a.intro,
-                       "patched": [[at, w] for at, w in writes],
-                       "how": "attract_patch.py: FUN_001db7f8's court/team draws and "
-                              "FUN_001dbe30's timer count forced in emulated RAM"}, f, indent=1)
+    try:
+        while p.read(0x3A16B8) != 0x3C040043:
+            time.sleep(0.05)
+        print("ELF up after", round(time.time() - t0, 1), "s", flush=True)
+        writes = []
+        for key, at in SITES.items():
+            value = getattr(a, key)
+            if value is None:
+                continue
+            assert p.read(at) == JAL_RNG, f"{at:#x} is not the generator's call"
+            writes.append((at, encode_immediate_site(value)))
+        assert p.read(COUNT) == JAL_COUNT and p.read(COUNT + 4) == 0, "count call moved"
+        timer = [
+            0x3C020000 | a.count >> 16,          # lui v0, count
+            0x34420000 | a.count & 0xFFFF,       # ori v0, v0, count
+            I(0x0F, 0, 8, 0x004B),               # lui t0, 0x4b
+            I(0x2B, 8, 2, 0x32E4),               # sw v0, 0x32e4(t0)
+            0x03E00008,                          # jr ra
+            0,
+        ]
+        assert all(p.read(TIMER_STUB + 4 * i) == 0 for i in range(len(timer))), "stub RAM in use"
+        writes += [(TIMER_STUB + 4 * i, w) for i, w in enumerate(timer)]
+        writes += [(COUNT, 0x0C000000 | (TIMER_STUB >> 2))]
+        if a.extra:
+            writes += extra_draws(p, a.extra)
+        if a.intro:
+            pair = 0x3DB318 + a.court * 16
+            for k in range(2):
+                if k != a.intro[0]:
+                    writes.append((pair + 8 * k + 4, 1))
+            for j in range(13):
+                if j != a.intro[1]:
+                    writes.append((0x3DB2B0 + 8 * j + 4, 1))
+        for at, w in writes:
+            p.write(at, w)
+        for at, w in writes:
+            assert p.read(at) == w
+        print("patched", [(hex(at), hex(w)) for at, w in writes], flush=True)
+        if a.note:
+            with open(a.note, "w") as f:
+                json.dump({"court": a.court, "slot0": a.slot0, "side0": a.side0, "count": a.count,
+                       "extra": a.extra, "intro": a.intro,
+                           "patched": [[at, w] for at, w in writes],
+                           "how": "attract_patch.py: FUN_001db7f8's court/team draws and "
+                                  "FUN_001dbe30's timer count forced in emulated RAM"}, f, indent=1)
+    finally:
+        p.close()
 
 
 if __name__ == "__main__":

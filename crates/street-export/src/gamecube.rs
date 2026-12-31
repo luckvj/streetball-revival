@@ -56,6 +56,8 @@ pub struct Exported {
     pub clips: Map<String, Value>,
     pub models: usize,
     pub clip_count: usize,
+    /// Lowercased character IDs from this disc that matched `--only`.
+    pub matched_ids: BTreeSet<String>,
 }
 
 /// A role's clip: the first of these names a library has (any case).
@@ -579,6 +581,7 @@ pub fn export(
         .iter()
         .filter(|c| only.is_empty() || only.iter().any(|o| o.eq_ignore_ascii_case(&c.id)))
         .collect();
+    let matched_ids: BTreeSet<String> = wanted.iter().map(|c| c.id.to_ascii_lowercase()).collect();
 
     // A stock body's height in the game's units, for the guests' heights.
     let stock_units = lib.stock_units(&mut disc);
@@ -686,5 +689,6 @@ pub fn export(
         sets,
         clips,
         clip_count,
+        matched_ids,
     })
 }

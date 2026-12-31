@@ -156,18 +156,93 @@ pub fn rfc3339(secs: u64) -> String {
     )
 }
 
+/// Restores the process-global roster override when dropped so library calls
+/// never leak mod state across invocations.
+pub(crate) struct RosterOverrideGuard {
+    previous: Option<PathBuf>,
+}
+
+impl RosterOverrideGuard {
+    pub(crate) fn set(dir: Option<&std::path::Path>) -> Result<Self, street_assets::Error> {
+        let previous = db::roster_override();
+        db::set_roster_override(dir)?;
+        Ok(Self { previous })
+    }
+}
+
+impl Drop for RosterOverrideGuard {
+    fn drop(&mut self) {
+        if db::set_roster_override(self.previous.as_deref()).is_err() {
+            let _ = db::set_roster_override(None);
+        }
+    }
+}
+
+fn parse_vol2_only_id(id: &str, player_count: usize) -> Option<usize> {
+    let (prefix, rest) = id.split_once(':')?;
+    if !prefix.eq_ignore_ascii_case("vol2") {
+        return None;
+    }
+    rest.parse::<usize>().ok().filter(|&r| r < player_count)
+}
+
+fn select_vol2_wanted(
+    only: &[String],
+    player_count: usize,
+    matched_only: &mut [bool],
+) -> Vec<usize> {
+    if only.is_empty() {
+        return (0..player_count).collect();
+    }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for (idx, id) in only.iter().enumerate() {
+        if let Some(r) = parse_vol2_only_id(id, player_count) {
+            matched_only[idx] = true;
+            if seen.insert(r) {
+                out.push(r);
+            }
+        }
+    }
+    out
+}
+
+fn mark_matched_only(only: &[String], matched_ids: &BTreeSet<String>, matched_only: &mut [bool]) {
+    for (idx, id) in only.iter().enumerate() {
+        if matched_ids.contains(&id.to_ascii_lowercase()) {
+            matched_only[idx] = true;
+        }
+    }
+}
+
+fn warn_unmatched_only(only: &[String], matched_only: &[bool], warnings: &mut Vec<String>) {
+    let mut warned = BTreeSet::new();
+    for (id, &matched) in only.iter().zip(matched_only) {
+        if !matched && warned.insert(id.to_ascii_lowercase()) {
+            warnings.push(format!(
+                "--only: ignoring unknown or out-of-range id {id:?}"
+            ));
+        }
+    }
+}
+
+fn push_unique_own(own: &mut Vec<String>, name: String) {
+    if !own.contains(&name) {
+        own.push(name);
+    }
+}
+
 /// Run the export.
 pub fn characters(opts: &Options, hires: &dyn Hires) -> Result<Report, Error> {
     let start = Instant::now();
     let mut warnings = Vec::new();
-    let roster = match &opts.roster_db {
+    let (_roster_guard, roster) = match &opts.roster_db {
         Some(dir) => {
             let found = db::find_roster_dir(dir)
                 .ok_or_else(|| format!("no {} under {}", db::PLAYERS_FILE, dir.display()))?;
-            db::set_roster_override(Some(&found))?;
-            "legendary"
+            (RosterOverrideGuard::set(Some(&found))?, "legendary")
         }
-        None => "original",
+        None => (RosterOverrideGuard::set(None)?, "original"),
     };
     let out = Out::new(&opts.out)?;
     let mut iso = Iso::open(&opts.vol2)?;
@@ -187,28 +262,8 @@ pub fn characters(opts: &Options, hires: &dyn Hires) -> Result<Report, Error> {
         .ok();
     let banks = Banks::load(&mut iso)?;
 
-    let wanted: Vec<usize> = if opts.only.is_empty() {
-        (0..players.len()).collect()
-    } else {
-        let mut seen = BTreeSet::new();
-        let mut out = Vec::new();
-        for id in &opts.only {
-            match id
-                .strip_prefix("vol2:")
-                .and_then(|s| s.parse::<usize>().ok())
-            {
-                Some(r) if r < players.len() => {
-                    if seen.insert(r) {
-                        out.push(r);
-                    }
-                }
-                _ => warnings.push(format!(
-                    "--only: ignoring unknown or out-of-range id {id:?}"
-                )),
-            }
-        }
-        out
-    };
+    let mut matched_only = vec![false; opts.only.len()];
+    let wanted: Vec<usize> = select_vol2_wanted(&opts.only, players.len(), &mut matched_only);
 
     // Portraits (one sheet per XAPORTS entry).
     let portraits: Vec<Option<ssh::Texture>> = fe::read(&mut iso, "/FE/XAPORTS.BIN")
@@ -508,6 +563,7 @@ pub fn characters(opts: &Options, hires: &dyn Hires) -> Result<Report, Error> {
                     started.elapsed().as_secs_f32()
                 );
                 games.push(gc.game);
+                mark_matched_only(&opts.only, &gc.matched_ids, &mut matched_only);
                 characters.extend(gc.characters);
                 sets.extend(gc.sets);
                 team_json.extend(gc.teams);
@@ -518,6 +574,7 @@ pub fn characters(opts: &Options, hires: &dyn Hires) -> Result<Report, Error> {
             Err(e) => warnings.push(format!("{flag} {}: {e}", path.display())),
         }
     }
+    warn_unmatched_only(&opts.only, &matched_only, &mut warnings);
 
     let manifest = if opts.no_ui {
         Value::Null
@@ -670,7 +727,7 @@ fn animation_set(
                 };
                 if !list.contains(&name) && banks.contains(&name) {
                     if r.player == profile.identity {
-                        own.push(name.clone());
+                        push_unique_own(&mut own, name.clone());
                     }
                     list.push(name);
                 }
@@ -696,7 +753,6 @@ fn animation_set(
         "gaits": gaits,
     });
     if !own.is_empty() {
-        own.dedup();
         set["own"] = own.into();
     }
     set
@@ -816,5 +872,73 @@ mod tests {
             super::team_logo_path(false, 3),
             Some("ui/logos/3.png".into())
         );
+    }
+
+    #[test]
+    fn only_matches_vol2_case_insensitively_and_warns_after_gamecube_ids() {
+        let only: Vec<String> = [
+            "VOL2:0",
+            "vol2:0",
+            "vol2:99",
+            "V3GC:Mario",
+            "v1gc:guest",
+            "bogus:1",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let mut matched = vec![false; only.len()];
+        let wanted = super::select_vol2_wanted(&only, 10, &mut matched);
+        assert_eq!(wanted, vec![0]);
+        assert!(matched[0] && matched[1] && !matched[2] && !matched[3]);
+
+        let gc_ids: std::collections::BTreeSet<String> =
+            ["v3gc:mario".to_string(), "v1gc:guest".to_string()]
+                .into_iter()
+                .collect();
+        super::mark_matched_only(&only, &gc_ids, &mut matched);
+
+        let mut warnings = Vec::new();
+        super::warn_unmatched_only(&only, &matched, &mut warnings);
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings[0].contains("vol2:99"));
+        assert!(warnings[1].contains("bogus:1"));
+    }
+
+    #[test]
+    fn push_unique_own_removes_non_consecutive_duplicates() {
+        let mut own = Vec::new();
+        for name in ["walk_a", "run_b", "walk_a", "jog_c", "run_b"] {
+            super::push_unique_own(&mut own, name.into());
+        }
+        assert_eq!(own, vec!["walk_a", "run_b", "jog_c"]);
+    }
+
+    #[test]
+    fn roster_override_guard_restores_previous_override_on_drop() {
+        let dir = std::env::temp_dir().join("street-export-roster-guard-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Minimal valid little-endian ADF table (1 field, 0 records, pools/strings at 0x1c).
+        let mut adf = vec![0u8; 0x1c];
+        adf[0..4].copy_from_slice(&1u32.to_le_bytes());
+        adf[8..12].copy_from_slice(&0x1cu32.to_le_bytes());
+        adf[12..16].copy_from_slice(&0x1cu32.to_le_bytes());
+        adf[16..20].copy_from_slice(&0x1cu32.to_le_bytes());
+        std::fs::write(dir.join(street_assets::db::PLAYERS_FILE), &adf).unwrap();
+
+        let _reset = super::RosterOverrideGuard::set(None).unwrap();
+        assert_eq!(street_assets::db::roster_override(), None);
+        {
+            let _outer = super::RosterOverrideGuard::set(Some(&dir)).unwrap();
+            assert_eq!(street_assets::db::roster_override(), Some(dir.clone()));
+            {
+                let _inner = super::RosterOverrideGuard::set(None).unwrap();
+                assert_eq!(street_assets::db::roster_override(), None);
+            }
+            assert_eq!(street_assets::db::roster_override(), Some(dir.clone()));
+        }
+        assert_eq!(street_assets::db::roster_override(), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

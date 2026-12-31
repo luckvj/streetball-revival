@@ -2,9 +2,9 @@
 //!
 //! The exporter asks a [`Hires`] for every image it is about to embed; a
 //! replacement (a larger picture of the same texture) goes into the glTF in
-//! its place, and the UVs stay as they are. `street_assets::hires` (branch
-//! `pe-hires`) reads a Dolphin pack for the GameCube Vol. 2 and maps it onto
-//! the PS2 images; [`Pack`] adapts it here once that branch is merged.
+//! its place, and the UVs stay as they are. `street_assets::hires` reads a
+//! Dolphin pack for the GameCube Vol. 2 and maps it onto the PS2 images,
+//! adapted here by [`Pack`].
 
 use street_assets::ssh;
 

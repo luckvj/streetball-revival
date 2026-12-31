@@ -43,12 +43,11 @@ fn main() -> ExitCode {
     }
     let result = match args.first().map(String::as_str) {
         Some("characters") => characters(&args[1..]),
-        Some("save-info") => match args.get(1) {
-            Some(path) => street_export::save_info::read(std::path::Path::new(path)).map(|v| {
+        Some("save-info") => parse_save_info_args(&args[1..]).and_then(|path| {
+            street_export::save_info::read(std::path::Path::new(path)).map(|v| {
                 println!("{}", serde_json::to_string_pretty(&v).expect("JSON"));
-            }),
-            None => Err("save-info needs a save file".into()),
-        },
+            })
+        }),
         Some("-h" | "--help") | None => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -92,9 +91,17 @@ fn check_roster(args: &[String]) -> ExitCode {
     }
 }
 
-fn characters(args: &[String]) -> Result<(), String> {
+fn parse_save_info_args(args: &[String]) -> Result<&str, String> {
+    match args {
+        [] => Err("save-info needs a save file".into()),
+        [path] => Ok(path.as_str()),
+        [_, extra, ..] => Err(format!("unexpected argument {extra} (see usage)")),
+    }
+}
+
+fn parse_characters_args(args: &[String], env_vol2: Option<PathBuf>) -> Result<Options, String> {
     let mut out = None;
-    let mut vol2 = std::env::var_os("STREET_ISO").map(PathBuf::from);
+    let mut vol2 = env_vol2;
     let mut opts = Options {
         out: PathBuf::new(),
         vol2: PathBuf::new(),
@@ -129,9 +136,13 @@ fn characters(args: &[String]) -> Result<(), String> {
                     .collect()
             }
             "--threads" => {
-                opts.threads = value()?
+                let n: usize = value()?
                     .parse()
-                    .map_err(|_| "--threads needs a number (see usage)".to_string())?
+                    .map_err(|_| "--threads needs a positive number (see usage)".to_string())?;
+                if n == 0 {
+                    return Err("--threads needs a number >= 1 (see usage)".to_string());
+                }
+                opts.threads = n;
             }
             "--all-anims" => opts.all_anims = true,
             "--no-ui" => opts.no_ui = true,
@@ -140,6 +151,11 @@ fn characters(args: &[String]) -> Result<(), String> {
     }
     opts.out = out.ok_or("characters needs --out <dir> (see usage)")?;
     opts.vol2 = vol2.ok_or("characters needs --vol2 <iso> or $STREET_ISO (see usage)")?;
+    Ok(opts)
+}
+
+fn characters(args: &[String]) -> Result<(), String> {
+    let opts = parse_characters_args(args, std::env::var_os("STREET_ISO").map(PathBuf::from))?;
     let pack: Box<dyn hires::Hires> = match &opts.hires {
         Some(dir) => Box::new(hires::Pack::open(dir)?),
         None => Box::new(hires::None_),
@@ -163,4 +179,33 @@ fn characters(args: &[String]) -> Result<(), String> {
         report.seconds
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vec_args(s: &str) -> Vec<String> {
+        s.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn save_info_rejects_missing_and_extra_arguments() {
+        assert!(parse_save_info_args(&[]).is_err());
+        assert_eq!(parse_save_info_args(&vec_args("save.dat")), Ok("save.dat"));
+        assert!(parse_save_info_args(&vec_args("save.dat extra")).is_err());
+    }
+
+    #[test]
+    fn characters_rejects_zero_threads() {
+        let Err(err) = parse_characters_args(&vec_args("--out out --vol2 d.iso --threads 0"), None)
+        else {
+            panic!("expected --threads 0 to fail");
+        };
+        assert!(err.contains("--threads"));
+
+        let opts =
+            parse_characters_args(&vec_args("--out out --vol2 d.iso --threads 2"), None).unwrap();
+        assert_eq!(opts.threads, 2);
+    }
 }

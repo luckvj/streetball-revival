@@ -5,6 +5,13 @@ its version's part.
 
 ## Unreleased
 
+- **Harden `street-export`, `street-launcher`, CI workflows, and Python tools (`street-export/src/*.rs`, `street-launcher/src/main.rs`, `.github/workflows/{ci,release}.yml`, `tools/*.py`).**
+  Hardened GLB/export/check/model/UI/hires/GameCube edge cases in
+  `street-export` and launcher error/bounds handling in `street-launcher`;
+  hardened `.github/workflows/{ci,release}.yml`; hardened Python inspection,
+  patching, extraction, and `publish_check.py` scripts; and expanded
+  `tools/tests/{test_extractors,test_publish_check}.py`.
+
 - **Fix gait trig determinism, switch/pass/dunk/gamebreaker parity, and stale sim docs (`street-sim/src/{ball,control,game_class,ordinary,receiver,stats,timing}.rs`).**
   Used deterministic `math::sin`/`cos` in `PlayerGaitChannel::update`
   (`ordinary.rs`); penalized bumped teammates via `World::down` in

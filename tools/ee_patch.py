@@ -130,19 +130,37 @@ def uses_acc_register(w):
 
 
 def text_section(d):
+    if len(d) < 0x34 or d[:6] != b'\x7fELF\x01\x01':
+        raise ValueError('not a little-endian ELF32 executable')
     shoff, = struct.unpack_from('<I', d, 0x20)
     shnum, shstr = struct.unpack_from('<HH', d, 0x30)
-    names = struct.unpack_from('<10I', d, shoff + 40 * shstr)[4]
+    if shnum == 0 or shstr >= shnum or shoff + 40 * shnum > len(d):
+        raise ValueError('ELF section header table out of bounds')
+    str_hdr = struct.unpack_from('<10I', d, shoff + 40 * shstr)
+    names_off, names_size = str_hdr[4], str_hdr[5]
+    if names_off + names_size > len(d):
+        raise ValueError('ELF section string table out of bounds')
+    names_end = names_off + names_size
     for i in range(shnum):
         nm, t, fl, addr, off, size = struct.unpack_from('<6I', d, shoff + 40 * i)
-        if d[names + nm:d.index(b'\0', names + nm)] == b'.text':
+        if names_off + nm >= names_end:
+            continue
+        end = d.find(b'\0', names_off + nm, names_end)
+        if end == -1:
+            continue
+        if d[names_off + nm:end] == b'.text':
+            if off + size > len(d):
+                raise ValueError('ELF .text section out of bounds')
             return off, size
     raise SystemExit('no .text section')
 
 
 def main():
+    if len(sys.argv) < 3:
+        raise SystemExit('usage: python tools/ee_patch.py <src> <dst>')
     src, dst = sys.argv[1:3]
-    d = bytearray(open(src, 'rb').read())
+    with open(src, 'rb') as f:
+        d = bytearray(f.read())
     stats = {k: 0 for k in ('lq', 'sq', 'mult3', 'sa', 'eidi', 'mmi', 'mmi_approx', 'acc', 'fpu_approx')}
     clash = 0
     # Only .text: the one PT_LOAD segment also holds data, which must not change.
@@ -151,7 +169,8 @@ def main():
         w, = struct.unpack_from('<I', d, k)
         clash += uses_acc_register(w)
         struct.pack_into('<I', d, k, patch(w, stats))
-    open(dst, 'wb').write(d)
+    with open(dst, 'wb') as f:
+        f.write(d)
     print(stats, 'instructions already using $f%d:' % ACC, clash)
 
 

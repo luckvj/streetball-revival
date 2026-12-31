@@ -80,13 +80,25 @@ jobs:
             StreetballRevival-${{ github.ref_name }}-windows.exe
           if-no-files-found: ignore
       - name: The release page's text (this version's changes, then the guide)
+        if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         run: python tools/release_body.py "${{ github.ref_name }}" > release_body.md
-      - uses: softprops/action-gh-release@v2
+      - name: Publish GitHub Release (Windows)
+        if: startsWith(github.ref, 'refs/tags/') && matrix.os == 'windows-latest'
+        uses: softprops/action-gh-release@v2
         with:
           prerelease: true
           name: Streetball Revival ${{ github.ref_name }} (beta)
           files: |
             StreetballRevival-${{ github.ref_name }}-windows.exe
+            streetball-revival-${{ github.ref_name }}-${{ matrix.platform }}.zip
+          body_path: release_body.md
+      - name: Publish GitHub Release (Linux)
+        if: startsWith(github.ref, 'refs/tags/') && matrix.os == 'ubuntu-latest'
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: true
+          name: Streetball Revival ${{ github.ref_name }} (beta)
+          files: |
             streetball-revival-${{ github.ref_name }}-${{ matrix.platform }}.zip
           body_path: release_body.md

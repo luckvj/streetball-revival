@@ -41,19 +41,29 @@ SECTIONS = [
 
 def ram(path):
     with zipfile.ZipFile(path) as z:
-        name = next(n for n in z.namelist() if n.lower().endswith('eememory.bin'))
+        name = next((n for n in z.namelist() if n.lower().endswith('eememory.bin')), None)
+        if name is None:
+            raise ValueError(f'{path}: missing eeMemory.bin')
         return z.read(name)
 
 
+def extract_sections(memory, path='<memory>'):
+    out = bytearray()
+    for offset, length in SECTIONS:
+        start = GAME_DATA + offset
+        if start + length > len(memory):
+            raise ValueError(f'{path}: EE RAM truncated (need {start + length} bytes, got {len(memory)})')
+        out += struct.pack('<I', length) + memory[start:start + length]
+    return bytes(out)
+
+
 def main():
+    if len(sys.argv) < 3:
+        raise SystemExit(__doc__)
     prefix, states = sys.argv[1], sys.argv[2:]
     for n, path in enumerate(states, 1):
         memory = ram(path)
-        out = bytearray()
-        for offset, length in SECTIONS:
-            start = GAME_DATA + offset
-            out += struct.pack('<I', length) + memory[start:start + length]
-        assert len(out) == 42020
+        out = extract_sections(memory, path)
         with open(f'{prefix}-{n}.bin', 'wb') as f:
             f.write(out)
         print(f'{prefix}-{n}.bin', path)

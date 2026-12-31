@@ -126,15 +126,20 @@ pub fn run(o: &Options) -> Result<Report, String> {
         }
         _ => {}
     }
-    let mut base = street_assets::roster_share::Base::Original;
-    if let Some(dir) = &o.roster_db {
-        let found = db::find_roster_dir(dir)
-            .ok_or_else(|| format!("no {} under {}", db::PLAYERS_FILE, dir.display()))?;
-        db::set_roster_override(Some(&found)).map_err(|e| e.to_string())?;
-        base = street_assets::roster_share::Base::Mod(
-            db::roster_mod_id(&found).map_err(|e| e.to_string())?,
-        );
-    }
+    let (_roster_guard, base) = match &o.roster_db {
+        Some(dir) => {
+            let found = db::find_roster_dir(dir)
+                .ok_or_else(|| format!("no {} under {}", db::PLAYERS_FILE, dir.display()))?;
+            let guard =
+                crate::export::RosterOverrideGuard::set(Some(&found)).map_err(|e| e.to_string())?;
+            let id = db::roster_mod_id(&found).map_err(|e| e.to_string())?;
+            (guard, street_assets::roster_share::Base::Mod(id))
+        }
+        None => {
+            let guard = crate::export::RosterOverrideGuard::set(None).map_err(|e| e.to_string())?;
+            (guard, street_assets::roster_share::Base::Original)
+        }
+    };
     let players = db::players(&mut iso).map_err(|e| e.to_string())?;
     let teams = db::teams(&mut iso).map_err(|e| e.to_string())?;
     let created = match &o.save {

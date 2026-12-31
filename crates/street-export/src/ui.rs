@@ -479,7 +479,7 @@ fn kit<R: Read + Seek>(
         }
         let mut tops = Vec::new();
         let mut bottoms = Vec::new();
-        for c in 0..11i16 {
+        for c in 0..KIT_OUTFIT_COUNT {
             let mut top = Vec::new();
             let mut bottom = Vec::new();
             for v in 0..3i16 {
@@ -557,7 +557,22 @@ fn accessories<R: Read + Seek>(
     Ok(Value::Object(done.into_iter().collect()))
 }
 
+/// The number of outfits per Create A Baller build (`street_sim::cab::OUTFITS`).
+const KIT_OUTFIT_COUNT: i16 = 9;
+
 /// The number of images each accessory slot offers, for the catalog.
 pub fn accessory_choices(manifest: &Value, base: &str) -> usize {
     manifest["accessories"][base].as_array().map_or(0, Vec::len)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kit_outfit_count_matches_cab_outfits() {
+        for build in &street_sim::cab::OUTFITS {
+            assert_eq!(build.len(), KIT_OUTFIT_COUNT as usize);
+        }
+    }
 }

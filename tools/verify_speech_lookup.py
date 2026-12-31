@@ -16,30 +16,42 @@ from iso_extract import SECTOR, walk
 def read_disc(path):
     with open(path, "rb") as disc:
         disc.seek(16 * SECTOR)
-        root = disc.read(SECTOR)[156:190]
+        pvd = disc.read(SECTOR)
+        if len(pvd) < 190 or pvd[1:6] != b"CD001":
+            raise ValueError("not an ISO9660 disc image (missing CD001 volume descriptor)")
+        root = pvd[156:190]
         files = {}
         walk(disc, struct.unpack_from("<I", root, 2)[0],
              struct.unpack_from("<I", root, 10)[0], "", files)
         result = []
         for name in ("/SLUS_206.51", "/SPEECH/PLYRHDRS.BIG"):
+            if name not in files:
+                raise ValueError(f"missing {name} on disc image")
             sector, size = files[name]
             disc.seek(sector * SECTOR)
-            result.append(disc.read(size))
+            blob = disc.read(size)
+            if len(blob) != size:
+                raise ValueError(f"truncated read for {name}: got {len(blob)} of {size} bytes")
+            result.append(blob)
         return result
 
 
 class Executable:
     def __init__(self, data):
-        if data[:7] != b"\x7fELF\x01\x01\x01":
+        if len(data) < 0x34 or data[:7] != b"\x7fELF\x01\x01\x01":
             raise ValueError("expected the original ELF32 little-endian executable")
         self.data = data
         self.segments = []
         offset = struct.unpack_from("<I", data, 0x1c)[0]
         count = struct.unpack_from("<H", data, 0x2c)[0]
+        if offset + count * 32 > len(data):
+            raise ValueError("ELF program header table out of bounds")
         for index in range(count):
             kind, file_offset, address, _, size, _, _, _ = struct.unpack_from(
                 "<8I", data, offset + index * 32)
             if kind == 1:
+                if file_offset + size > len(data):
+                    raise ValueError(f"ELF PT_LOAD segment {index} out of bounds")
                 self.segments.append((address, file_offset, size))
 
     def word(self, address):
@@ -125,10 +137,17 @@ def main():
         is_shot = name.lower().startswith("shot")
         if not is_shot and not name.lower().startswith("action"):
             continue
+        if offset + size > len(archive):
+            raise ValueError(f"speech header {name!r} slice {offset}+{size} exceeds archive size")
         header = archive[offset:offset + size]
+        if len(header) < 12:
+            raise ValueError(f"speech header {name!r} truncated ({len(header)} bytes)")
         voice = struct.unpack_from("<H", header, 2)[0]
         voices.add((is_shot, voice))
-        for ordinal in range(header[5]):
+        count = header[5]
+        if 12 + count * 4 > len(header):
+            raise ValueError(f"speech header {name!r} selector table ({count} entries) truncated")
+        for ordinal in range(count):
             start = struct.unpack_from(">H", header, 12 + ordinal * 4)[0]
             expected = tables[(is_shot, voice)][start]
             actual = executable.lookup(voice, start * 256, 0x1c4b20 if is_shot else 0x1af230)

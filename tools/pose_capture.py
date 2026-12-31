@@ -18,11 +18,13 @@ Usage: python pose_capture.py <out.json> <state.p2s>...
 """
 import json
 import math
+from pathlib import Path
 import struct
 import sys
 import zipfile
 
 GAME_ROOT = 0x3d30bc
+MAX_BONES = 256
 
 
 def finite(value):
@@ -36,16 +38,26 @@ def finite(value):
 
 
 def state(path):
-    ee = zipfile.ZipFile(path).read('eeMemory.bin')
+    with zipfile.ZipFile(path) as z:
+        name = next((n for n in z.namelist() if n.lower().endswith('eememory.bin')), None)
+        if name is None:
+            raise ValueError(f'{path}: missing eeMemory.bin')
+        ee = z.read(name)
+
+    def _check(a, size=4):
+        off = a & 0x1ffffff
+        if off + size > len(ee):
+            raise ValueError(f'{path}: EE RAM address {a:#x} (+{size}) exceeds {len(ee)} bytes')
+        return off
 
     def word(a):
-        return struct.unpack_from('<I', ee, a & 0x1ffffff)[0]
+        return struct.unpack_from('<I', ee, _check(a))[0]
 
     def signed(a):
-        return struct.unpack_from('<i', ee, a & 0x1ffffff)[0]
+        return struct.unpack_from('<i', ee, _check(a))[0]
 
     def floats(a, n):
-        return [struct.unpack_from('<f', ee, (a + 4 * k) & 0x1ffffff)[0] for k in range(n)]
+        return [struct.unpack_from('<f', ee, _check(a + 4 * k))[0] for k in range(n)]
 
     game = word(GAME_ROOT)
     ball = word(game + 0x130)
@@ -54,7 +66,8 @@ def state(path):
         array = word(team + 0x44)
         actors += [word(array + 4 * k) for k in range(3)]
     holder = word(ball + 0xf4)
-    out = {'state': path.rsplit('.', 2)[-2], 'tick': word(game + 0x128),
+    label = Path(path).stem
+    out = {'state': label, 'tick': word(game + 0x128),
            'ball': floats(ball + 0x30, 3), 'ball_radius': floats(ball + 0x11c, 1)[0],
            'ball_holder': actors.index(holder) if holder in actors else -1, 'actors': []}
     for a in actors:
@@ -69,7 +82,10 @@ def state(path):
                              'flags48': word(ch + 0x48)})
         bones = []
         records = word(model + 0x54)
-        for b in range(word(model)):
+        bone_count = word(model)
+        if bone_count > MAX_BONES:
+            raise ValueError(f'{path}: implausible bone count {bone_count}')
+        for b in range(bone_count):
             r = records + b * 0xb0
             bones.append({'p': floats(r, 3), 'q': floats(r + 0x20, 4), 'parent': signed(r + 0x40)})
         out['actors'].append({'position': floats(a + 0x30, 3), 'heading': signed(a + 0xa8),

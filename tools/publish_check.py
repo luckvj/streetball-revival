@@ -2,8 +2,8 @@
 
 Walks the repository and fails when it finds anything taken from the disc:
 files over 2 MB, game-data file extensions, or game-data magic numbers.
-Build output (target/) and hidden folders (git metadata, local tool
-folders) are skipped; none are release contents.
+Build output (target/) and hidden folders other than .github (git metadata,
+local tool folders) are skipped; none are release contents.
 
 Run from the repository root:  python tools/publish_check.py
 """
@@ -55,28 +55,33 @@ SCREENSHOT_LIMIT = 512 * 1024
 LAUNCHER_ART = os.path.join("crates", "street-launcher", "assets")
 
 
-_TRACKED = None
+_TRACKED = {}
 
 
 def tracked(root, rel):
     """Whether git tracks `rel` (untracked local notes are not published)."""
-    global _TRACKED
-    if _TRACKED is None:
+    key = os.path.realpath(root)
+    files = _TRACKED.get(key)
+    if files is None:
         import subprocess
         try:
             out = subprocess.run(["git", "-C", root, "ls-files"], capture_output=True, text=True).stdout
-            _TRACKED = {os.path.normpath(p) for p in out.splitlines()}
+            files = {os.path.normpath(p) for p in out.splitlines()}
         except OSError:
-            _TRACKED = set()
-        if not _TRACKED:
-            return True
-    return os.path.normpath(rel) in _TRACKED
+            files = set()
+        _TRACKED[key] = files
+    if not files:
+        return True
+    return os.path.normpath(rel) in files
 
 
 def offenders(root):
     found = []
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")]
+        dirnames[:] = [
+            d for d in dirnames
+            if d not in SKIP_DIRS and (d == ".github" or not d.startswith("."))
+        ]
         for name in filenames:
             path = os.path.join(dirpath, name)
             rel = os.path.relpath(path, root)

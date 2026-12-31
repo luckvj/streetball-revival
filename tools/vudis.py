@@ -154,8 +154,17 @@ def dis(code, base_pc=0):
         yield pc, u, l
 
 
-if __name__ == '__main__':
-    d = open(sys.argv[1], 'rb').read()
+def main():
+    if len(sys.argv) < 4:
+        raise SystemExit('usage: python tools/vudis.py <file> <offset> <count>')
+    with open(sys.argv[1], 'rb') as f:
+        d = f.read()
     off, n = int(sys.argv[2], 0), int(sys.argv[3], 0)
+    if off < 0 or n < 0 or off + n * 8 > len(d):
+        raise SystemExit(f'range {off:#x}..{off + n * 8:#x} out of bounds for {len(d)} bytes')
     for pc, u, l in dis(d[off:off + n * 8]):
         print(f'{pc * 8:04x}  {u:44s} {l}')
+
+
+if __name__ == '__main__':
+    main()

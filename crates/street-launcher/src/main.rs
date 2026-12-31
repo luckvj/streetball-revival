@@ -206,7 +206,16 @@ fn save_config(config: &Path, data: &LauncherConfig) -> Result<(), String> {
         );
     }
     let value = serde_json::Value::Object(obj);
-    std::fs::write(config, serde_json::to_string_pretty(&value).unwrap()).map_err(|e| e.to_string())
+    let json = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
+    let mut tmp = config.as_os_str().to_os_string();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
+    if let Err(e) = std::fs::rename(&tmp, config) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    Ok(())
 }
 
 /// Whether `path` is a disc image of the release the game reads.
@@ -275,6 +284,24 @@ static GAME: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/street-game.defla
 #[cfg(embedded_game)]
 const GAME_LEN: &str = env!("STREET_GAME_LEN");
 
+#[cfg(any(embedded_game, test))]
+fn write_unpacked_game(part: &Path, path: &Path, game: &[u8]) -> Option<()> {
+    let result: std::io::Result<()> = (|| {
+        std::fs::write(part, game)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(part, std::fs::Permissions::from_mode(0o755))?;
+        }
+        std::fs::rename(part, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(part);
+        return None;
+    }
+    Some(())
+}
+
 /// The carried game, written out to `<local app data>\Streetball
 /// Revival\game-<hash>` the first time this build runs (older builds'
 /// copies removed).
@@ -297,13 +324,7 @@ fn unpacked_game(portable: Option<&Path>) -> Option<PathBuf> {
         }
         std::fs::create_dir_all(path.parent()?).ok()?;
         let part = path.with_extension("part");
-        std::fs::write(&part, game).ok()?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755)).ok()?;
-        }
-        std::fs::rename(&part, &path).ok()?;
+        write_unpacked_game(&part, &path, &game)?;
         prune_stale_game_dirs(&base, &name);
     }
     Some(path)
@@ -528,7 +549,7 @@ impl eframe::App for Launcher {
                 let time = ctx.input(|i| i.time) as f32;
                 let (pointer, dt) = ctx.input(|i| (i.pointer.latest_pos(), i.stable_dt));
                 self.arena.draw(&painter, screen, pointer, dt);
-                self.draw_field(&painter, screen, time);
+                self.draw_field(&painter, screen, time, dt);
 
                 let t = self.since.elapsed().as_secs_f32();
                 let fade = ease((t / 0.9).min(1.0));
@@ -709,11 +730,28 @@ impl eframe::App for Launcher {
     }
 }
 
+fn step_particle(p: &mut Particle, dt: f32) {
+    let scale = if dt.is_finite() {
+        (dt.max(0.0) * 60.0).min(2.0)
+    } else {
+        0.0
+    };
+    p.pos += p.drift * (0.4 + p.depth) * scale;
+    if p.pos.y < -0.05 {
+        p.pos.y += 1.1;
+    }
+    if p.pos.x < -0.05 {
+        p.pos.x += 1.1;
+    } else if p.pos.x > 1.05 {
+        p.pos.x -= 1.1;
+    }
+}
+
 impl Launcher {
     /// The field: slow motes of light drifting up, nearer ones larger,
     /// brighter and quicker, a faint purple glow under the middle, and a
     /// dark pool behind the words so they read over the court.
-    fn draw_field(&mut self, painter: &egui::Painter, screen: Rect, time: f32) {
+    fn draw_field(&mut self, painter: &egui::Painter, screen: Rect, time: f32, dt: f32) {
         // The court's light: a wide, soft purple pool low in the middle,
         // breathing slowly.
         let breath = 0.9 + 0.1 * (time * 0.5).sin();
@@ -735,15 +773,7 @@ impl Launcher {
             0.7,
         );
         for p in &mut self.particles {
-            p.pos += p.drift * (0.4 + p.depth);
-            if p.pos.y < -0.05 {
-                p.pos.y += 1.1;
-            }
-            if p.pos.x < -0.05 {
-                p.pos.x += 1.1;
-            } else if p.pos.x > 1.05 {
-                p.pos.x -= 1.1;
-            }
+            step_particle(p, dt);
             let twinkle = 0.65 + 0.35 * (time * (0.6 + p.depth) + p.pos.x * 40.0).sin();
             let at = Pos2::new(
                 screen.left() + p.pos.x * screen.width(),
@@ -1259,5 +1289,64 @@ mod tests {
         assert!(accepts_drop(Stage::Locate));
         assert!(accepts_drop(Stage::Ready));
         assert!(!accepts_drop(Stage::Starting));
+    }
+
+    #[test]
+    fn particle_drift_scales_by_dt_and_clamps_hitches() {
+        let base = || Particle {
+            pos: Vec2::new(0.5, 0.5),
+            drift: Vec2::new(0.01, -0.02),
+            depth: 0.6,
+            tint: INK,
+        };
+        let mut p60 = base();
+        step_particle(&mut p60, 1.0 / 60.0);
+        assert!((p60.pos.x - 0.51).abs() < 1e-6);
+        assert!((p60.pos.y - 0.48).abs() < 1e-6);
+
+        let mut p120 = base();
+        step_particle(&mut p120, 1.0 / 120.0);
+        assert!((p120.pos.x - 0.505).abs() < 1e-6);
+        assert!((p120.pos.y - 0.49).abs() < 1e-6);
+
+        let mut hitch = base();
+        step_particle(&mut hitch, 1.0);
+        assert!((hitch.pos.x - 0.52).abs() < 1e-6);
+        assert!((hitch.pos.y - 0.46).abs() < 1e-6);
+
+        let mut nan = base();
+        step_particle(&mut nan, f32::NAN);
+        assert_eq!(nan.pos, Vec2::new(0.5, 0.5));
+    }
+
+    #[test]
+    fn save_config_is_atomic_and_unpacked_game_cleans_part_on_error() {
+        let dir = std::env::temp_dir().join("street-launcher-atomic-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg_path = dir.join("launcher.json");
+        let first = LauncherConfig {
+            disc: Some(PathBuf::from("a.iso")),
+            display: DisplayChoice::Auto,
+        };
+        save_config(&cfg_path, &first).unwrap();
+        assert!(!dir.join("launcher.json.tmp").exists());
+        let second = LauncherConfig {
+            disc: Some(PathBuf::from("b.iso")),
+            display: DisplayChoice::Fullscreen,
+        };
+        save_config(&cfg_path, &second).unwrap();
+        assert!(!dir.join("launcher.json.tmp").exists());
+        let loaded = load_config(&cfg_path);
+        assert_eq!(loaded.disc, Some(PathBuf::from("b.iso")));
+        assert_eq!(loaded.display, DisplayChoice::Fullscreen);
+
+        // Make rename fail by pointing destination at an existing directory.
+        let part = dir.join("street-game.part");
+        let bad_dst = dir.join("dest-is-dir");
+        std::fs::create_dir_all(&bad_dst).unwrap();
+        assert!(write_unpacked_game(&part, &bad_dst, b"payload").is_none());
+        assert!(!part.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
