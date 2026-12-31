@@ -26,6 +26,81 @@ use bevy::{
 };
 
 use crate::animation::Rig;
+use crate::court::BoneMove;
+
+/// `Transparent3d` CPU sort bands for floor-level overlays (drawn after court
+/// ground layers at `-3500..` and before shadows at `-1000.0`).
+pub const FLOOR_OVERLAY_DISC_BIAS: f32 = -2800.0;
+pub const FLOOR_OVERLAY_STAR_BIAS: f32 = -2600.0;
+pub const FLOOR_OVERLAY_RING_BIAS: f32 = -2400.0;
+pub const FLOOR_OVERLAY_DOT_BIAS: f32 = -2200.0;
+/// `Transparent3d` CPU sort band for shadows (after floor overlays, before
+/// scene transparents at `0.0`).
+pub const SHADOW_SORT_BIAS: f32 = -1000.0;
+
+/// Floor-level overlay layer, determining its `Transparent3d` sort band.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FloorOverlayBand {
+    /// Team backing disc (`-2800.0`).
+    Disc,
+    /// Team star (`-2600.0`).
+    Star,
+    /// Player 4-quadrant ring (`-2400.0`).
+    Ring,
+    /// Shot-range center dot (`-2200.0`).
+    Dot,
+}
+
+impl FloorOverlayBand {
+    pub const fn depth_bias(self) -> f32 {
+        match self {
+            Self::Disc => FLOOR_OVERLAY_DISC_BIAS,
+            Self::Star => FLOOR_OVERLAY_STAR_BIAS,
+            Self::Ring => FLOOR_OVERLAY_RING_BIAS,
+            Self::Dot => FLOOR_OVERLAY_DOT_BIAS,
+        }
+    }
+}
+
+/// Extension for floor-level transparent overlays (disc/star/ring/dot
+/// indicators) that uses `StandardMaterial::depth_bias` purely as a
+/// `Transparent3d` CPU sort band while resetting hardware
+/// `depth_stencil.bias.constant = 0` after `StandardMaterial::specialize`.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct FloorOverlay {}
+
+fn apply_floor_overlay_depth(descriptor: &mut RenderPipelineDescriptor) {
+    if let Some(depth) = descriptor.depth_stencil.as_mut() {
+        depth.bias.constant = 0;
+    }
+}
+
+impl MaterialExtension for FloorOverlay {
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        apply_floor_overlay_depth(descriptor);
+        Ok(())
+    }
+}
+
+pub type FloorOverlayMaterial = ExtendedMaterial<StandardMaterial, FloorOverlay>;
+
+/// Builds a [`FloorOverlayMaterial`] in `band`'s `Transparent3d` sort band
+/// (`-2800 / -2600 / -2400 / -2200`) with hardware `depth_stencil.bias.constant = 0`.
+pub fn floor_overlay_material(
+    mut base: StandardMaterial,
+    band: FloorOverlayBand,
+) -> FloorOverlayMaterial {
+    base.depth_bias = band.depth_bias();
+    FloorOverlayMaterial {
+        base,
+        extension: FloorOverlay {},
+    }
+}
 
 /// Where shadows fall and their colour: from the court's effects script.
 #[derive(Resource, Clone, Copy, Debug)]
@@ -73,6 +148,14 @@ impl ShadowStyle {
     }
 }
 
+/// 5-bone hoop deformation state for hoop shadow casters (`<court>d` side 0,
+/// `<court>b` side 1), matching [`crate::court::HoopSkin`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HoopShadow {
+    pub side: usize,
+    pub moves: [BoneMove; 5],
+}
+
 /// A skinned body to cast a shadow: every vertex of the shown meshes, one
 /// copy per triangle corner (so each triangle can sit at its own height).
 #[derive(Component, Clone)]
@@ -81,9 +164,10 @@ pub struct ShadowSource {
     pub joints: Vec<[u16; 4]>,
     pub weights: Vec<[f32; 4]>,
     pub inverse_bind: Vec<Mat4>,
-    /// No skeleton: the vertices follow the entity's own transform (the
-    /// ball, the hoops).
+    /// No skeleton: the vertices follow the entity's own transform (the ball).
     pub rigid: bool,
+    /// Optional 5-bone hoop deformation (`<court>d`, `<court>b`).
+    pub hoop: Option<HoopShadow>,
     /// The shadow mesh, once spawned.
     pub mesh: Option<Handle<Mesh>>,
 }
@@ -100,6 +184,7 @@ impl ShadowSource {
             weights: Vec::new(),
             inverse_bind,
             rigid: false,
+            hoop: None,
             mesh: None,
         };
         for m in meshes {
@@ -119,8 +204,8 @@ impl ShadowSource {
         s
     }
 
-    /// Gathers the triangles of `meshes` as they are (the ball, the hoops in
-    /// their rest pose); the entity's transform places them.
+    /// Gathers the triangles of `meshes` as they are (the ball); the entity's
+    /// transform places them.
     pub fn rigid<'a>(meshes: impl IntoIterator<Item = &'a street_assets::eagl::Mesh>) -> Self {
         let mut s = ShadowSource {
             positions: Vec::new(),
@@ -128,6 +213,7 @@ impl ShadowSource {
             weights: Vec::new(),
             inverse_bind: Vec::new(),
             rigid: true,
+            hoop: None,
             mesh: None,
         };
         for m in meshes {
@@ -139,11 +225,72 @@ impl ShadowSource {
         }
         s
     }
+
+    /// Gathers the triangles of a hoop model (`<court>d` side 0, `<court>b`
+    /// side 1) for 5-bone deformation via [`Self::pose_hoop`]. Unskinned sub-meshes
+    /// ride bone 0 (the stationary root).
+    pub fn hoop<'a>(
+        side: usize,
+        meshes: impl IntoIterator<Item = &'a street_assets::eagl::Mesh>,
+    ) -> Self {
+        let mut s = ShadowSource {
+            positions: Vec::new(),
+            joints: Vec::new(),
+            weights: Vec::new(),
+            inverse_bind: Vec::new(),
+            rigid: false,
+            hoop: Some(HoopShadow {
+                side,
+                moves: [BoneMove::STILL; 5],
+            }),
+            mesh: None,
+        };
+        for m in meshes {
+            let skinned =
+                m.joints.len() == m.positions.len() && m.weights.len() == m.positions.len();
+            for &i in &m.indices {
+                let i = i as usize;
+                let Some(&pos) = m.positions.get(i) else {
+                    continue;
+                };
+                s.positions.push(Vec3::from_array(pos));
+                if skinned {
+                    s.joints.push(m.joints[i]);
+                    s.weights.push(m.weights[i]);
+                } else {
+                    s.joints.push([0; 4]);
+                    s.weights.push([1.0, 0.0, 0.0, 0.0]);
+                }
+            }
+        }
+        s
+    }
+
+    /// Hoop side (`0` for `-x`, `1` for `+x`) if this shadow caster deforms as a hoop.
+    pub fn hoop_side(&self) -> Option<usize> {
+        self.hoop.map(|h| h.side)
+    }
+
+    /// Updates the 5 bone moves for a hoop shadow caster (in the hoop model's space).
+    pub fn pose_hoop(&mut self, moves: [BoneMove; 5]) {
+        if let Some(hoop) = &mut self.hoop {
+            hoop.moves = moves;
+        }
+    }
 }
 
-/// A transparent material that still writes depth (see the module docs).
+/// A transparent material that still writes depth (see the module docs) while
+/// keeping hardware `depth_stencil.bias.constant = 0` so `base.depth_bias`
+/// (`-1000.0`) acts solely as a `Transparent3d` CPU sort bucket.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 pub struct WritesDepth {}
+
+fn apply_shadow_depth(descriptor: &mut RenderPipelineDescriptor) {
+    if let Some(depth) = descriptor.depth_stencil.as_mut() {
+        depth.depth_write_enabled = Some(true);
+        depth.bias.constant = 0;
+    }
+}
 
 impl MaterialExtension for WritesDepth {
     fn specialize(
@@ -152,9 +299,7 @@ impl MaterialExtension for WritesDepth {
         _layout: &MeshVertexBufferLayoutRef,
         _key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        if let Some(depth) = descriptor.depth_stencil.as_mut() {
-            depth.depth_write_enabled = Some(true);
-        }
+        apply_shadow_depth(descriptor);
         Ok(())
     }
 }
@@ -170,14 +315,17 @@ const LAYER: f32 = 3.0e-5;
 const LIFT: f32 = 0.03;
 
 pub fn plugin(app: &mut App) {
-    app.add_plugins(MaterialPlugin::<ShadowMaterial>::default())
-        .add_systems(
-            PostUpdate,
-            (attach, project)
-                .chain()
-                .after(TransformSystems::Propagate)
-                .run_if(resource_exists::<ShadowStyle>),
-        );
+    app.add_plugins((
+        MaterialPlugin::<ShadowMaterial>::default(),
+        MaterialPlugin::<FloorOverlayMaterial>::default(),
+    ))
+    .add_systems(
+        PostUpdate,
+        (attach, project)
+            .chain()
+            .after(TransformSystems::Propagate)
+            .run_if(resource_exists::<ShadowStyle>),
+    );
 }
 
 fn attach(
@@ -202,6 +350,7 @@ fn attach(
                     alpha_mode: AlphaMode::Blend,
                     cull_mode: None,
                     double_sided: true,
+                    depth_bias: SHADOW_SORT_BIAS,
                     ..default()
                 },
                 extension: WritesDepth {},
@@ -267,7 +416,7 @@ fn project(
             continue;
         }
         let skin: Vec<Mat4> = match rig {
-            Some(rig) if !source.rigid => rig
+            Some(rig) if !source.rigid && source.hoop.is_none() => rig
                 .joints
                 .iter()
                 .zip(&source.inverse_bind)
@@ -312,6 +461,19 @@ fn project(
             let mut world = Vec3::ZERO;
             if source.rigid {
                 world = root_matrix.transform_point3(*p);
+            } else if let Some(hoop) = source.hoop {
+                let mut local = Vec3::ZERO;
+                let mut total_w = 0.0;
+                for (b, weight) in j.iter().zip(w) {
+                    if weight > 0.0 {
+                        local += weight * hoop.moves[usize::from(*b).min(4)].apply(*p);
+                        total_w += weight;
+                    }
+                }
+                if total_w <= 0.0 {
+                    local = *p;
+                }
+                world = root_matrix.transform_point3(local);
             } else {
                 for n in 0..4 {
                     if w[n] > 0.0
@@ -379,6 +541,7 @@ mod tests {
             weights: vec![[1.0, 0.0, 0.0, 0.0]; 3],
             inverse_bind: Vec::new(),
             rigid: true,
+            hoop: None,
             mesh: None,
         };
         // Without ShadowStyle, no shadow child is attached.
@@ -442,6 +605,7 @@ mod tests {
                     weights: Vec::new(),
                     inverse_bind: Vec::new(),
                     rigid: false,
+                    hoop: None,
                     mesh: None,
                 },
                 GlobalTransform::IDENTITY,
@@ -500,6 +664,7 @@ mod tests {
                     weights: Vec::new(),
                     inverse_bind: Vec::new(),
                     rigid: true,
+                    hoop: None,
                     mesh: None,
                 },
                 GlobalTransform::from(Transform::from_scale(Vec3::ZERO)),
@@ -525,5 +690,124 @@ mod tests {
             .unwrap();
         assert!(verts.iter().all(|v| v.iter().all(|c| c.is_finite())));
         assert_eq!(app.world().resource::<Assets<ShadowMaterial>>().len(), 1);
+    }
+
+    #[test]
+    fn floor_overlay_and_shadow_sort_bands_and_depth_bias_reset() {
+        use bevy::render::render_resource::{
+            CompareFunction, DepthBiasState, DepthStencilState, StencilState, TextureFormat,
+        };
+        let disc = floor_overlay_material(StandardMaterial::default(), FloorOverlayBand::Disc);
+        let star = floor_overlay_material(StandardMaterial::default(), FloorOverlayBand::Star);
+        let ring = floor_overlay_material(StandardMaterial::default(), FloorOverlayBand::Ring);
+        let dot = floor_overlay_material(StandardMaterial::default(), FloorOverlayBand::Dot);
+        assert_eq!(disc.base.depth_bias, -2800.0);
+        assert_eq!(star.base.depth_bias, -2600.0);
+        assert_eq!(ring.base.depth_bias, -2400.0);
+        assert_eq!(dot.base.depth_bias, -2200.0);
+        assert!(dot.base.depth_bias < SHADOW_SORT_BIAS);
+        assert_eq!(SHADOW_SORT_BIAS, -1000.0);
+
+        let mk_desc = |bias: i32| RenderPipelineDescriptor {
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(CompareFunction::GreaterEqual),
+                stencil: StencilState::default(),
+                bias: DepthBiasState {
+                    constant: bias,
+                    ..default()
+                },
+            }),
+            ..default()
+        };
+
+        let mut floor_desc = mk_desc(-2800);
+        apply_floor_overlay_depth(&mut floor_desc);
+        let ds = floor_desc.depth_stencil.unwrap();
+        assert_eq!(ds.bias.constant, 0);
+        assert_eq!(ds.depth_write_enabled, Some(false));
+
+        let mut shadow_desc = mk_desc(-1000);
+        apply_shadow_depth(&mut shadow_desc);
+        let ds = shadow_desc.depth_stencil.unwrap();
+        assert_eq!(ds.bias.constant, 0);
+        assert_eq!(ds.depth_write_enabled, Some(true));
+    }
+
+    #[test]
+    fn shadow_source_hoop_deforms_vertices_by_five_bones_and_sets_shadow_sort_bias() {
+        let rim_mesh = street_assets::eagl::Mesh {
+            group: None,
+            texture: None,
+            positions: vec![[0.0, 10.0, 0.0], [1.0, 10.0, 0.0], [0.0, 10.0, 1.0]],
+            uvs: Vec::new(),
+            colors: Vec::new(),
+            normals: Vec::new(),
+            joints: vec![[4, 0, 0, 0]; 3],
+            weights: vec![[1.0, 0.0, 0.0, 0.0]; 3],
+            sources: Vec::new(),
+            indices: vec![0, 1, 2],
+            specular: 0,
+        };
+        let mut source = ShadowSource::hoop(1, [&rim_mesh]);
+        assert_eq!(source.hoop_side(), Some(1));
+        let mut moves = [BoneMove::STILL; 5];
+        moves[4] = BoneMove {
+            rot: Quat::IDENTITY,
+            from: Vec3::new(0.0, 10.0, 0.0),
+            to: Vec3::new(2.5, 9.0, -1.5),
+        };
+        source.pose_hoop(moves);
+
+        let mut app = App::new();
+        app.add_plugins(AssetPlugin::default())
+            .init_asset::<Mesh>()
+            .init_asset::<ShadowMaterial>()
+            .insert_resource(ShadowStyle {
+                direction: Vec3::NEG_Y,
+                colour: [0.1, 0.1, 0.1, 0.5],
+                floor: 0.0,
+            })
+            .add_systems(Update, (attach, project).chain());
+        let entity = app
+            .world_mut()
+            .spawn((
+                source,
+                GlobalTransform::IDENTITY,
+                InheritedVisibility::VISIBLE,
+            ))
+            .id();
+        app.update();
+
+        // Attached ShadowMaterial uses the -1000.0 sort band.
+        let mat = app
+            .world()
+            .resource::<Assets<ShadowMaterial>>()
+            .iter()
+            .next()
+            .unwrap()
+            .1;
+        assert_eq!(mat.base.depth_bias, SHADOW_SORT_BIAS);
+
+        // Projected vertex 0 reflects bone 4's (2.5, -1.5) horizontal shift directly under NEG_Y sun.
+        let mesh_h = app
+            .world()
+            .get::<ShadowSource>(entity)
+            .unwrap()
+            .mesh
+            .clone()
+            .unwrap();
+        let verts = app
+            .world()
+            .resource::<Assets<Mesh>>()
+            .get(&mesh_h)
+            .unwrap()
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap();
+        assert!((verts[0][0] - 2.5).abs() < 1e-4, "{:?}", verts[0]);
+        assert!((verts[0][2] - (-1.5)).abs() < 1e-4, "{:?}", verts[0]);
     }
 }

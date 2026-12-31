@@ -571,6 +571,14 @@ pub fn hoop_burst(won: bool, explosive_rims: bool) -> bool {
     won || explosive_rims
 }
 
+/// Firework particle colour for Bevy's `AlphaMode::Add` material: the shader
+/// premultiplies `rgb * a` itself, so passing straight `(r, g, b, a)` avoids
+/// double-premultiplying (`a²`).
+fn fire_colour(colour: [f32; 4]) -> Color {
+    let [r, g, b, a] = colour.map(|c| c.max(0.0) / 128.0);
+    Color::linear_rgba(r, g, b, a.min(1.0))
+}
+
 /// One frame of the fireworks (`FUN_001f7178`) in the court's wind, drawn
 /// added: the engine's colour and alpha, 128 is 1.
 fn burn(
@@ -612,9 +620,7 @@ fn burn(
         t.translation = Vec3::from_array(p.position);
         t.rotation = facing;
         t.scale = Vec3::splat(p.size);
-        let [r, g, b, a] = p.colour.map(|c| c.max(0.0) / 128.0);
-        let a = a.min(1.0);
-        let next = Color::linear_rgba(r * a, g * a, b * a, a);
+        let next = fire_colour(p.colour);
         if materials
             .get(&material.0)
             .is_some_and(|m| m.base_color != next)
@@ -654,5 +660,21 @@ mod explosive_tests {
         .unwrap();
         assert_eq!(t.translation, Vec3::new(10.0, 20.0, 30.0));
         assert!((fov - 0.9).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fire_colour_passes_straight_rgba_for_additive_material() {
+        let c = fire_colour([128.0, 64.0, 32.0, 64.0]).to_linear();
+        assert!((c.red - 1.0).abs() < 1e-6);
+        assert!((c.green - 0.5).abs() < 1e-6);
+        assert!((c.blue - 0.25).abs() < 1e-6);
+        assert!((c.alpha - 0.5).abs() < 1e-6);
+
+        // Clamps negative channels to 0 and alpha to 1.0 without premultiplying RGB.
+        let clamped = fire_colour([-10.0, 128.0, 64.0, 256.0]).to_linear();
+        assert_eq!(clamped.red, 0.0);
+        assert!((clamped.green - 1.0).abs() < 1e-6);
+        assert!((clamped.blue - 0.5).abs() < 1e-6);
+        assert_eq!(clamped.alpha, 1.0);
     }
 }

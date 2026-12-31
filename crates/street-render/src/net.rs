@@ -40,6 +40,22 @@ pub struct NetCollider {
     pub radius: f32,
 }
 
+/// Optional live world-space position override for a [`NetCollider`] (e.g.
+/// updated directly from simulation state in `show_rims`). When present and
+/// `Some(pos)`, [`step`] uses `pos` instead of `GlobalTransform::translation()`.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+pub struct NetColliderPosition(pub Option<Vec3>);
+
+impl NetColliderPosition {
+    pub const fn some(pos: Vec3) -> Self {
+        Self(Some(pos))
+    }
+
+    pub const fn none() -> Self {
+        Self(None)
+    }
+}
+
 /// Holds the nets still while the match is paused.
 #[derive(Resource, Default)]
 pub struct NetPaused(pub bool);
@@ -130,7 +146,7 @@ pub fn spawn(
         unlit: true,
         double_sided: true,
         cull_mode: None,
-        alpha_mode: AlphaMode::Mask(0.5),
+        alpha_mode: AlphaMode::Blend,
         ..default()
     });
     commands
@@ -237,7 +253,12 @@ pub fn plugin(app: &mut App) {
 pub fn step(
     paused: Option<Res<NetPaused>>,
     mut nets: Query<&mut Net>,
-    colliders: Query<(&GlobalTransform, &NetCollider, Option<&InheritedVisibility>)>,
+    colliders: Query<(
+        &GlobalTransform,
+        &NetCollider,
+        Option<&NetColliderPosition>,
+        Option<&InheritedVisibility>,
+    )>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     if paused.is_some_and(|p| p.0) {
@@ -245,8 +266,13 @@ pub fn step(
     }
     let balls: Vec<(Vec3, f32)> = colliders
         .iter()
-        .filter(|(_, _, vis)| vis.is_none_or(|v| v.get()))
-        .map(|(g, c, _)| (g.translation(), c.radius))
+        .filter(|(_, _, _, vis)| vis.is_none_or(|v| v.get()))
+        .map(|(g, c, pos, _)| {
+            (
+                pos.and_then(|p| p.0).unwrap_or_else(|| g.translation()),
+                c.radius,
+            )
+        })
         .collect();
     for mut net in &mut nets {
         let net = &mut *net;
@@ -392,5 +418,53 @@ mod tests {
             &[(Vec3::splat(f32::NAN), 1.0), (anchor, 1.0)],
         );
         assert!(points.iter().all(|p| p.is_finite()));
+    }
+
+    #[test]
+    fn spawn_uses_alpha_blend_and_collider_position_override_takes_precedence() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut materials = Assets::<StandardMaterial>::default();
+        let mut images = Assets::<Image>::default();
+        let net_id = spawn(
+            &mut world.commands(),
+            Vec3::new(0.0, 10.0, 0.0),
+            None,
+            &mut meshes,
+            &mut materials,
+            &mut images,
+        );
+        world.flush();
+        let mat_h = world
+            .get::<MeshMaterial3d<StandardMaterial>>(net_id)
+            .unwrap()
+            .0
+            .clone();
+        assert_eq!(materials.get(&mat_h).unwrap().alpha_mode, AlphaMode::Blend);
+
+        // Place GlobalTransform far away, but override position directly inside the net.
+        let rest = world.get::<Net>(net_id).unwrap().rest.clone();
+        world.insert_resource(meshes);
+        world.spawn((
+            GlobalTransform::from_translation(Vec3::new(100.0, 100.0, 100.0)),
+            NetCollider { radius: 1.0 },
+            NetColliderPosition::some(Vec3::new(0.0, 9.2, 0.0)),
+            InheritedVisibility::VISIBLE,
+        ));
+        world.run_system_once(step).unwrap();
+        let max_disp = world
+            .get::<Net>(net_id)
+            .unwrap()
+            .points
+            .iter()
+            .skip(AROUND)
+            .zip(rest.iter().skip(AROUND))
+            .map(|(a, b)| a.distance(*b))
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_disp > 0.3,
+            "override position should push net points out (max_disp={max_disp})"
+        );
     }
 }

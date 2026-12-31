@@ -39,6 +39,7 @@ impl Plugin for StreetRenderPlugin {
             animation::pose_skeletons.before(TransformSystems::Propagate),
         );
         app.add_systems(Update, app::sync_court_sun);
+        court::plugin(app);
         shadow::plugin(app);
         net::plugin(app);
         crowd::plugin(app);

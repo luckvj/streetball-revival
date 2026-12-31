@@ -5,6 +5,13 @@ its version's part.
 
 ## Unreleased
 
+- **Decouple transparent sort bands, add hoop shadow skinning, and fix net/prop/fire materials (`street-render/src/{court,lib,net,props,shadow}.rs`, `street-game/src/ambience.rs`).**
+  Decoupled ground-overlay sort bias from hardware depth bias and registered
+  `court::plugin` in `street-render`; added 5-bone hoop shadow skinning and
+  floor-overlay/shadow sort bands in `shadow.rs`; fixed alpha-blended net
+  materials and collider position overrides in `net.rs`, prop materials in
+  `props.rs`, and straight-RGBA additive fire colors in `ambience.rs`.
+
 - **Fix front-end screens, label alpha cache thrashing, and sanitized boot save reload (`street-game/src/{boot,credits,loading,loading_view,movie,options_view,school_menu,score_view,trax_view}.rs`).**
   Sanitized boot/retry save reload and synced created ballers and teams into
   `Disc` plus guarded real-time dialog pulse clocks in `boot.rs`; prevented

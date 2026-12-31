@@ -49,6 +49,7 @@ pub fn spawn(
                     base_color_texture,
                     unlit: !lit,
                     perceptual_roughness: 0.7,
+                    double_sided: true,
                     cull_mode: None,
                     ..default()
                 })
@@ -132,6 +133,8 @@ mod tests {
         assert_ne!(m0, m1);
         assert!(materials.get(&m0).unwrap().unlit);
         assert!(!materials.get(&m1).unwrap().unlit);
+        assert!(materials.get(&m0).unwrap().double_sided);
+        assert!(materials.get(&m1).unwrap().double_sided);
         assert_eq!(images.len(), 1);
     }
 }
