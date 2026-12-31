@@ -949,32 +949,8 @@ pub(crate) fn step(
     // The song (`FUN_002b2380`, `FUN_002b2530` `0x2b2544..0x2b2580`): shown
     // with Track Info on outside Demo (`fe_mode == 0`) and Street School
     // (`game+0x9c == 4`), at once or after the Opposition when it is up.
-    if show_track_info(opts.track_info, control.demo, school) {
-        let song = sounds.now_playing();
-        let key = song.map(|s| s.folder.clone());
-        if key != hud.song_key {
-            hud.song_key = key;
-            if let Some(s) = song {
-                let lines = track_lines(s, &word);
-                if !intro_over || hud.panel.as_ref().is_some_and(|p| p.opposition) {
-                    hud.pending_song = Some(lines);
-                } else {
-                    hud.panel = Some(Panel {
-                        lines,
-                        right: false,
-                        counter: 0,
-                        leaving: false,
-                        opposition: false,
-                    });
-                }
-            }
-        }
-    } else {
-        hud.pending_song = None;
-        if hud.panel.as_ref().is_some_and(|p| !p.opposition) {
-            hud.panel = None;
-        }
-    }
+    let track_enabled = show_track_info(opts.track_info, control.demo, school);
+    sync_track_info(hud, track_enabled, intro_over, sounds.now_playing(), &word);
 
     // The game's events (the listener's slots), once a tick.
     if hud.tick != Some(w.tick) && !tick_events.replay {
@@ -1124,6 +1100,44 @@ fn show_track_info(track_info: bool, demo: bool, school: bool) -> bool {
     track_info && !demo && !school
 }
 
+/// Syncs the Track Info panel against the currently playing song. Clearing
+/// `hud.song_key` when disabled ensures toggling Track Info back on shows the
+/// current song again.
+fn sync_track_info(
+    hud: &mut HudState,
+    enabled: bool,
+    intro_over: bool,
+    song: Option<&street_audio::music::Song>,
+    word: &impl Fn(u16) -> String,
+) {
+    if enabled {
+        let key = song.map(|s| s.folder.clone());
+        if key != hud.song_key {
+            hud.song_key = key;
+            if let Some(s) = song {
+                let lines = track_lines(s, word);
+                if !intro_over || hud.panel.as_ref().is_some_and(|p| p.opposition) {
+                    hud.pending_song = Some(lines);
+                } else {
+                    hud.panel = Some(Panel {
+                        lines,
+                        right: false,
+                        counter: 0,
+                        leaving: false,
+                        opposition: false,
+                    });
+                }
+            }
+        }
+    } else {
+        hud.pending_song = None;
+        hud.song_key = None;
+        if hud.panel.as_ref().is_some_and(|p| !p.opposition) {
+            hud.panel = None;
+        }
+    }
+}
+
 /// Whether the HUD shows the two score numbers (`0x2afdd0..0x2afe48`: hidden
 /// in Trick Point Challenge and Gamebreaker Wins).
 fn show_scores(rules: &street_sim::Rules) -> bool {
@@ -1223,7 +1237,13 @@ fn on_event(
             fakeout,
             ..
         } => {
-            let team = team_of(player);
+            let Some(p) = w.players.get(player) else {
+                return;
+            };
+            let team = p.team;
+            if team >= 2 {
+                return;
+            }
             // The trick scores at its script's end: the event names it.
             let script = Some(usize::from(script));
             if let Some(s) = script
@@ -1426,6 +1446,9 @@ fn on_event(
             let m = &mut hud.meters[screen_side(team)];
             m.full = true;
             m.lit = true;
+            m.blink = 0xff;
+            m.pulse = 70;
+            m.lit_size = data::GAMEBREAKER_LIT.size;
             m.drain = None;
         }
         // Slot 67: the meter drops (`FUN_002b8168(side, 0)`).
@@ -1451,6 +1474,9 @@ fn on_event(
             let m = &mut hud.meters[screen_side(team)];
             m.full = false;
             m.lit = false;
+            m.blink = 0xff;
+            m.pulse = -1;
+            m.lit_size = data::GAMEBREAKER_LIT.size;
             if show_popups(&w.rules) {
                 hud.popup(
                     team,
@@ -1460,7 +1486,11 @@ fn on_event(
                 );
             }
             let other = &mut hud.meters[screen_side(1 - team)];
+            other.full = false;
             other.lit = false;
+            other.blink = 0xff;
+            other.pulse = -1;
+            other.lit_size = data::GAMEBREAKER_LIT.size;
             other.drain = Some(data::METER_WIDTH);
         }
         // Slot 64 (`FUN_002e2e78`): a gamebreaker goes up: the meter
@@ -1887,18 +1917,34 @@ pub(crate) fn draw(
     sim: Res<Sim>,
     cheats: Res<crate::setup::MatchCheats>,
     control: Res<Control>,
-    (setup, disc, gm, tape, boards, opts, play_by_play, paused, lessons, prompt, cameras): (
+    (
+        setup,
+        disc,
+        gm,
+        tape,
+        boards,
+        opts_res,
+        picture_override,
+        play_by_play,
+        paused,
+        lessons,
+        prompt,
+        cameras,
+        windows,
+    ): (
         Res<MatchSetup>,
         Res<Disc>,
         Option<Res<Gm>>,
         Option<Res<crate::tape::Tape>>,
         Option<Res<crate::boards::PostGame>>,
         Option<Res<crate::options::Options>>,
+        Option<Res<crate::options::PictureOverride>>,
         Option<Res<PlayByPlay>>,
         Option<Res<crate::game::Paused>>,
         Option<Res<crate::school_menu::LessonMenu>>,
         Option<Res<crate::school_prompt::Prompt>>,
         Query<(&Transform, &Projection), With<crate::view::SidelineCamera>>,
+        Query<&Window, With<bevy::window::PrimaryWindow>>,
     ),
     running: Option<Res<crate::story::Running>>,
     mut commands: Commands,
@@ -1930,7 +1976,8 @@ pub(crate) fn draw(
             .map(|g| g.text(id).replace("\\n", "\n"))
             .unwrap_or_default()
     };
-    let opts = opts.map(|o| o.0).unwrap_or_default();
+    let picture = crate::options::picture(opts_res.as_deref(), picture_override.as_deref());
+    let opts = opts_res.map(|o| o.0).unwrap_or_default();
     let hud_art = hud_art.as_deref();
     // Street School's elements keep their layout points (`FUN_002ad190`
     // moves them up 16 only outside it): 16 lower in layout space.
@@ -1952,7 +1999,26 @@ pub(crate) fn draw(
             && !matches!(w.phase, Phase::Over { .. })
             && let Ok((transform, projection)) = cameras.single()
         {
-            offscreen_indicators(&mut out, art, w, &control, transform, projection);
+            let (scene_box, ui_box) = windows
+                .single()
+                .ok()
+                .map(|win| {
+                    let (ww, wh) = (win.physical_width(), win.physical_height());
+                    (
+                        crate::options::scene_box(ww, wh, picture).unwrap_or((0, ww)),
+                        crate::options::ui_box(ww, wh, picture).unwrap_or((0, ww)),
+                    )
+                })
+                .unwrap_or(((0, 0), (0, 0)));
+            offscreen_indicators(
+                &mut out,
+                art,
+                w,
+                &control,
+                transform,
+                projection,
+                (scene_box, ui_box),
+            );
         }
         let pictures_start = out.len();
         let people = &art.hud_people[..];
@@ -2154,10 +2220,9 @@ pub(crate) fn draw(
             a,
         );
         if opts.help {
-            // The button (`0x3d`) right of the picture, then the word
-            // (`0x3e`) five right and five down of the button's corner.
+            // The button (`0x3d`) right of the picture, then the word (`0x3e`)
+            // five right of the button on the same middle line (`align = 4`).
             let mut x = anchor(at, align, p.size).x + p.size.x;
-            let mut y = at.y;
             if let Some(pad) = look.pad.as_ref() {
                 let icon = crate::diagram::Icon::Square.source();
                 let min = Vec2::new(x, at.y - icon.height() / 2.0) + shift;
@@ -2169,7 +2234,6 @@ pub(crate) fn draw(
                 piece.colour = Color::srgba(1.0, 1.0, 1.0, a);
                 out.push(piece);
                 x += icon.width();
-                y = at.y - icon.height() / 2.0 + icon.height();
             }
             let style = TextStyle {
                 scale: 0.9,
@@ -2181,7 +2245,7 @@ pub(crate) fn draw(
                 &mut out,
                 &word(data::replay_prompt_word(replaying)),
                 style,
-                Vec2::new(x + 5.0, y + 5.0) + shift,
+                replay_prompt_word_at(x, at.y) + shift,
                 4,
                 a,
             );
@@ -2208,17 +2272,26 @@ pub(crate) fn draw(
     look::show(&mut commands, &mut slots, &out, Screen::Playing);
 }
 
+/// Anchor point for the replay prompt word (`0x3e`, `align = 4`) beside the
+/// button icon on the shared vertical centerline `y`.
+fn replay_prompt_word_at(icon_right: f32, y: f32) -> Vec2 {
+    Vec2::new(icon_right + 5.0, y)
+}
+
 /// Exact PS2 off-screen indicator bounds and clamping (`0x2b6634..0x2b67dc`).
-/// Returns `Some((pos_in_layout_space, dir))` with `dir ∈ 0..8` (NW, N, NE, W,
+/// Returns `Some((pos_in_gui_space, dir))` with `dir ∈ 0..8` (NW, N, NE, W,
 /// E, SW, S, SE) when the projected player is outside `[0, 670] × [0, 470]` or
 /// behind the camera, else `None`.
 pub fn offscreen_placement(x: f32, y: f32, behind: bool) -> Option<(Vec2, usize)> {
     use data::offind::*;
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
     let (mut x, mut y) = if behind {
         let mut dx = 320.0 - x;
         let mut dy = 240.0 - y;
         let len = dx.hypot(dy);
-        if len < 0.001 {
+        if !len.is_finite() || len < 0.001 {
             // `0x2b65c0..0x2b65d0`: fallback to South (`vy = -1.0` scaled by `-1260.0`).
             dx = 0.0;
             dy = 1.0;
@@ -2258,6 +2331,39 @@ pub fn offscreen_placement(x: f32, y: f32, behind: bool) -> Option<(Vec2, usize)
     Some((Vec2::new(x, y), dir.min(7)))
 }
 
+/// Projects an in-front-of-camera NDC point into PS2 `640×448` frame space for
+/// the on-screen check (so the bottom 10px of the frame never trips
+/// `SCREEN_MAX_Y = 470.0`), maps X from the 3D court viewport (`scene_box`)
+/// into the 2D HUD viewport (`ui_box`) on ultrawide `Picture::Wide`/`Anamorphic`
+/// windows, and shifts the clamped position by [`RUNTIME`] (`+16.0` Y) into
+/// `640×480` layout space.
+fn offscreen_from_ndc(
+    ndc: Vec3,
+    scene_box: (u32, u32),
+    ui_box: (u32, u32),
+) -> Option<(Vec2, usize)> {
+    if !ndc.x.is_finite() || !ndc.y.is_finite() {
+        return None;
+    }
+    let sx = (ndc.x * 0.5 + 0.5) * 640.0;
+    let sy = (0.5 - ndc.y * 0.5) * 448.0;
+    if (0.0..=data::offind::SCREEN_MAX_X).contains(&sx)
+        && (0.0..=data::offind::SCREEN_MAX_Y).contains(&sy)
+    {
+        return None;
+    }
+    let (scene_x, scene_w) = scene_box;
+    let (ui_x, ui_w) = ui_box;
+    let ux = if ui_w > 0 && scene_w > 0 && (scene_x != ui_x || scene_w != ui_w) {
+        let px = scene_x as f32 + (ndc.x * 0.5 + 0.5) * scene_w as f32;
+        (px - ui_x as f32) / ui_w as f32 * 640.0
+    } else {
+        sx
+    };
+    let (at, dir) = offscreen_placement(ux, sy, false)?;
+    Some((at + RUNTIME, dir))
+}
+
 fn project_to_ndc(transform: &Transform, projection: &Projection, pos: Vec3) -> Option<Vec3> {
     let eye = GlobalTransform::from(*transform);
     let view_from_world = eye.affine().inverse();
@@ -2276,6 +2382,7 @@ fn offscreen_indicators(
     control: &Control,
     transform: &Transform,
     projection: &Projection,
+    (scene_box, ui_box): ((u32, u32), (u32, u32)),
 ) {
     use data::offind;
     let eye = GlobalTransform::from(*transform);
@@ -2287,20 +2394,17 @@ fn offscreen_indicators(
         let pos = Vec3::new(p.position[0], p.height, p.position[1]);
         let rel = pos - eye.translation();
         let behind = rel.dot(forward) <= 0.0;
-        let (lx, ly) = if behind {
+        let Some((at, dir)) = (if behind {
             // `0x2b6530..0x2b6630`: project camera-space 2D direction directly so
             // players on or behind the camera plane never disappear when `world_to_ndc`
             // fails or nears `(320, 240)`.
             let vx = rel.dot(eye.right().as_vec3());
             let vy = -rel.dot(eye.up().as_vec3());
-            (320.0 - vx, 240.0 - vy)
+            offscreen_placement(320.0 - vx, 240.0 - vy, true).map(|(at, dir)| (at + RUNTIME, dir))
         } else {
-            let Some(ndc) = project_to_ndc(transform, projection, pos) else {
-                continue;
-            };
-            ((ndc.x * 0.5 + 0.5) * 640.0, (0.5 - ndc.y * 0.5) * 480.0)
-        };
-        let Some((at, dir)) = offscreen_placement(lx, ly, behind) else {
+            project_to_ndc(transform, projection, pos)
+                .and_then(|ndc| offscreen_from_ndc(ndc, scene_box, ui_box))
+        }) else {
             continue;
         };
         let arrow_piece = |atlas: &Handle<Image>, base: usize| {
@@ -3781,6 +3885,13 @@ mod tests {
             1,
         );
         let word = |_: u16| String::new();
+        let names = street_assets::overlays::MoveNames {
+            tricks: vec!["Slip".into(); 8],
+            dunks: Vec::new(),
+            layups: Vec::new(),
+            alley_oops: Vec::new(),
+            passouts: Vec::new(),
+        };
         on_event(
             &mut hud,
             &w,
@@ -3791,10 +3902,150 @@ mod tests {
                 fakeout: None,
                 points: 100,
             },
-            None,
+            Some(&names),
             &word,
             false,
         );
         assert!(hud.last_trick.is_empty());
+        assert_eq!(hud.last_trick_points, [0, 0]);
+        assert!(hud.popups.iter().flatten().all(|p| p.word.is_empty()));
+    }
+
+    #[test]
+    fn ready_and_cancel_reset_meter_blink_pulse_and_lit_size() {
+        let hoop = |x: f32| street_sim::Hoop {
+            rim: [x, 11.75, 0.0],
+            rim_radius: 0.75,
+        };
+        let w = street_sim::World::new(
+            [hoop(37.0), hoop(-37.0)],
+            vec![
+                street_sim::Player::new(0, [0.0, 0.0], 0.0),
+                street_sim::Player::new(1, [0.0, 1.0], 0.0),
+            ],
+            street_sim::Rules::default(),
+            1,
+        );
+        let word = |_: u16| String::new();
+        let mut hud = HudState::default();
+        let s0 = screen_side(0);
+        let s1 = screen_side(1);
+
+        // Stale blink/pulse/lit_size are reset cleanly on GamebreakerReady.
+        hud.meters[s0].blink = 0x22;
+        hud.meters[s0].pulse = 12;
+        hud.meters[s0].lit_size = data::GAMEBREAKER_LIT.size * 1.4;
+        on_event(
+            &mut hud,
+            &w,
+            &Event::GamebreakerReady { team: 0 },
+            None,
+            &word,
+            false,
+        );
+        assert!(hud.meters[s0].full && hud.meters[s0].lit);
+        assert_eq!(hud.meters[s0].blink, 0xff);
+        assert_eq!(hud.meters[s0].pulse, 70);
+        assert_eq!(hud.meters[s0].lit_size, data::GAMEBREAKER_LIT.size);
+
+        // Cancel clears stale blink/pulse/lit_size on both teams and starts drain on the other.
+        hud.meters[s0].blink = 0x40;
+        hud.meters[s0].pulse = 33;
+        hud.meters[s0].lit_size = data::GAMEBREAKER_LIT.size * 1.3;
+        hud.meters[s1].full = true;
+        hud.meters[s1].lit = true;
+        hud.meters[s1].blink = 0x55;
+        hud.meters[s1].pulse = 25;
+        hud.meters[s1].lit_size = data::GAMEBREAKER_LIT.size * 1.2;
+        on_event(&mut hud, &w, &Event::Cancel { team: 0 }, None, &word, false);
+        for s in [s0, s1] {
+            assert!(!hud.meters[s].full && !hud.meters[s].lit);
+            assert_eq!(hud.meters[s].blink, 0xff);
+            assert_eq!(hud.meters[s].pulse, -1);
+            assert_eq!(hud.meters[s].lit_size, data::GAMEBREAKER_LIT.size);
+        }
+        assert_eq!(hud.meters[s1].drain, Some(data::METER_WIDTH));
+    }
+
+    #[test]
+    fn track_info_toggle_clears_song_key_so_reenabling_reshows_current_song() {
+        let mut hud = HudState::default();
+        let word = |id: u16| match id {
+            data::words::EA_TRAX => "Trax".into(),
+            _ => String::new(),
+        };
+        let song = street_audio::music::Song {
+            folder: "SONG_A".into(),
+            artist_speech: 0,
+            artist: "Artist A".into(),
+            title: "Track A".into(),
+            album: "Album A".into(),
+        };
+        sync_track_info(&mut hud, true, true, Some(&song), &word);
+        assert_eq!(hud.song_key.as_deref(), Some("SONG_A"));
+        assert!(hud.panel.is_some());
+
+        // Turning Track Info off dismisses the panel and clears song_key.
+        sync_track_info(&mut hud, false, true, Some(&song), &word);
+        assert_eq!(hud.song_key, None);
+        assert!(hud.panel.is_none());
+
+        // Turning Track Info back on while the same song plays shows it again.
+        sync_track_info(&mut hud, true, true, Some(&song), &word);
+        assert_eq!(hud.song_key.as_deref(), Some("SONG_A"));
+        assert!(hud.panel.is_some());
+    }
+
+    #[test]
+    fn offscreen_guards_non_finite_bottom_edge_runtime_shift_and_ultrawide_x() {
+        // Non-finite inputs never produce NaN/Inf placements.
+        assert_eq!(offscreen_placement(f32::NAN, 240.0, true), None);
+        assert_eq!(offscreen_placement(320.0, f32::INFINITY, true), None);
+        assert_eq!(offscreen_placement(f32::NEG_INFINITY, 240.0, false), None);
+        let (max_at, max_dir) = offscreen_placement(f32::MAX, f32::MAX, true).unwrap();
+        assert!(max_at.is_finite());
+        assert_eq!(max_dir, 6);
+
+        // Bottom edge of 3D viewport (ndc.y = -1.0 -> 448.0 <= SCREEN_MAX_Y = 470.0)
+        // stays on-screen instead of tripping a false South indicator.
+        let standard = (0, 1920);
+        assert_eq!(
+            offscreen_from_ndc(Vec3::new(0.0, -1.0, 0.0), standard, standard),
+            None
+        );
+
+        // Off-screen below bottom gets +RUNTIME (+16.0 Y) into 640x480 layout space.
+        let (south_at, south_dir) =
+            offscreen_from_ndc(Vec3::new(0.0, -1.2, 0.0), standard, standard).unwrap();
+        assert_eq!(south_dir, 6);
+        assert_eq!(
+            south_at,
+            Vec2::new(320.0, data::offind::CLAMP_MAX_Y) + RUNTIME
+        );
+
+        // Ultrawide 21:9 (2520x1080) with Picture::Wide: 3D fills 0..2520, UI is 300..2220.
+        let scene = (0, 2520);
+        let ui = (300, 1920);
+        // Player visible in the left ultrawide wing (ndc.x = -0.9) is NOT off-screen.
+        assert_eq!(
+            offscreen_from_ndc(Vec3::new(-0.9, 0.0, 0.0), scene, ui),
+            None
+        );
+        // Player off the top at ndc.x = +0.5 (window x = 1890) maps to UI x = 530.0.
+        let (wide_at, wide_dir) = offscreen_from_ndc(Vec3::new(0.5, 1.2, 0.0), scene, ui).unwrap();
+        assert_eq!(wide_dir, 1);
+        assert!((wide_at.x - 530.0).abs() < 1e-4, "{wide_at:?}");
+        assert_eq!(wide_at.y, data::offind::CLAMP_MIN_Y + GUI_TO_LAYOUT);
+    }
+
+    #[test]
+    fn replay_prompt_word_aligns_on_rewind_centerline() {
+        let (at, align) = data::at::REWIND;
+        let icon_right = anchor(at, align, data::REWIND.size).x
+            + data::REWIND.size.x
+            + crate::diagram::Icon::Square.source().width();
+        let word_at = replay_prompt_word_at(icon_right, at.y);
+        assert_eq!(word_at.y, at.y);
+        assert_eq!(word_at.x, icon_right + 5.0);
     }
 }

@@ -202,19 +202,30 @@ impl Picker {
         self.tiles.get(self.cursor).copied()
     }
 
+    /// The picker with its computer highlight set by an explicit shared-counter
+    /// offset (`0x3f68ac`, `FUN_002324d8`): `None` before the first second keeps
+    /// its last pick; `Some(offset)` focuses `picks[offset % picks.len()]`.
+    pub fn cycled_at(&self, offset: Option<usize>) -> Self {
+        let mut p = self.clone();
+        if let Some(offset) = offset
+            && p.people.is_empty()
+            && !p.picks.is_empty()
+        {
+            p.cursor = p.picks[offset % p.picks.len()];
+        }
+        p
+    }
+
     /// The picker as shown `ticks` (60 a second) after the screen opened:
     /// a side nobody holds moves its highlight through its picks, the
     /// last pick dimmed (0x5f) and the next lit (`FUN_002324d8`, the timer
-    /// `FUN_002323b8` sets with `FUN_002da198(.., 1, 0)`, a second), the
-    /// next by a counter every picker shares (`0x3f68ac`, 0..2), here from
-    /// 0 when the screen opens; before the first second its last pick.
+    /// `FUN_002323b8` sets with `FUN_002da198(.., 1, 0)`, a second), stepping
+    /// from offset 0 (`Self::cycled_at` applies a persisted `0x3f68ac` offset);
+    /// before the first second its last pick.
+    #[cfg(test)]
     pub fn cycled(&self, ticks: u64) -> Self {
-        let mut p = self.clone();
         let seconds = ticks / 60;
-        if p.people.is_empty() && seconds > 0 && !p.picks.is_empty() {
-            p.cursor = p.picks[(seconds as usize - 1) % p.picks.len()];
-        }
-        p
+        self.cycled_at(seconds.checked_sub(1).map(|s| s as usize))
     }
 
     /// The picked records, once there are three.
@@ -481,6 +492,58 @@ pub(crate) fn spot(e: &Element) -> Option<Vec2> {
         .map(|(x, y)| Vec2::new(f32::from(x as i16), f32::from(y as i16)))
 }
 
+/// Persisted state for the PS2's shared computer-picker counter (`0x3f68ac`,
+/// `FUN_002324d8`), which advances once per second per computer picker and
+/// carries on across Choose Players visits rather than resetting to 0.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CycleState {
+    counter: usize,
+    last_seconds: u64,
+    shown: [Option<usize>; 2],
+}
+
+impl CycleState {
+    const fn new() -> Self {
+        Self {
+            counter: 0,
+            last_seconds: 0,
+            shown: [None; 2],
+        }
+    }
+
+    fn sample(&mut self, ticks: u64, computer: [bool; 2]) -> [Option<usize>; 2] {
+        let seconds = ticks / 60;
+        if seconds < self.last_seconds {
+            // Re-entered Choose Players: the 1-second timer restarts at 0 while
+            // `0x3f68ac` (`self.counter`) persists from the previous visit.
+            self.last_seconds = 0;
+            self.shown = [None; 2];
+        }
+        if seconds > self.last_seconds {
+            let steps = seconds - self.last_seconds;
+            let active = usize::from(computer[0]) + usize::from(computer[1]);
+            if active == 0 {
+                self.shown = [None; 2];
+            } else {
+                let prior = ((steps - 1) % TEAM as u64) as usize;
+                self.counter = (self.counter + prior * active) % TEAM;
+                for (slot, &is_comp) in self.shown.iter_mut().zip(&computer) {
+                    if is_comp {
+                        *slot = Some(self.counter);
+                        self.counter = (self.counter + 1) % TEAM;
+                    } else {
+                        *slot = None;
+                    }
+                }
+            }
+            self.last_seconds = seconds;
+        }
+        self.shown
+    }
+}
+
+static SHARED_CYCLE: std::sync::Mutex<CycleState> = std::sync::Mutex::new(CycleState::new());
+
 /// The screen's pieces over its layout (the title, the help and the Help
 /// legend come with the layout): `sides` by the original's side (AWAY,
 /// HOME).
@@ -502,9 +565,17 @@ pub fn pieces(
     ) else {
         return out;
     };
+    let computer = [
+        sides[0].picker.people.is_empty() && !sides[0].picker.picks.is_empty(),
+        sides[1].picker.people.is_empty() && !sides[1].picker.picks.is_empty(),
+    ];
+    let offsets = SHARED_CYCLE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .sample(ticks, computer);
     let mut portraits = portraits;
     for (s, side) in sides.iter().enumerate() {
-        let picker = side.picker.cycled(ticks);
+        let picker = side.picker.cycled_at(offsets[s]);
         let side = &SideLook {
             picker: &picker,
             controller: side.controller,
@@ -1142,6 +1213,81 @@ mod tests {
         let crew = tiles(50, &[1, 2, 3], [1, 2, 3], true, Mode::Legend, &|_| false);
         assert_eq!(crew.len(), 5, "the crew pads to five");
         assert_eq!(crew[4], Tile::Empty);
+    }
+
+    #[test]
+    fn shared_picker_counter_persists_across_visits_and_shares_across_computer_sides() {
+        let t = tiles(
+            3,
+            &[15, 16, 17, 18, 19],
+            [15, 16, 17],
+            false,
+            Mode::League,
+            &|_| false,
+        );
+        let p = Picker::computer(t, [15, 16, 17]);
+        let mut state = CycleState::new();
+
+        // First visit (one computer side on HOME): before 1s shows last pick (17),
+        // then 1s -> 15 (offset 0), 2s -> 16 (offset 1); counter now sits at 2.
+        assert_eq!(
+            p.cycled_at(state.sample(0, [false, true])[1])
+                .shown()
+                .and_then(|t| t.record()),
+            Some(17)
+        );
+        assert_eq!(
+            p.cycled_at(state.sample(60, [false, true])[1])
+                .shown()
+                .and_then(|t| t.record()),
+            Some(15)
+        );
+        assert_eq!(
+            p.cycled_at(state.sample(119, [false, true])[1])
+                .shown()
+                .and_then(|t| t.record()),
+            Some(15)
+        );
+        assert_eq!(
+            p.cycled_at(state.sample(120, [false, true])[1])
+                .shown()
+                .and_then(|t| t.record()),
+            Some(16)
+        );
+
+        // Leave and re-enter Choose Players (ticks restarts at 0): before 1s shows
+        // last pick (17), then 1s resumes from persisted 0x3f68ac counter = 2 (17),
+        // 2s -> 0 (15), 3s -> 1 (16).
+        assert_eq!(
+            p.cycled_at(state.sample(0, [false, true])[1])
+                .shown()
+                .and_then(|t| t.record()),
+            Some(17)
+        );
+        assert_eq!(
+            p.cycled_at(state.sample(60, [false, true])[1])
+                .shown()
+                .and_then(|t| t.record()),
+            Some(17)
+        );
+        assert_eq!(
+            p.cycled_at(state.sample(120, [false, true])[1])
+                .shown()
+                .and_then(|t| t.record()),
+            Some(15)
+        );
+        assert_eq!(
+            p.cycled_at(state.sample(180, [false, true])[1])
+                .shown()
+                .and_then(|t| t.record()),
+            Some(16)
+        );
+
+        // Two computer pickers share the single counter (counter is currently 2):
+        // at 1s side 0 takes 2, side 1 takes 0; at 2s side 0 takes 1, side 1 takes 2.
+        assert_eq!(state.sample(0, [true, true]), [None, None]);
+        assert_eq!(state.sample(60, [true, true]), [Some(2), Some(0)]);
+        assert_eq!(state.sample(120, [true, true]), [Some(1), Some(2)]);
     }
 
     #[test]

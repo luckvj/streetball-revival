@@ -343,10 +343,17 @@ pub fn on_board(n: &Notice) -> bool {
     )
 }
 
+/// Finds a card by unsigned `u16` id using a checked conversion so high `u16`
+/// ids never wrap into negative sentinel `i16` ids.
+fn find_card(cards: &[street_assets::db::Card], id: u16) -> Option<&street_assets::db::Card> {
+    let id = i16::try_from(id).ok()?;
+    cards.iter().find(|c| c.id == id)
+}
+
 /// A card's player (`FUN_001d2818`): by its category's table, Street
 /// Legends (`0x45e150`), Legends (`0x45e168`) or jerseys (`0x45e1b8`).
 pub(crate) fn card_player(disc: &Disc, id: u16) -> Option<usize> {
-    let card = disc.cards.iter().find(|c| c.id == id as i16)?;
+    let card = find_card(&disc.cards, id)?;
     let k = usize::try_from(card.index).ok()?;
     let record = match card.category {
         0 => *street_sim::story::STREET_CARD_RECORDS.get(k)?,
@@ -854,7 +861,7 @@ enum Fill {
 
 /// A panel's line colours (`0xRRGGBB`): the blue 3-wide lines 7.5
 /// inside, the navy 12-wide edge, the blue-grey 3-wide lines outside.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct PanelInk {
     pub blue: u32,
     pub navy: u32,
@@ -1039,9 +1046,17 @@ pub(crate) fn panel_inked(rect: [f32; 4], gm: &Gm, body: u8, ink: PanelInk) -> (
     )
 }
 
-/// The panels drawn so far, by their element's place, size and body alpha.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct PanelKey {
+    rect: [i32; 4],
+    body: u8,
+    ink: PanelInk,
+}
+
+/// The panels drawn so far, by their element's signed place/size, body alpha,
+/// and exact line ink.
 #[derive(Default)]
-pub struct Panels(HashMap<[u16; 6], (Handle<Image>, Rect)>);
+pub struct Panels(HashMap<PanelKey, (Handle<Image>, Rect)>);
 
 impl Panels {
     /// The panel at `rect` ([`panel_inked`]), drawn the first time it is asked
@@ -1065,14 +1080,16 @@ impl Panels {
         gm: &Gm,
         images: &mut Assets<Image>,
     ) -> Piece {
-        let key = [
-            rect[0].round() as u16,
-            rect[1].round() as u16,
-            rect[2].round() as u16,
-            rect[3].round() as u16,
-            u16::from(body),
-            (ink.navy ^ ink.blue ^ (ink.grey << 1)) as u16,
-        ];
+        let key = PanelKey {
+            rect: [
+                rect[0].round() as i32,
+                rect[1].round() as i32,
+                rect[2].round() as i32,
+                rect[3].round() as i32,
+            ],
+            body,
+            ink,
+        };
         let (handle, at) = self
             .0
             .entry(key)
@@ -1507,11 +1524,9 @@ fn board_pieces(
                 2,
                 Fill::Text(painter.gm.text(0x6103 + u16::from(*number)).to_owned()),
             );
-            let card_id = street_sim::story::MILESTONE_CARD + u16::from(*number);
-            let name = disc
-                .cards
-                .iter()
-                .find(|card| card.id as u16 == card_id)
+            let name = street_sim::story::MILESTONE_CARD
+                .checked_add(u16::from(*number))
+                .and_then(|card_id| find_card(&disc.cards, card_id))
                 .map(|card| crate::rewards::card_name(&disc.poster, card))
                 .unwrap_or_default();
             fills.insert(5, Fill::Text(name.clone()));
@@ -1677,6 +1692,7 @@ fn show(
                 }
                 image.rect = p.source;
                 image.flip_x = p.flip;
+                image.flip_y = p.flip_y;
                 image.color = p.colour;
                 place(&mut node, &p.rect);
                 *vis = Visibility::Inherited;
@@ -1693,6 +1709,7 @@ fn show(
         let mut image = ImageNode::new(p.image.clone()).with_mode(NodeImageMode::Stretch);
         image.rect = p.source;
         image.flip_x = p.flip;
+        image.flip_y = p.flip_y;
         image.color = p.colour;
         commands.spawn((
             image,
@@ -2058,5 +2075,134 @@ mod tests {
             assert!(item.label.is_none());
             assert_eq!(item.value.text, "+2 Progress Points");
         }
+    }
+
+    #[test]
+    fn panels_cache_distinguishes_ink_and_signed_coords_and_find_card_is_checked() {
+        let gm = Gm {
+            layouts: Vec::new(),
+            texts: HashMap::new(),
+            white: Handle::default(),
+            stars: None,
+            stars_image: None,
+            panel: None,
+            bars: None,
+            tile: None,
+            frame: None,
+        };
+        let mut panels = Panels::default();
+        let mut images = Assets::<Image>::default();
+        // Swapped blue/navy would collide under XOR, and upper-byte ink changes
+        // would collide under u16 truncation; exact PanelInk avoids both.
+        let ink_a = BOARD_INK;
+        let ink_swapped = PanelInk {
+            blue: BOARD_INK.navy,
+            navy: BOARD_INK.blue,
+            grey: BOARD_INK.grey,
+        };
+        let ink_high_byte = PanelInk {
+            blue: BOARD_INK.blue ^ 0x10_0000,
+            ..BOARD_INK
+        };
+        let p1 = panels.get_inked([10.0, 20.0, 100.0, 80.0], 0xff, ink_a, &gm, &mut images);
+        let p2 = panels.get_inked(
+            [10.0, 20.0, 100.0, 80.0],
+            0xff,
+            ink_swapped,
+            &gm,
+            &mut images,
+        );
+        let p3 = panels.get_inked(
+            [10.0, 20.0, 100.0, 80.0],
+            0xff,
+            ink_high_byte,
+            &gm,
+            &mut images,
+        );
+        assert_ne!(p1.image, p2.image);
+        assert_ne!(p1.image, p3.image);
+        assert_ne!(p2.image, p3.image);
+
+        // Negative signed coordinates do not collapse to 0.
+        let neg = panels.get_inked([-20.0, -10.0, 100.0, 80.0], 0xff, ink_a, &gm, &mut images);
+        let zero = panels.get_inked([0.0, 0.0, 100.0, 80.0], 0xff, ink_a, &gm, &mut images);
+        assert_ne!(neg.image, zero.image);
+        assert_ne!(neg.rect, zero.rect);
+
+        // Checked card id lookup rejects wrapping u16 -> negative i16 and negative ids.
+        let cards = [
+            street_assets::db::Card {
+                id: -1,
+                category: 0,
+                index: 0,
+                cost: 0,
+                poster: 0,
+                param: 0,
+            },
+            street_assets::db::Card {
+                id: 42,
+                category: 0,
+                index: 1,
+                cost: 0,
+                poster: 1,
+                param: 0,
+            },
+        ];
+        assert!(find_card(&cards, u16::MAX).is_none());
+        assert_eq!(find_card(&cards, 42).map(|c| c.index), Some(1));
+    }
+
+    #[test]
+    fn board_show_propagates_flip_y_on_spawn_and_update() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let mut flipped = Piece::new(Handle::default(), Rect::new(0.0, 0.0, 32.0, 32.0));
+        flipped.flip_y = true;
+        let mut unflipped = flipped.clone();
+        unflipped.flip_y = false;
+
+        let pieces = vec![flipped];
+        world
+            .run_system_once(
+                move |mut commands: Commands,
+                      mut slots: Query<(
+                    &BoardSlot,
+                    &mut ImageNode,
+                    &mut Node,
+                    &mut Visibility,
+                )>| {
+                    show(&mut commands, &mut slots, &pieces);
+                },
+            )
+            .unwrap();
+        let flip_y = world
+            .query::<(&BoardSlot, &ImageNode)>()
+            .single(&world)
+            .unwrap()
+            .1
+            .flip_y;
+        assert!(flip_y);
+
+        let pieces = vec![unflipped];
+        world
+            .run_system_once(
+                move |mut commands: Commands,
+                      mut slots: Query<(
+                    &BoardSlot,
+                    &mut ImageNode,
+                    &mut Node,
+                    &mut Visibility,
+                )>| {
+                    show(&mut commands, &mut slots, &pieces);
+                },
+            )
+            .unwrap();
+        let flip_y = world
+            .query::<(&BoardSlot, &ImageNode)>()
+            .single(&world)
+            .unwrap()
+            .1
+            .flip_y;
+        assert!(!flip_y);
     }
 }

@@ -586,7 +586,7 @@ pub fn pieces(
             }
         }
         Page::Layout => controller(&mut out, look, labels, images, gm, &v.controller, v.ticks),
-        Page::Trax => trax(&mut out, look, labels, images, v),
+        Page::Trax => trax(&mut out, look, gm, labels, images, v),
     }
     out.extend(stars);
     out
@@ -637,10 +637,34 @@ pub fn trax_step(o: &mut Settings, kind: TraxKind) {
 /// The pause screen's Trax rows (`0x4678d0`): Music Experience (`bigradio.txt`
 /// 2: Playlist 8, Interactive 9), the active experience's songs, Song Rotation
 /// (`bigradio.txt` 3: Sequential 7, Random 6), Track Info (`bigradio.txt` 5:
-/// On/Off), and Exit.
+/// `common.txt` 17 On / 18 Off), and Exit (`common.txt` 19).
 pub fn trax_rows(o: &Settings, songs: &[street_audio::music::Song], radio: &[String]) -> Trax {
+    trax_rows_with_common(o, songs, radio, &[])
+}
+
+/// [`trax_rows`] with `common.txt` strings for indices `17` ("On"), `18`
+/// ("Off"), and `19` ("Exit").
+pub fn trax_rows_with_common(
+    o: &Settings,
+    songs: &[street_audio::music::Song],
+    radio: &[String],
+    common: &[String],
+) -> Trax {
     let word = |k: usize, fallback: &str| radio.get(k).cloned().unwrap_or_else(|| fallback.into());
-    let on_off = |on: bool| if on { "On" } else { "Off" }.to_owned();
+    let common_word = |k: usize, fallback: &str| {
+        common
+            .get(k)
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_else(|| fallback.into())
+    };
+    let on_off = |on: bool| {
+        if on {
+            common_word(17, "On")
+        } else {
+            common_word(18, "Off")
+        }
+    };
     let mut rows = vec![TraxRow {
         kind: TraxKind::Experience,
         label: word(2, "Music Experience"),
@@ -697,7 +721,7 @@ pub fn trax_rows(o: &Settings, songs: &[street_audio::music::Song], radio: &[Str
     });
     rows.push(TraxRow {
         kind: TraxKind::Exit,
-        label: "Exit".to_owned(),
+        label: common_word(19, "Exit"),
         sublabel: None,
         value: None,
     });
@@ -945,10 +969,11 @@ fn controller(
             .unwrap_or(fallback)
             .to_owned()
     };
+    let view_i = usize::from(c.view.min(1));
     let headers = [
         words(8, "Player %1N").replace("%1N", &(c.player + 1).to_string()),
         words(9 + usize::from(c.layout.min(2)), "Layout A"),
-        words([12, 13][usize::from(c.view.min(1))], "Offense"),
+        words([12, 13][view_i], ["Offense", "Defense"][view_i]),
     ];
     for (k, text) in headers.iter().enumerate() {
         let at = Vec2::new(190.0, 120.0 + 25.0 * k as f32);
@@ -1025,6 +1050,19 @@ fn controller(
     );
 }
 
+/// Resolves `common.txt` indices (`17` On, `18` Off, `19` Exit) from `Look` or
+/// `Gm` so pause Trax rows render localized strings even when built without
+/// passing `common.txt` explicitly.
+fn common_text<'a>(look: &'a Look, gm: &'a Gm, index: usize, fallback: &'a str) -> &'a str {
+    look.text("common.txt", index)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let s = gm.text(index as u16);
+            (!s.is_empty()).then_some(s)
+        })
+        .unwrap_or(fallback)
+}
+
 /// The song list (`FUN_00218e68`; its drawing is not traced, places
 /// measured from the original's capture): Music Experience at y 138, then
 /// four songs a page, 52 apart from y 178, each its title over its artist
@@ -1033,6 +1071,7 @@ fn controller(
 fn trax(
     out: &mut Vec<Piece>,
     look: &Look,
+    gm: &Gm,
     labels: &mut Labels,
     images: &mut Assets<Image>,
     v: &View,
@@ -1056,8 +1095,12 @@ fn trax(
     for (k, r) in rows.iter().enumerate().skip(first).take(PAGE) {
         let y = 138.0 + 52.0 * (k - first) as f32;
         let lit = cursor == k;
+        let label = match r.kind {
+            TraxKind::Exit if r.label == "Exit" => common_text(look, gm, 19, &r.label),
+            _ => &r.label,
+        };
         if let Some(sub) = r.sublabel.as_deref() {
-            for (text, ty) in [(r.label.as_str(), y - 10.0), (sub, y + 14.0)] {
+            for (text, ty) in [(label, y - 10.0), (sub, y + 14.0)] {
                 line(
                     out,
                     look,
@@ -1080,7 +1123,7 @@ fn trax(
                 labels,
                 images,
                 FONT,
-                &r.label,
+                label,
                 colour(lit),
                 Vec2::new(104.0, y),
                 Align::Left,
@@ -1090,6 +1133,15 @@ fn trax(
             }
         }
         if let Some(val) = r.value.as_deref() {
+            let val = match (r.kind, val) {
+                (TraxKind::Song { .. } | TraxKind::TrackInfo, "On") => {
+                    common_text(look, gm, 17, val)
+                }
+                (TraxKind::Song { .. } | TraxKind::TrackInfo, "Off") => {
+                    common_text(look, gm, 18, val)
+                }
+                _ => val,
+            };
             let at = Vec2::new(470.0, y);
             let w = line(
                 out,
@@ -1325,5 +1377,52 @@ mod tests {
         let before_info = o.track_info;
         trax_step(&mut o, TraxKind::TrackInfo);
         assert_eq!(o.track_info, !before_info);
+    }
+
+    #[test]
+    fn trax_rows_uses_common_txt_indices_17_18_19() {
+        let mut common = vec![String::new(); 20];
+        common[17] = "Oui".into();
+        common[18] = "Non".into();
+        common[19] = "Quitter".into();
+        let o = Settings {
+            interactive: true,
+            songs_off: 1 << 1,
+            track_info: false,
+            ..Default::default()
+        };
+        let songs = [
+            street_audio::music::Song {
+                folder: "A".into(),
+                artist_speech: 0,
+                title: "Song A".into(),
+                artist: "Artist A".into(),
+                album: String::new(),
+            },
+            street_audio::music::Song {
+                folder: "B".into(),
+                artist_speech: 0,
+                title: "Song B".into(),
+                artist: "Artist B".into(),
+                album: String::new(),
+            },
+        ];
+        let trax = trax_rows_with_common(&o, &songs, &[], &common);
+        assert_eq!(trax.rows[1].value.as_deref(), Some("Oui"));
+        assert_eq!(trax.rows[2].value.as_deref(), Some("Non"));
+        let track_info = trax
+            .rows
+            .iter()
+            .find(|r| r.kind == TraxKind::TrackInfo)
+            .unwrap();
+        assert_eq!(track_info.value.as_deref(), Some("Non"));
+        let exit = trax.rows.iter().find(|r| r.kind == TraxKind::Exit).unwrap();
+        assert_eq!(exit.label, "Quitter");
+
+        // Fallback values remain English when common.txt is empty.
+        let fallback = trax_rows(&o, &songs, &[]);
+        assert_eq!(fallback.rows[1].value.as_deref(), Some("On"));
+        assert_eq!(fallback.rows[2].value.as_deref(), Some("Off"));
+        assert_eq!(fallback.rows.last().unwrap().label, "Exit");
     }
 }

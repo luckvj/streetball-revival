@@ -5,6 +5,15 @@ its version's part.
 
 ## Unreleased
 
+- **Fix HUD meters/offscreen/replay prompt, boards panel cache, pause trax strings, and shared picker counter (`street-game/src/{boards,choose,hud,pause}.rs`).**
+  Reset meter blink/pulse/lit state on ready/cancel, cleared song keys on
+  track-info toggle, guarded offscreen NDC projection against non-finite/
+  bottom-edge/ultrawide edge cases, and aligned the replay prompt on the
+  rewind centerline in `hud.rs`; keyed `boards.rs` panel caching by ink and
+  signed coords with checked card lookup and `flip_y` propagation; read pause
+  trax labels from `common.txt` indices 17–19 in `pause.rs`; and persisted
+  the shared computer picker counter across visits and sides in `choose.rs`.
+
 - **Fix sim parity for glass blocks, scoring stats, rim hang/slip, dive/touch gates, pass launches, and `stats_open` (`street-sim/src/{advanced,block,dive,jump,passing,passout,rebound,scoring,shooting,street,touch,trick}.rs`).**
   Checked backboard distance on both ends for glass blocks in `block.rs`;
   credited per-class basket/pick stats and gated shot/meter stats on
