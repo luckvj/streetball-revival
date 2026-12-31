@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Use wanted yaw for airborne diving passers and sync `stats.rs` docs (`street-sim/src/{timing,stats}.rs`).**
+  Returned `facing_word(p.wanted)` in `timing::filter_yaw` (`0x1603d4..0x160404`)
+  for airborne diving passers outside restarts before falling back to
+  `pass_yaw`/pose, and updated `stats.rs` module docs for `World::stats_open`.
+
 - **Wire rim/net hooks and harden pause, rematch, results, and school resets (`street-game/src/game.rs`).**
   Wired `show_rims` hoop shadow posing and ball net-collider position updates;
   hardened pause dialog guards, rematch rules/notice/pause clearing, leave/load-

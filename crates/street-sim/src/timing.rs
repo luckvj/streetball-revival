@@ -662,10 +662,18 @@ fn filter_moving(w: &World, i: usize, input: &Input) -> bool {
 /// yaw is the rendered root bone's (`FUN_00154230` at `0x16010c`, the
 /// model as the last update posed it; the third attract match's rebounder
 /// passing in the air at update 1307 reads 723, his facing 762, and takes
-/// `pass_air_4`). Not carried: `+0xb0` itself (`0x160404`) for a passer in
-/// the air on clip 71 or 72 (`FUN_0016eab0`) with game+0x160 at -2. The
-/// spots are [`pass_reach`]'s.
+/// `pass_air_4`), except for an airborne diving passer (clip 71 or 72,
+/// `FUN_0016eab0`) outside a restart (`game+0x160` at -2), which reads
+/// `+0xb0` (`p.wanted`) directly (`0x1603d4..0x160404`). The spots are
+/// [`pass_reach`]'s.
 fn filter_yaw(w: &World, i: usize) -> i32 {
+    let p = &w.players[i];
+    let diving = matches!(w.pass_from, Some((k, (71 | 72, _))) if k == i)
+        || matches!(p.channel_start.and_then(|s| s.from), Some((71 | 72, _)))
+        || matches!(p.action, Action::Dive { .. });
+    if diving && p.height > 0.0 && !w.restarting() {
+        return facing_word(p.wanted);
+    }
     if let Some((k, word)) = w.pass_yaw
         && k == i
     {
@@ -1626,5 +1634,52 @@ mod tests {
             }
         }
         assert!(turbo_draws > 0);
+    }
+
+    #[test]
+    fn filter_yaw_uses_wanted_for_airborne_diving_passer_outside_restart() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                crate::Player::new(0, [-10.0, 0.0], 0.0),
+                crate::Player::new(0, [-12.0, 5.0], 0.0),
+                crate::Player::new(0, [-12.0, -5.0], 0.0),
+                crate::Player::new(1, [10.0, 0.0], 0.0),
+                crate::Player::new(1, [12.0, 5.0], 0.0),
+                crate::Player::new(1, [12.0, -5.0], 0.0),
+            ],
+            crate::Rules::default(),
+            1,
+        );
+        w.phase = crate::Phase::Live;
+        w.pass_yaw = Some((0, 723));
+        w.players[0].wanted = crate::restart::heading_radians(100);
+        w.players[0].height = 1.5;
+        assert!(!w.restarting());
+
+        // (a) Airborne passer leaving dive clip 71/72 via pass_from reads p.wanted.
+        w.pass_from = Some((0, (71, 5.0)));
+        assert_eq!(filter_yaw(&w, 0), 100);
+        w.pass_from = Some((0, (72, 2.0)));
+        assert_eq!(filter_yaw(&w, 0), 100);
+
+        // (b) Airborne passer in Action::Dive reads p.wanted.
+        w.pass_from = None;
+        w.players[0].action = Action::Dive { script: 0, tick: 3 };
+        assert_eq!(filter_yaw(&w, 0), 100);
+
+        // (c) On the floor (height == 0.0), falls through to pass_yaw (723).
+        w.players[0].height = 0.0;
+        assert_eq!(filter_yaw(&w, 0), 723);
+
+        // (d) Airborne during a restart (restarting() == true), falls through to pass_yaw (723).
+        w.start_restart(0);
+        assert!(w.restarting());
+        w.pass_yaw = Some((0, 723));
+        w.pass_from = Some((0, (71, 5.0)));
+        w.players[0].action = Action::Dive { script: 0, tick: 3 };
+        w.players[0].wanted = crate::restart::heading_radians(100);
+        w.players[0].height = 1.5;
+        assert_eq!(filter_yaw(&w, 0), 723);
     }
 }

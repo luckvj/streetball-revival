@@ -7,7 +7,8 @@
 //! controllers); 0x10..0x27 for each side only (+0xb8 + side × 0x60).
 //! `FUN_00186fa8` lets none through before the game starts or after it
 //! (phases 0 and 9), and during the script manager's states 3..7 only
-//! some (the sim records them all, as its staged sequences score as play).
+//! the scripted whitelist (`0..=2 | 7..=0xd | 0x18..=0x1b | 0x1e | 0x22
+//! | 0x23`, mirrored in `World::stats_open`).
 //!
 //! The listeners, by slot (the post offset game+0x3b + slot):
 //!
