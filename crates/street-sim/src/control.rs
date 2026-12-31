@@ -303,10 +303,7 @@ impl World {
                 None if by_rim || nearest == Some(current) => crate::distance(places[j], rim),
                 None => to_ball(j),
             };
-            if matches!(
-                self.players[j].action,
-                crate::Action::Stumbling { .. } | crate::Action::Dive { .. }
-            ) {
+            if self.down(j) {
                 s += FALLEN;
             }
             if j < 8 && off_screen >> j & 1 != 0 {
@@ -543,5 +540,36 @@ mod tests {
         w.control.hold = [true, true];
         w.start_opening_toss();
         assert_eq!(w.control.hold, [false; 2]);
+    }
+
+    #[test]
+    fn switch_target_seen_penalizes_bumped_teammate_on_defence() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![
+                Player::new(0, [-20.0, 0.0], 0.0),
+                Player::new(0, [5.0, 0.0], 0.0),
+                Player::new(0, [6.0, 0.0], 0.0),
+                Player::new(1, [0.0, 0.0], 0.0),
+                Player::new(1, [12.0, 5.0], 0.0),
+                Player::new(1, [12.0, -5.0], 0.0),
+            ],
+            Rules::default(),
+            1,
+        );
+        w.people = vec![true, false, false, false, false, false];
+        w.possession = 1;
+        w.game_phase.possession = 1;
+        w.ball.state = BallState::Held(3);
+        w.ball.position = [0.0, 4.0, 0.0];
+
+        // Player 1 is 1.0 unit closer to the ball than player 2 when upright.
+        assert_eq!(w.switch_target_seen(0, 0), Some(1));
+
+        // Bumping player 1 sets animation flag 0x40 (bumped / down), adding +3.0 FALLEN.
+        w.start_stand(1, crate::stand::BUMP_REACTION);
+        assert!(w.bumped(1));
+        assert!(w.down(1));
+        assert_eq!(w.switch_target_seen(0, 0), Some(2));
     }
 }

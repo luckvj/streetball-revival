@@ -1126,7 +1126,7 @@ pub(crate) fn press_move(w: &mut World, i: usize, buttons: u16) -> PressMove {
             }
         }
     }
-    let turbo = buttons & crate::button::TURBOS != 0;
+    let turbo = buttons & crate::button::TURBOS != 0 && buttons & crate::button::NO_TURBO == 0;
     let mut gates = MoveGates::draw(w, rating(w.players[i].ratings.dunks));
     // The Dunk and Advanced Dunk lessons: no easy rows, and no need for
     // them (`0x169744..0x16979c`).
@@ -1561,5 +1561,70 @@ mod tests {
             (layup.name, layup.family, layup.release, layup.end),
             ("layup_13", 2, 44, 53)
         );
+    }
+
+    #[test]
+    fn press_move_respects_no_turbo_for_dunk_unlock_candidates() {
+        use crate::button;
+        let all_turbos_no = button::L1 | button::R1 | button::L2 | button::R2 | button::NO_TURBO;
+        let r1_no = button::R1 | button::NO_TURBO;
+        let make_world = |seed: u32| {
+            let mut w = World::new(
+                crate::tests::hoops(),
+                vec![crate::Player::new(0, [32.0, 0.0], 0.0)],
+                crate::Rules::default(),
+                seed,
+            );
+            w.players[0].ratings.dunks = 0.85;
+            w.players[0].gait_channel.hand = 0;
+            // Verify distance to target rim is strictly < 8.5 so 4-turbo falls through.
+            let rim = w.rim_spot(crate::target_hoop(0));
+            assert!(distance(w.players[0].position, rim) < 8.5);
+            w
+        };
+
+        for buttons in [all_turbos_no, r1_no] {
+            let mut dunk_draws = 0usize;
+            for seed in 1..=64 {
+                let mut w = make_world(seed);
+                if let PressMove::Row { row, .. } = press_move(&mut w, 0, buttons) {
+                    let entry = &MOVE_ROWS[usize::from(row)];
+                    if entry.family == 0 {
+                        dunk_draws += 1;
+                        let mask = dunk_unlock(entry.id);
+                        assert!(
+                            mask & 1 != 0 && mask & 2 == 0,
+                            "NO_TURBO buttons {buttons:#x} drew non-plain dunk {} (id={}, mask={mask:#x})",
+                            entry.name,
+                            entry.id
+                        );
+                    }
+                }
+            }
+            assert!(
+                dunk_draws > 0,
+                "expected at least one dunk draw for buttons {buttons:#x}"
+            );
+        }
+
+        // Control: R1 without NO_TURBO draws from unlock = 2 (TURBO_DUNKS), not unlock = 1.
+        let mut turbo_draws = 0usize;
+        for seed in 1..=64 {
+            let mut w = make_world(seed);
+            if let PressMove::Row { row, .. } = press_move(&mut w, 0, button::R1) {
+                let entry = &MOVE_ROWS[usize::from(row)];
+                if entry.family == 0 {
+                    turbo_draws += 1;
+                    let mask = dunk_unlock(entry.id);
+                    assert!(
+                        mask & 2 != 0 && mask & 1 == 0,
+                        "R1 drew non-turbo dunk {} (id={}, mask={mask:#x})",
+                        entry.name,
+                        entry.id
+                    );
+                }
+            }
+        }
+        assert!(turbo_draws > 0);
     }
 }

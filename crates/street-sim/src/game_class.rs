@@ -95,12 +95,21 @@ impl World {
 
     /// The ball's gamebreaker (ball+0x178, `FUN_00141028`; `FUN_00141018`
     /// asks whether it is set): set when a gamebreaker goes up
-    /// (`FUN_001422f8`), cleared at the basket or the floor. The rewrite's
-    /// gamebreakers are shots: its level while a gamebreaker shot is in
-    /// the air or on the rim, or its shooter holds the ball in it.
+    /// (`FUN_001422f8`), cleared at the basket or the floor. Returns the
+    /// level while a gamebreaker shot is in the air or on the rim, while a
+    /// staged gamebreaker sequence is live and the ball is not loose, or
+    /// while a shooter holds the ball in a gamebreaker shot.
     pub fn gamebreaker_ball(&self) -> u8 {
         if let Some(shot) = self.ball.shot.filter(|s| s.gamebreaker > 0) {
             return shot.gamebreaker;
+        }
+        if self.phase == crate::Phase::Live && !matches!(self.ball.state, crate::BallState::Loose) {
+            if let Some(s) = self.sequence.filter(|s| s.level > 0) {
+                return s.level;
+            }
+            if let Some((s, _)) = self.staged_start.filter(|(s, _)| s.level > 0) {
+                return s.level;
+            }
         }
         match self.handler().map(|h| &self.players[h].action) {
             Some(crate::Action::Shooting { gamebreaker, .. }) => *gamebreaker,
@@ -243,5 +252,63 @@ mod tests {
         w.lesson = Some(3);
         w.score = [20, 0];
         assert!(!w.basket_would_win(0, 2, 0));
+    }
+
+    #[test]
+    fn gamebreaker_ball_tracks_live_staged_level2_and_skips_winning_hang() {
+        let mut w = World::new(
+            crate::tests::hoops(),
+            vec![crate::Player::new(0, [30.0, 0.0], 0.0)],
+            crate::Rules::default(),
+            1,
+        );
+        // 19-18 to 21: only a Level 2 basket (21-15) wins; ordinary (20-18) and Level 1 (20-17) do not.
+        w.score = [19, 18];
+        w.phase = crate::Phase::Live;
+        w.game_phase.phase = crate::game_phase::phase::FRONT_COURT;
+        w.ball.state = crate::BallState::Held(0);
+        let seq = crate::gamebreaker::Sequence {
+            script: 0,
+            shooter: 0,
+            team: 0,
+            level: 2,
+            frame: 0,
+            held: 0,
+            actors: [None; 7],
+            native_clocks: [None; 7],
+            resume_pending: false,
+            finishing: 0,
+        };
+
+        // Queued staged_start: live & held reports level 2 and skips hangs() before RNG draw.
+        w.staged_start = Some((seq, 3));
+        assert_eq!(w.gamebreaker_ball(), 2);
+        let rng_before = w.rng.clone();
+        assert!(!w.hangs(0));
+        assert_eq!(w.rng, rng_before);
+
+        // Active staged sequence: live & held reports level 2 and skips hangs() before RNG draw.
+        w.staged_start = None;
+        w.sequence = Some(seq);
+        assert_eq!(w.gamebreaker_ball(), 2);
+        assert!(!w.hangs(0));
+        assert_eq!(w.rng, rng_before);
+
+        // Loose ball or DeadBall clears gamebreaker_ball() to 0.
+        w.ball.state = crate::BallState::Loose;
+        assert_eq!(w.gamebreaker_ball(), 0);
+        w.ball.state = crate::BallState::Held(0);
+        w.phase = crate::Phase::DeadBall {
+            team: 1,
+            left: 60.0,
+        };
+        assert_eq!(w.gamebreaker_ball(), 0);
+
+        // Control: live without active gamebreaker draws from RNG in hangs().
+        w.phase = crate::Phase::Live;
+        w.sequence = None;
+        assert_eq!(w.gamebreaker_ball(), 0);
+        let _ = w.hangs(0);
+        assert_ne!(w.rng, rng_before);
     }
 }

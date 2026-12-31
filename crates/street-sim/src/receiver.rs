@@ -151,11 +151,12 @@ impl World {
             self.spot_run.count = 1;
         }
         let r = &self.players[to];
-        self.spot_run.steer = (to != i && !r.leaping() && r.height <= 0.0).then(|| {
-            let p = r.position;
-            let word = timing::angle_units(math::atan2(p[0] - aim.spot[0], p[1] - aim.spot[1]));
-            (to, word, run_intensity(distance(p, aim.spot)))
-        });
+        self.spot_run.steer = (to != i && !r.leaping() && !self.posting(to) && r.height <= 0.0)
+            .then(|| {
+                let p = r.position;
+                let word = timing::angle_units(math::atan2(p[0] - aim.spot[0], p[1] - aim.spot[1]));
+                (to, word, run_intensity(distance(p, aim.spot)))
+            });
         // `FUN_0016c970` runs his locomotion on that run at once
         // (`FUN_00163d40(receiver, 0, 1)`, `0x16cd08`), inside the passer's
         // update: his velocity and wanted facing are the run's for the rest
@@ -643,5 +644,26 @@ mod tests {
         );
         assert!(p.iter().all(|v| v.is_finite()), "{p:?}");
         assert_ne!(p, [41.0, 0.0]);
+    }
+
+    #[test]
+    fn spot_at_press_skips_steer_and_stand_path_for_posting_receiver() {
+        for spot in [[10.5, 0.0], [20.0, 0.0]] {
+            let mut w = two([10.0, 0.0], 0.0, 0.0);
+            w.players[1].posting = true;
+            w.players[1].action = crate::Action::None;
+            w.players[1].height = 0.0;
+            let rng_before = w.rng.clone();
+            let aim = PassAim {
+                spot,
+                lead: false,
+                reach: 5.0,
+            };
+            w.spot_at_press(0, 1, &aim, None);
+            assert!(w.spot_run.steer.is_none(), "spot={spot:?}");
+            assert!(w.players[1].stand.is_none(), "spot={spot:?}");
+            assert_eq!(w.players[1].speed, 0.0, "spot={spot:?}");
+            assert_eq!(w.rng, rng_before, "spot={spot:?}");
+        }
     }
 }

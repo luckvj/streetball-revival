@@ -1075,8 +1075,8 @@ impl Ball {
     /// top, or bounces off the face when it rolls into it along the collar.
     /// The game measures the bank's 26.5 to the basket of the side with
     /// the ball (`FUN_00153790`); the sim to the basket on the ball's side,
-    /// and skips the game's board-disable check (`FUN_00148760`, a record
-    /// of `game+0x134` at least 13.25 high), which it does not model.
+    /// and models the game's board-disable check (`FUN_00148760`, a record
+    /// of `game+0x134` at least 13.25 high) via `Step::board_off`.
     fn board(&mut self, g: f32, side: f32, hoop: [f32; 3]) -> bool {
         let r = self.radius;
         if self.position[0].abs() < BOARD_FACE - r {
@@ -1387,10 +1387,9 @@ impl Ball {
     /// The net (`FUN_00153550`), the update after the ball went through:
     /// its centre may be `(y − 10.5)(0.75 − r)/1.4567747` from the middle
     /// across (none below 10.5). A ball further out is pulled back onto that
-    /// cone (to the middle at 10.5 if it is lower), slowed to a tenth and
-    /// its spin to a quarter, and is no longer through. The game keeps half
-    /// for a dunk's ball (`ball+0x184` 3 or 4); the sim's dunks place the
-    /// ball themselves and are not marked, so every ball keeps a tenth.
+    /// cone (to the middle at 10.5 if it is lower), slowed to a tenth (or
+    /// half for a dunk's ball, `ball+0x184` 3 or 4, marked via
+    /// `ball.dunked`) and its spin to a quarter, and is no longer through.
     pub(crate) fn net(&mut self, hoop_rim: [f32; 3]) -> bool {
         let r = self.radius;
         let cone =

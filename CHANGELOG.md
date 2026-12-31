@@ -5,6 +5,15 @@ its version's part.
 
 ## Unreleased
 
+- **Fix gait trig determinism, switch/pass/dunk/gamebreaker parity, and stale sim docs (`street-sim/src/{ball,control,game_class,ordinary,receiver,stats,timing}.rs`).**
+  Used deterministic `math::sin`/`cos` in `PlayerGaitChannel::update`
+  (`ordinary.rs`); penalized bumped teammates via `World::down` in
+  `switch_target_seen` (`control.rs`); skipped `spot_run.steer` for posting
+  receivers in `spot_at_press` (`receiver.rs`); respected `button::NO_TURBO`
+  in `timing::press_move` (`timing.rs`); reported active live staged
+  gamebreaker levels in `World::gamebreaker_ball` (`game_class.rs`); and
+  updated stale doc comments in `stats.rs` and `ball.rs`.
+
 - **Fix AI `CutMove` sideline frame, edge angle masking, fallen bump check, and `BoxOut` pick press (`street-sim/src/ai/{court,defence,loose,pad,picks,spots}.rs`).**
   Made `CutMove` sideline turns symmetric across both teams in `spots.rs`,
   masked unwrapped edge angles before clamping in `pad.rs`, aligned `fallen`

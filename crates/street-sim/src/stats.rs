@@ -35,10 +35,10 @@
 //! trick points by source and `FUN_00187200`'s walk of a paid combo, the
 //! passout specials (19), the pump fake's and the pick's 500 (73, 74), the
 //! blocker's attempt credit (`FUN_00188868`) — the gate `FUN_00186fa8`
-//! (phases 0 and 9, the staged states' list) and the type-7 gate on trick
-//! points; the listeners themselves are [`crate::scoring`]'s. Not ported:
-//! controller scope (2; the sim has no controllers) and the score snapshot
-//! at a fill (`+0x9e4`).
+//! (phases 0 and 9, the staged states' list), the type-7 gate on trick
+//! points, and the score snapshot at a fill (`+0x9e4`, [`Stats::fills`]);
+//! the listeners themselves are [`crate::scoring`]'s. Not ported:
+//! controller scope (2; the sim has no controllers).
 
 /// Points (the scoring function's, vt+0x84).
 pub const POINTS: usize = 0;

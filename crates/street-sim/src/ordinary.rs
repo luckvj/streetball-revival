@@ -741,8 +741,8 @@ impl PlayerGaitChannel {
         if moving {
             // Along the velocity, which the stick points (`0x167d88`),
             // whatever the facing.
-            let fx = course_rad.sin();
-            let fz = course_rad.cos();
+            let fx = crate::math::sin(course_rad);
+            let fz = crate::math::cos(course_rad);
             let step = speed * (1.0 / 60.0);
             position[0] += fx * step;
             position[1] += fz * step;
@@ -792,6 +792,30 @@ mod callback_effects_tests {
         // Frame step uses rate_speed (6.0).
         let expected_step = calculate_gait_frame_step(0.582450, 6.0, 1.0);
         assert!((ch.frame_step - expected_step).abs() < 1e-6);
+    }
+
+    #[test]
+    fn gait_channel_update_displacement_uses_deterministic_math_trig() {
+        let speed = 18.0_f32;
+        let step = speed * (1.0 / 60.0);
+        for course in [0.73_f32, 1.234567, -2.41, 3.05] {
+            let mut ch = PlayerGaitChannel {
+                row: UNHELD_GAIT_ROW,
+                ..PlayerGaitChannel::default()
+            };
+            let mut pos = [0.0_f32, 0.0_f32];
+            ch.update(false, true, speed, &mut pos, [0.0, course], 1.0, true);
+            assert_eq!(
+                pos[0].to_bits(),
+                (crate::math::sin(course) * step).to_bits(),
+                "course={course}"
+            );
+            assert_eq!(
+                pos[1].to_bits(),
+                (crate::math::cos(course) * step).to_bits(),
+                "course={course}"
+            );
+        }
     }
 
     #[test]
