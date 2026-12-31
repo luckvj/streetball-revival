@@ -975,10 +975,11 @@ in use by another session, so no new grab was taken).
   text drifts from 0 to 2 pixels low down the panel. The panel is
   `FUN_00211760`'s drawing, already ported; the remainder looks like the
   grab's vertical mapping (about 1%), so nothing was moved.
-- **Not ported:** the rematch rules dialog (`FUN_0025dc88`, 0x5df; the
-  original's look `post_4.png`: Play To 0x570c, Spot Points 0x570d with a
-  column per side, Continue 0x5709), so REMATCH still plays again at once;
-  the Level 2 banner's element 9 (`FUN_002a8538`, twelve sprites); see
+- **Ported later (2026-10-20 / 2026-10-23):** the rematch rules dialog
+  (`FUN_0025dc88`, 0x5df; the original's look `post_4.png`: Play To
+  0x570c, Spot Points 0x570d with a column per side, Continue 0x5709) is
+  now ported in `rematch_rules.rs`, and the Level 2 banner's element 9
+  (`FUN_002a8538`, twelve sprites) is now ported in `banner.rs`; see
   `docs/TRACE.md` "The presentation's rest" for what each holds.
 
 ## The front end's grabs and how they compare (2026-10-18)
@@ -1200,11 +1201,10 @@ Built: `map_view.rs` (`map`, `readout`, `prompts`, `ROW_CITY`,
 
 Built: the flow is the original's order: Choose Team for side 0, then side
 1 on the same screen (side 0 under "Ready"), then Choose Players for side
-0, then side 1, then Choose Court (`after_team`, `after_players`). Missing:
-the two sides live at once for two people (the rewrite keeps a page per
-side and one cursor), and Choose Players' drawing: the rewrite's
-`choose.rs` read the picker widgets' points as two standing 3D players;
-the original's portrait grids (`FUN_0022ff80`) are not traced or drawn.
+0, then side 1, then Choose Court (`after_team`, `after_players`). Choose
+Players' portrait grids (`FUN_0022ff80`) and simultaneous picking were
+built below in `choose.rs`; only Choose Team's simultaneous two-side
+selection remains open.
 
 ## Choose Players' portrait grids (class 0x1d, 2026-10-19)
 
@@ -1290,8 +1290,8 @@ it too), `menu.rs` (`Page::ChoosePlayers` for both sides, `begin_players`,
 the grab's offset): `chooseplayers.png` against the same home team (the
 Bulls), the person's panel 12.7 (the whole frame 15.9: the computer's
 three differ); `bal_choose_players.png` 15.4 (different crew and
-opponents). Left: the computer's three are its roster's first three (the
-original draws them in `FUN_001dbe30`, not ported); the pick's variants
+opponents). The computer's three are now drawn via `FUN_001dbe30` in
+`menu::computer_three`. Left: the pick's variants
 (keys 0x31, 0x33, 0x34: `FUN_002315b8(.., 3, 1, 2)`, stored at `+0xb4` of
 the line-up) are not read; the full crown's sparkle (`FUN_00218628`
 turning `0x467198`'s frames) is not drawn; two people on one side were
@@ -1601,8 +1601,9 @@ computer side's highlight. Compared at that grab set's offset (1, -1):
 `league_choose_team.png` 13.7, `_right` 13.8, `_down` 13.6;
 `league_choose_players.png` 13.5 (the same team and opponent). 640x480 and
 1280x720: no overlap. Left: the shared counter starts at 0 when the
-screen opens (the original's carries on from the last picker), Random's
-draw is the rewrite's own, and the help screen (Square) is not built.
+screen opens (the original's carries on from the last picker) and
+Random's draw is the rewrite's own (the Square-held Help overlay is now
+built in `help_view.rs`).
 
 ## The brackets on their layouts' screens (2026-10-19)
 
@@ -1931,10 +1932,11 @@ Compared at (1, -1): `my_team_editor.png` 14.4, `my_team_editor_outfit_b.png`
 14.6 (Item 50 DP both; Total is the rewrite's points). Be A Legend's
 Edit Baller from the map (Circle) on a premade career star opens the
 editor on its record as the record has it (Outfit D, as the grab):
-`bal_edit_baller.png` 12.6 at (1, 3). 1280x720: no overlap. Left: the original asks before buying an item ("Use %1d
-development points to unlock %2S?", `editplyr.txt` 4,
-`my_team_editor_buy.png`) and before leaving (9); the rewrite charges on
-saving, as before.
+`bal_edit_baller.png` 12.6 at (1, 3). 1280x720: no overlap. The buy and
+exit dialogs ("Use %1d development points to unlock %2S?",
+`editplyr.txt` 4, `my_team_editor_buy.png`, and `editplyr.txt` 9) are
+built below ("Create Baller's and Edit Baller's questions"); deducting DP
+on Yes rather than on save remains open.
 
 ## Edit Moves (class 0x55) on the editor's screen (2026-10-19)
 
@@ -2111,21 +2113,23 @@ white Help is a recompiler grab.
   rewrite's Yes owns the item (`ballers::edit_buy`) and takes its price with
   the edit's when the baller is saved; Total leaves out the item under the
   cursor until it is bought (the original only shows it on the baller).
-  The rewrite's lists still dress the baller as they move (the original
-  wears an item on Cross), and an item worn but not bought is charged when
-  the baller is saved. The refunds' questions (`editplyr.txt` 10, 11) are
+  The rewrite's lists still preview/dress the baller as the cursor moves
+  (the original wears an item on Cross), though unbought hovered items are
+  no longer charged or saved on exit (`Editing::equipped`,
+  `ballers::commit`). The refunds' questions (`editplyr.txt` 10, 11) are
   not built.
 - *The model viewer's projection*: the viewer's camera class (`0x49b2d0`,
   set by `FUN_003235d0`) projects through `FUN_00323728`:
   `FUN_00378328(5.0, w / h, 10, 300)`, a field of view in degrees that
   `FUN_00378328` scales by the context's `+0x190` and `+0x120..+0x12c`
   (not resolved); the rewrite's field of view stays the fitted 1.1 radians.
-- *Help* ("What Does This Mean?", `wdtm.txt`): the front end's Help
-  overlay (`FUN_00250000(overlay, 0x28, screen, class, ..)`: the class's
-  rows from the table at `0x46fbc8`, the title `help.txt` 171, "What Does
-  This Mean? Overlay" (174) on action 0x45, `FUN_00250b28`) is not built
-  for any screen. Square posted to the project's PCSX2 runtime did not open
-  it (other keys did), so it is not grabbed.
+- *Help* ("What Does This Mean?", `wdtm.txt`): the front end's
+  button-legend Help overlay (`FUN_00250000(overlay, 0x28, screen, class,
+  ..)`: the class's rows from the table at `0x46fbc8`, the title
+  `help.txt` 171) is now built in `help_view.rs`; the "What Does This
+  Mean? Overlay" (`help.txt` 174 on action `0x45`, `FUN_00250b28`) remains
+  unbuilt. Square posted to the project's PCSX2 runtime did not open it
+  (other keys did), so it is not grabbed.
 
 Compared (My Team grabs at (1, -1)): `my_team_editor_buy.png` 11.9;
 `my_team_wizard_build.png` 13.5 (Total now 1,500 DP as the grab).

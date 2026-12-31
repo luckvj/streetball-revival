@@ -5,6 +5,11 @@ its version's part.
 
 ## Unreleased
 
+- **Sync recovery documentation with ported simulation, frontend, and camera behavior (`docs/{TRACE,FRONTEND_RECOVERY,CAMERA_RECOVERY}.md`).**
+  Updated previously marked "not ported" and "still differing" entries across
+  `TRACE.md`, `FRONTEND_RECOVERY.md`, and `CAMERA_RECOVERY.md` to reflect
+  ported simulation, frontend, audio, crowd, rim, and camera behavior.
+
 - **Harden `street-net` reassembly, lobby/session/gait checks, and extractor tools (`street-net/src/{browser,client,protocol,roster,server,session}.rs`, `tools/{iso_extract,c0fb,tests/test_extractors}.py`).**
   Isolated byte-capped `Reassembly` pools; validated borrowed gaits via
   `shared.anims`; guarded lobby `move_side` and throttled `Join`/`Ready`/

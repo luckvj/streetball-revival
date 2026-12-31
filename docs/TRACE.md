@@ -2594,8 +2594,10 @@ Ported in `crates/street-render/src/crowd.rs` (`Director`), driven from
   `floor_contact`) and slot 22's (cheer at the tip-off's take, found as the
   one pass while the toss is still up, `sfx::tip_taken`, used by
   `crowd_reactions`).
-- **Not ported:** the generators' shared sequence (the rewrite draws from
-  its own LCG state).
+- **Partially ported (2026-10-31 / 2026-11-04):** seat heights and
+  reaction picks (`FUN_0030ca10`, `World::crowd`, `crowd::step_drawing`)
+  now share `FUN_003a16b8`; only `Director::tick`'s `FUN_003b42a0` node
+  picks still use their own LCG.
 
 ## 8. Not traced yet (in priority order)
 
@@ -4584,8 +4586,9 @@ fps/10, fps/10 (not in attract); then "Replay" (0x5935) font 5 ×0.75
 0xff1b6bcc beside the row stars at (520, 420). Modes 2 and 3: the
 GAMEBREAKER sprite (77x39) at (320, 240) from ×6 to ×1.7, alpha 0x27 to
 0xff, with two stars (146x156, uv (265,17)-(412,174), ×0.2671) at
-320 ∓ 0.53 w, y 224; then alpha 255 to 0 while ×1.7 → 2.5 → 1.25. Not
-drawn: mode 3's element 9 (`FUN_002a8538`).
+320 ∓ 0.53 w, y 224; then alpha 255 to 0 while ×1.7 → 2.5 → 1.25. Mode
+3's element 9 (`FUN_002a8538`) is now drawn in `banner.rs` (2026-10-23,
+"The Level 2 look").
 
 **Pause (class 0, `pause.txt`; ctor `FUN_002bc1e0`, build `FUN_002bc3f8`,
 input `FUN_002bd038`, values `FUN_002bd8f8`, changes `FUN_002bdc60`,
@@ -9554,11 +9557,12 @@ either (`crowd_disc.rs` now asserts it).
   Continue (0x5709), line widgets (`FUN_0021e3f0`) at (240, -110) ..
   (468, 155) and a 0xff424a9c divider; the original's look is
   `street-ingame-ui-original/post_4.png`. The rewrite still plays again
-  at once on REMATCH.
+  at once on REMATCH. (Ported 2026-10-20 in `rematch_rules.rs`.)
 - The Level 2 banner's element 9 (`FUN_002a8538`): twelve 80x73 sprites
   from `/FE/REPLAY.SSH`'s (429, 176)..(509, 254) placed by a static table
   at `0x4d4a10` (BSS filled near `0x2bbcd4`), a clock of fps / 3 (`+0x1c4`),
-  update `FUN_002a8c20`, draw `FUN_002a8770`.
+  update `FUN_002a8c20`, draw `FUN_002a8770`. (Ported 2026-10-23 in
+  `banner.rs`.)
 - The crowd's and the camera's draws on the shared generators: the
   crowd's reaction picks (`FUN_0030ca10`, `FUN_003a16b8`) run inside the
   game's update from the audio listener's crowd calls, so the simulation
@@ -9566,7 +9570,9 @@ either (`crowd_disc.rs` now asserts it).
   load stagger draw `FUN_003b42a0`, the libc generator the camera's coins
   share; the courtside placements (`FUN_00303c80`, `FUN_003041f0`) draw
   `FUN_003a16b8` in the Camera task after the update. All still draw from
-  the rewrite's own generators.
+  the rewrite's own generators. (Ported 2026-10-31 / 2026-11-04 to the
+  shared match generators; only `Director::tick`'s node picks still use
+  its own LCG.)
 - The positioned controller's VU operation order (the projection and the
   lead) and played-match evidence for the gamebreaker and celebration
   cameras.
@@ -11243,8 +11249,8 @@ type 6 and the points game (`0x43b490`) for the rest. Their virtuals differ at +
 Not identified: the side object's kind 0x2c (`*(game + 0x184 + side*4) + 0x40`, its type at vt+0x14) that the
 points and trick-point pocket and cancel checks test; one of a table of type getters at `0x1b0960..0x1b099c`.
 Read as never. (Identified in "Item 7's leftovers and the second audit's item 8": the side's team, 0x2c Team
-Whitewater; the meter spots ported there too.) Not ported: Gamebreaker Wins' meter spots (`FUN_001457f8`: setup +0xf8 to side 0's meter, +0xf4 to
-side 1's, 100 and over a pocketed one, the rest times 500), which My Rules edits.
+Whitewater; the meter spots ported there too.) Gamebreaker Wins' meter spots (`FUN_001457f8`: setup +0xf8 to side 0's meter, +0xf4 to
+side 1's, 100 and over a pocketed one, the rest times 500), which My Rules edits, are now ported (`Rules::meter_spot`, `myrules.rs`, `rematch_rules.rs`).
 
 `street_sim::game_class` (`Class`, `POINTS`, `points`, `World::class`, `class_score`, `basket_would_win`,
 `gamebreaker_ball`); `Basket::Gamebreaker::dunk` (a staged Level 2 dunk's); `Stats::fills`; the AI's
@@ -11691,9 +11697,10 @@ The quads draw as one pass after tonemapping and before the UI (each
 quad's GS blend on the frame's 8-bit values: the blend `(Cs - Cd) * As >> 7
 + Cd`, the add `Cs * As >> 7 + Cd`, the subtract `Cd - Cs`, the quad's
 alpha `(A + 1) >> 1`, in the order staged layers, the tint, the flash); the
-copy as a pass after the UI over the last picture shown, kept per view (at
-0x7f, 0x7f the rewrite shows the frame as drawn; the 16-bit shown buffer
-and its dither are not drawn). The layer quads keep the original's
+copy as a pass after the UI over the last picture shown, kept per view
+(since 2026-10-24, `ScreenCopy::USUAL` draws the 0x7f/0x7f copy with the
+16-bit shown buffer and `DIMX` dither; see "The shown buffer: 16-bit and
+dithered"). The layer quads keep the original's
 draw-then-step (`FUN_0030ff50`, colours truncated), the tint its queue
 (`FUN_00310940`: the next request once a fade is done; a request's blend
 stands from the last one set, which in play is always a meter's row
@@ -11995,9 +12002,9 @@ The rewrite plays both as reactions (`street_sim::trick::REACTIONS` from
 channel's record and rate standing for the -2000 / -2001 / -1.0 the
 scripts name; `PlayOut`'s count widened for `stand_dance_1`'s 459
 updates), started without a step of their own: their first update is the
-channel's next. Not ported: `FUN_00170fc8`, the defence's flair
-(`0x3d9100`: `defflair_*` and the anticipation stand, r % 7), called from
-`0x1685e8`.
+channel's next. `FUN_00170fc8`, the defence's flair (`0x3d9100`:
+`defflair_*` and the anticipation stand, r % 7), called from `0x1685e8`,
+is now ported in `stand::FLAIR_ROWS`.
 
 ### The stand path (2026-10-23)
 
@@ -13195,8 +13202,8 @@ Since (2026-10-25):
 `every_staged_dunker_flies_on_his_finishing_body` now runs all sixteen
 plans, the ball with the first pass's or shot's thrower, and fails a ball
 loose before the shot; each scores once (a shot that outlasts its script
-scores as the Level 2's). Still open: script 2's dunker leaves the floor
-about 15 frames before his body starts.
+scores as the Level 2's). Script 2's dunker leaving early is resolved
+below in "The finishing body's lift" (`4.03`, peak `9.62` on frame 130).
 
 ## Level 2's picture against the School's grabs (2026-10-25)
 
@@ -13228,9 +13235,9 @@ close-up) agreed. Three things did not:
   play in place,
   keeping only the root's rise and fall.
 
-Still differing: the crowd stands at the wall in our School game (the
-lesson has none), the backboard is about 15% darker, and the original's
-motion ghosting on fast actors is stronger.
+Still differing: the backboard is about 15% darker (the School crowd was
+removed 2026-10-31 and fast-display motion ghosting was fixed 2026-10-25
+via `ScreenCopy::hold`).
 
 ## The finishing body's lift (2026-10-25)
 
@@ -13400,8 +13407,9 @@ stumbles were the rewrite's own.
   0.84` (`fps × 0.17` in lesson 16), then draws a spin axis and rate (four
   draws, as a block's knock) before `FUN_0014c408` frees the ball. The
   rewrite had stumbled the holder for the bar's length and drawn none of
-  the four. Not ported: the message `0x3c64e0` to the swiper's
-  controller.
+  the four. The message `0x3c64e0` to the swiper's controller was ported
+  2026-10-26 in "Slot 7 is the swing" (`World::swipe_lands` →
+  `Event::Swing` → `sfx.rs`).
 - **The swipe on screen**: the view drew the swipe's clip with its own
   0.1 s fade, sped up to the script's span. It now shows the script's
   five-update blend from the held clip and the wait's even steps to frame
@@ -13599,13 +13607,13 @@ The hoop's draw (`0x317630`) runs `FUN_0031ac88`, which steps its net every fram
 Each hoop is a game object of its own (`AIPhysBackboard`, vtable `0x43ecb0`; game+0x178 the hoop at -x, +0x17c the one at +x; built by `FUN_00148eb0`, reset with the game by `FUN_001490a0`, updated by `FUN_001496c8` after the six players, as the registry orders them). Its model's skeleton (`<court>bs.o`, `<court>ds.o`, five bones chained from the root, different on every court) carries the frame: on Rucker the pole (bone 1), its top (2), the board's pivot (3) and the rim's back (4); on Forest a tall frame the rim hangs from. The update never moves a bone; it turns bones 2, 3 and 4 about their z. Save state 1's RAM settles what is turned: the bone record is world place (+0x00), local translation (+0x10), local rotation (+0x20), world rotation (+0x30), and the hoop's +0xd0..+0xf0 copy the +0x20 rotations at construction (`0x148f7c..0x148fe4`); `0x14a028..0x14a0e4` write back `rest ⊗ q` (`FUN_002f74b0`, a quaternion product) with `q` of `FUN_002f6fb0(0, 0, a)` (half angles, `π / 360`, the EE's polynomials), so each bone turns by the full angle.
 
 - The sway (+0x74, +0x84 running): amplitude +0xb4 at its start, step `120 / amplitude` degrees an update, angle `−amplitude sin phase` on bone 2 and half of it on bone 3; past 359 the phase wraps and the amplitude keeps 0.6 of itself (+0xb8) until 0.001. While +0x78 is set the phase stops at 90 (the swing's quarter).
-- The bend (+0x70, +0x8c): the phase 6 an update to 60, then back (+0x90), angle `−6 sin phase` on bone 4, held while +0x78 is set. A torn rim (+0x80, +0x88: −4 an update to −90, then a dangle of 40 halving each swing) is reached only from `0x1f6e88`, not ported.
-- What starts them, the game's listeners (slots by the message's dispatcher, `lh` offset / 8): slot 30 (`0x3c6660`, posted by `FUN_001526d0` and `FUN_00152418`, a ball off the rim or the collar; `FUN_00141d48`) bends the rim on the ball's side; slot 42 (`0x3c6710`, `0x15734c`: bit 14 set and actor+0x2b0 clear) sways it by 3.75 with +0x78 set; slot 43 (`0x1573a8`, the reverse) sways by 3.75 again with +0x78 cleared, only while it was set; slot 44 (`0x3c6730`, callback 27 after the slam, `FUN_001720a8`) sways by 3 when the dunker is the ball's last shooter (+0xf8). Not ported: slot 75 (`0x3c6920`, `FUN_001389a8`: a player's body against the rim, a sway of 1.5) and the posts' `0x3c6650` (slot 29, the board; no rim listener).
+- The bend (+0x70, +0x8c): the phase 6 an update to 60, then back (+0x90), angle `−6 sin phase` on bone 4, held while +0x78 is set. A torn rim (+0x80, +0x88: −4 an update to −90, then a dangle of 40 halving each swing) is reached only from `0x1f6e88` (ported below 2026-10-26).
+- What starts them, the game's listeners (slots by the message's dispatcher, `lh` offset / 8): slot 30 (`0x3c6660`, posted by `FUN_001526d0` and `FUN_00152418`, a ball off the rim or the collar; `FUN_00141d48`) bends the rim on the ball's side; slot 42 (`0x3c6710`, `0x15734c`: bit 14 set and actor+0x2b0 clear) sways it by 3.75 with +0x78 set; slot 43 (`0x1573a8`, the reverse) sways by 3.75 again with +0x78 cleared, only while it was set; slot 44 (`0x3c6730`, callback 27 after the slam, `FUN_001720a8`) sways by 3 when the dunker is the ball's last shooter (+0xf8). Slot 75 (`0x3c6920`, `FUN_001389a8`: a player's body against the rim, a sway of 1.5) was ported below (2026-10-26); not ported: the posts' `0x3c6650` (slot 29, the board; no rim listener).
 - A hanging dunker (bit 14 and actor+0x2b0) has his planted point (+0xf0) set each update to the point his `9e` aimed at (actor+0x1f0, `0x199810`) carried by bone 4 from its rest pose (`0x1577a0..0x1577f8`, `FUN_00157f20` → `FUN_00149150`: rest place and rotation, `p ↦ P + Q Q₀⁻¹ (p − P₀)`).
 
 Ported as `street_sim::rim` (`Rim`, `Rig`, `Move`): `World::rims` updated after the players, `World::rim_rigs` from the court's skeletons (`street_game::setup::rim_rigs`; Rucker's without the disc), both in the snapshot (version 91) so peers agree; `World::rim_hands` posts 42/43, `rim_struck` slot 30, callback 27 through `Ran::slam_shake`; `Player::on_rim`, `Player::aim_point`, `Flight::hung`. The EAGL loader now reads the hoops' bone lists (`0x0e000000, 0x0b0000nn` records: the pole on bones 1..3, the board on 3, the rim on 3 and 4), `street_render::court::HoopSkin` turns each hoop mesh's vertices with its bones and the net's top ring rides bone 4.
 
-Measured on the played captures (save state 1 is Forest's court; its rematches too): the dunks' hang travel median 0.72 → 0.015 and height 0.19 → 0.02, the residual before the fix growing over the hang's first three updates exactly as the sway does (the half-angle reading this section replaced left half of it). Where the sim's rim also bent from the slam's ball (the ball's path in a few dunks), its hangs sit 0.1 low. Tests: `rim::tests::*` (the sine, the rest pose against the RAM, the hang's 0.69/0.19 on Forest, the bend's twenty updates), `the_jumps_follow_their_scripts_in_play` pins the dunks' hang medians within 0.05. Leads: slot 75's body contact, the torn rim (`0x1f6e88`), the hands' grip pose on the rim (`FUN_00157fe0`), replays of the give (the tape does not record the rims).
+Measured on the played captures (save state 1 is Forest's court; its rematches too): the dunks' hang travel median 0.72 → 0.015 and height 0.19 → 0.02, the residual before the fix growing over the hang's first three updates exactly as the sway does (the half-angle reading this section replaced left half of it). Where the sim's rim also bent from the slam's ball (the ball's path in a few dunks), its hangs sit 0.1 low. Tests: `rim::tests::*` (the sine, the rest pose against the RAM, the hang's 0.69/0.19 on Forest, the bend's twenty updates), `the_jumps_follow_their_scripts_in_play` pins the dunks' hang medians within 0.05. Slot 75's body contact, the torn rim (`0x1f6e88`), the hands' grip pose on the rim (`FUN_00157fe0`), and replay rim interpolation were all ported below (2026-10-26).
 
 The snapshot grew about 420 bytes (version 91), so a lobby welcome now takes three parts; on the test network's lossy links a guest's reassembly filled its four slots with messages a lost part had left unfinished and refused every newer one for the 3 s expiry. `street_net::protocol::Reassembly` now gives up a sender's oldest unfinished message for a new one (what the server sends again supersedes it). Capture 3's passes loose at their timer set again by the rule (2.31, se 0.35, against 0: 3.5).
 
@@ -13627,7 +13635,7 @@ Ported as `street_sim::look::Aim` (resolved at the pick, in the snapshot, versio
 
 ## The winning dunk tears the rim off (2026-10-26)
 
-`FUN_001f6d98` is another of the basket's listeners (slot 26 of the listener whose table `0x461e28` aligns with the game's by its default handlers; an earlier reading had it at 31, the floor's bounce). For a made basket by a dunk or an alley-oop's finish (kinds 3, 4) that wins the game (vt+0xb8), in every game type but 1 (config+0xe8; type 1 needs side stat 0x23, which the statistics' basket listener adds 25,000 to only outside type 1, `0x1880b4..0x188244`), it sets the hoop on the ball's side torn (+0x88, +0x80, +0x70, `0x1f6e88`) and the global `0x400054` bit 3, which the after-game update turns into the named users' counter 7 (`FUN_001ee420(user, 7, 1)`, `0x1df248`). The torn rim bends 4 an update to −90 and dangles there, 40 either way halving each swing (`FUN_001496c8`'s torn path), and callback 28 refuses a hang on a torn rim nobody holds (`0x172490..0x1724cc`), so the winning dunker drops. The game's reset (slot 53, `FUN_001f6f10`) hides the court's spare rims (`opaque_riml`, `opaque_rimr`) and shows each hoop's groups again. Ported: `Rim::tear` from `World::post_basket`, the hang refusal. Not traced: what the render hoop shows after a tear beyond bone 4's bend. Not ported: the users' counter 7 (the career panel shows five counters). Tests: `a_torn_rim_falls_and_dangles`, `a_game_winning_dunk_tears_the_rim_on_the_balls_side`.
+`FUN_001f6d98` is another of the basket's listeners (slot 26 of the listener whose table `0x461e28` aligns with the game's by its default handlers; an earlier reading had it at 31, the floor's bounce). For a made basket by a dunk or an alley-oop's finish (kinds 3, 4) that wins the game (vt+0xb8), in every game type but 1 (config+0xe8; type 1 needs side stat 0x23, which the statistics' basket listener adds 25,000 to only outside type 1, `0x1880b4..0x188244`), it sets the hoop on the ball's side torn (+0x88, +0x80, +0x70, `0x1f6e88`) and the global `0x400054` bit 3, which the after-game update turns into the named users' counter 7 (`FUN_001ee420(user, 7, 1)`, `0x1df248`). The torn rim bends 4 an update to −90 and dangles there, 40 either way halving each swing (`FUN_001496c8`'s torn path), and callback 28 refuses a hang on a torn rim nobody holds (`0x172490..0x1724cc`), so the winning dunker drops. The game's reset (slot 53, `FUN_001f6f10`) hides the court's spare rims (`opaque_riml`, `opaque_rimr`) and shows each hoop's groups again. Ported: `Rim::tear` from `World::post_basket`, the hang refusal. Resolved below in "The busted rim, finished": nothing hides `rim` or the net beyond bone 4's bend, and counter 7 is tracked as `records::BUSTED_RIMS`. Tests: `a_torn_rim_falls_and_dangles`, `a_game_winning_dunk_tears_the_rim_on_the_balls_side`.
 
 ## The "no turbo" buzz (2026-10-26)
 
@@ -13644,7 +13652,7 @@ With the classes' slots read off their dispatchers (the section above), five of 
 - Slot 16 (`0x1a4ce8`, the block): 0x39, then with +0x2c set sweetener 0x4a 3 at the ball (+0x2c cleared), the crowd's call, the grunt, the line. The ball contact 0x38 the rewrite played first is not there.
 - Slot 15 (`0x1a63e0`, the steal or counter): the crowd's call, the line and commentary, 0x49. The rewrite's ball contact 0x3a and grunt are not there.
 
-Ported: `Event::TakeOff` (from `Step::Aim` on the floor, with the flier's branch and the finish) and `Event::Launched` (from `World::launch` while the ball is held), snapshot version 94; `street_game::sfx` plays slots 4, 11, 15, 16 and 18 as above with the listener's +0x2c as `Effects::block_flag`. Not ported: the music's duck (`0x1aa1a0` → `0x1ab070`/`0x1ab210`), 0x47 (it needs the players' record ids in the sim), 0x51 in staged gamebreakers. Tests: `a_dunkers_aimed_jump_leaves_the_floor_once_with_its_take_off`, `passes_reach_the_teammate`.
+Ported: `Event::TakeOff` (from `Step::Aim` on the floor, with the flier's branch and the finish) and `Event::Launched` (from `World::launch` while the ball is held), snapshot version 94; `street_game::sfx` plays slots 4, 11, 15, 16 and 18 as above with the listener's +0x2c as `Effects::block_flag`. The music's duck (`song::dunk_mix`), `0x47` signatures, and `0x51` in staged gamebreakers (`sfx::ev::STAGED_CUE = 0x51`) were all ported below. Tests: `a_dunkers_aimed_jump_leaves_the_floor_once_with_its_take_off`, `passes_reach_the_teammate`.
 
 The signature sound 0x47 (`[angle, kind]` by the routing `0x19ed30`) follows `0x1a7800`: the player record's id (field 0) through the table at `0x45be70` (ids 145..151 → 0x10, 2, 1, 4, 0x20, 0, 8; on the disc Stretch 145, Bonafide 146, Biggie Little 147, Dime 148, Whitewater 149, Osmosis 151, no record 150). Slot 2, after a trick's sweetener: trick script 18 by Biggie Little kind 5, 68 by Dime kind 1, 10 by Osmosis kind 3, 60 by Stretch kind 6 (else event 0x4b, which `0x19ed30` routes to nothing, so no sound). Slot 4, a dunker's take-off: dunk id 53 by Stretch kind 6, 56 by Bonafide kind 0, in place of sweetener 13. Slot 11's kind 4 for a shooter whose actor+0x1e4 is 11 is dead code: +0x1e4 takes the move records' family (`0x3d7b28`'s +12, 0 or 2, at `0x169c1c`), the putback records' kind (`0x3d8300`'s +0x110, 1 in RAM), or the immediates 1, 2, 3, 5, 7, 8 and 9 (`0x156904`, `0x169bb8`, `0x16b2cc`, `0x16b510`, `0x16b7e4`, `0x16b8dc`, `0x16bce4`, `0x172768`), and no wide store reaches it, so nothing ever sets 11. Ported in `street_game::sfx` (`signature_bit`, `trick_signature`, `dunk_signature`; `Effects::signatures` from the lineups' records); `Event::TakeOff` carries the dunk id (snapshot version 95). Test: `signature_sounds_need_their_players_own_moves`.
 
@@ -14707,7 +14715,8 @@ Two more from the position log, both ported:
   (0.0025, 0.0040, 0.0062, 0.0079, 0.0101, 0.0089 an update) are row 1's
   root from frame 4 at 0.66 a frame (`World::gait_root`).
 
-Found, not ported: every blend holds the incoming clip at its start frame
+Found (ported 2026-11-06 below in "Held poses, blend holds and the gait
+records' starts"): every blend holds the incoming clip at its start frame
 until its last update, which plays on from there (actor 4's walk, row 3
 from frame 5: 5.39 after the blend, the rewrite 2.71); with that hold
 actor 4 follows the PS2 within 0.007, but defender 2's stop at 218 then
@@ -15054,9 +15063,10 @@ chooses between two `a1 f0` hops of opposite turn, now
 `Step::TowardByHand` on the live hand as the hop runs; callback 3
 (`FUN_00172288`, the C library's `rand() % n`) on the fall-forwards'
 shared get-up (`0x44bc1b`: clip 653 or 655), now `Step::Roll` on
-`World::libc`. Callback 15 (the gait scripts' record list), 24 (the
-putback hangs' live hand, flipped by the court's side) and 42 (a catch
-row's end: callback 30 skipped in a shot or dunk) are left; 25 does
+`World::libc`. Callback 15 (the gait scripts' record list) is now ported
+(`gait_select.rs`, `lib.rs`); callbacks 24 (the putback hangs' live hand,
+flipped by the court's side) and 42 (a catch row's end: callback 30
+skipped in a shot or dunk) are left; 25 does
 nothing; 6, 29, 36, 37 and 44 were carried.
 
 The swipe's test (`FUN_0016cf30`) against a teammate (2026-11-07): the
