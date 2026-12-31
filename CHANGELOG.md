@@ -5,6 +5,20 @@ its version's part.
 
 ## Unreleased
 
+- **Fix audio, SFX, song replay cues, setup, online lobby, and viewer display space (`street-game/src/{audio,sfx,song,setup,online}.rs`, `street-viewer/src/main.rs`).**
+  Fixed Rucker Classic song 12, opposite-mode preview preservation, failed-load
+  guards, screen-exit preview clearing, `SpeechManager::init`/`Narration::launch`
+  resets, `MenuSfxBus` tagging, and cloned progression records in `audio.rs`;
+  bounded `Bus::{commands,alive}`, isolated per-screen `MenuSfx` buses, fixed
+  tiny-negative-z handling in `place`, and resumed speech on
+  `MeterDropped`/`Pocket` in `sfx.rs`; added slots 58/59 `BREAK`/`MAIN_NOW`
+  replay cues in `song.rs`; matched `FUN_001d84d0` league uniforms and made
+  `apply_progression_to_record`/`match_meter_weight` non-mutating in
+  `setup.rs`; hardened `online.rs` early-return shutdown, menu/seat/smooth
+  clears, `Setup` preservation, `same_sent_setup`, `validate_composed_picks`,
+  and safe names/router port; and switched `street-viewer` to `display_camera()`
+  with linear clear color.
+
 - **Sync recovery documentation with ported simulation, frontend, and camera behavior (`docs/{TRACE,FRONTEND_RECOVERY,CAMERA_RECOVERY}.md`).**
   Updated previously marked "not ported" and "still differing" entries across
   `TRACE.md`, `FRONTEND_RECOVERY.md`, and `CAMERA_RECOVERY.md` to reflect

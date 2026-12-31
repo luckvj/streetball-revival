@@ -540,6 +540,94 @@ pub(crate) fn player_allowed(
         && remote.is_some_and(|r| r.ballers.iter().any(|b| b.record() == player))
 }
 
+/// Applies the active career's progression fields (`reputation` on field 15,
+/// `nickname_id` on field 6) onto a cloned player record without mutating
+/// `disc.players` in place (`story::apply_progression_fields`).
+pub(crate) fn apply_progression_to_record(
+    progress: &street_sim::story::Story,
+    record: usize,
+    player: &mut db::Player,
+) {
+    if progress.crew.first().copied().map(usize::from) != Some(record)
+        || player.team != db::CREATED_PLAYER_TEAM
+    {
+        return;
+    }
+    if let Some(field) = player.fields.get_mut(15) {
+        *field = progress.reputation;
+    }
+    if let Some(field) = player.fields.get_mut(6) {
+        *field = if progress.nickname {
+            progress.nickname_id
+        } else {
+            -1
+        };
+    }
+}
+
+/// Computes the mode's meter weight using a cloned star record with progression
+/// fields applied so `disc.players` is never mutated in place.
+fn match_meter_weight(
+    run: Option<crate::story::Run>,
+    progress: &street_sim::story::Story,
+    disc: &Disc,
+    setup: &MatchSetup,
+) -> Option<f32> {
+    if let Some(crate::story::Run::StoryEvent(event)) = run {
+        let ev = street_sim::story::EVENTS.get(event)?;
+        let tier = progress
+            .crew
+            .first()
+            .and_then(|&r| {
+                let record = usize::from(r);
+                let mut p = disc.players.get(record)?.clone();
+                apply_progression_to_record(progress, record, &mut p);
+                Some(p)
+            })
+            .filter(|p| p.team == db::CREATED_PLAYER_TEAM)
+            .and_then(|p| p.fields.get(15).copied())
+            .unwrap_or(-1)
+            .max(0)
+            / 11;
+        let (round, rounds) = progress
+            .brackets
+            .iter()
+            .find(|(e, _)| usize::from(*e) == event)
+            .and_then(|(_, b)| b.current().map(|(r, _, _)| (r, b.rounds())))
+            .unwrap_or((0, 0));
+        return Some(street_sim::meter::legend_weight(
+            tier.min(255) as u8,
+            ev.level,
+            round,
+            rounds,
+            setup.teams[crate::story::OPPONENT_SIDE] > 39,
+        ));
+    }
+    crate::story::meter_weight(run, progress, disc, setup)
+}
+
+/// League team uniform for a created player (`0x31590c..0x315944`,
+/// `FUN_001d84d0`): a created player on a league team (`match_team < 29`)
+/// wears that team's uniform directly; otherwise outfit code 80 uses the
+/// sixth-man team they joined.
+fn uniform_team(
+    match_team: usize,
+    clothing: i16,
+    record: usize,
+    sixth_men: &[(u16, u16)],
+) -> Option<usize> {
+    if match_team < 29 {
+        Some(match_team)
+    } else if clothing & 0x3fff == 80 {
+        sixth_men
+            .iter()
+            .find(|&&(_, r)| usize::from(r) == record)
+            .map(|&(t, _)| usize::from(t))
+    } else {
+        None
+    }
+}
+
 /// Read everything the set-up match needs from the disc and put its
 /// resources in place: the scene to spawn, the simulation, the names.
 pub fn load_match(world: &mut World) -> Result<(), Box<dyn std::error::Error>> {
@@ -589,9 +677,6 @@ pub fn load_match(world: &mut World) -> Result<(), Box<dyn std::error::Error>> {
     let run = world
         .get_resource::<crate::story::Running>()
         .and_then(|r| r.0);
-    if let Some(progress) = &progress {
-        crate::story::apply_progression_fields(progress, &mut world.resource_mut::<Disc>());
-    }
     // Each side's three take their actors' slots by role (`FUN_00189f70`,
     // the team's construction): every per-player list below runs in that
     // order, as the original's actors do; the setup keeps the order chosen.
@@ -606,6 +691,9 @@ pub fn load_match(world: &mut World) -> Result<(), Box<dyn std::error::Error>> {
                     .get(lineup[k])
                     .unwrap_or(&disc.players[template])
                     .clone();
+                if let Some(progress) = &progress {
+                    apply_progression_to_record(progress, lineup[k], &mut p);
+                }
                 if let Some(b) = remote
                     .as_ref()
                     .and_then(|r| r.ballers.iter().find(|b| b.record() == lineup[k]))
@@ -644,9 +732,9 @@ pub fn load_match(world: &mut World) -> Result<(), Box<dyn std::error::Error>> {
             })
             .collect(),
     );
-    let meter_weight = progress.as_ref().and_then(|progress| {
-        crate::story::meter_weight(run, progress, world.resource::<Disc>(), &setup)
-    });
+    let meter_weight = progress
+        .as_ref()
+        .and_then(|progress| match_meter_weight(run, progress, world.resource::<Disc>(), &setup));
     let ball_suffix = progress
         .as_ref()
         .map(|progress| crate::story::match_ball_suffix(&cheats, run, progress))
@@ -751,6 +839,9 @@ pub fn load_match(world: &mut World) -> Result<(), Box<dyn std::error::Error>> {
                 .get(record)
                 .unwrap_or(&disc.players[template])
                 .clone();
+            if let Some(progress) = &progress {
+                apply_progression_to_record(progress, record, &mut p);
+            }
             if let Some(b) = remote
                 .as_ref()
                 .and_then(|r| r.ballers.iter().find(|b| b.record() == record))
@@ -763,13 +854,10 @@ pub fn load_match(world: &mut World) -> Result<(), Box<dyn std::error::Error>> {
                 &Choice::Player {
                     record: Box::new(p.clone()),
                     side: uniform,
-                    // A created player playing for a league team, or in the
-                    // team uniform (code 80), wears the uniform of the team
-                    // he joined (0x31590c..0x315944: `FUN_001d84d0`).
-                    team: (setup.teams[team] < 29 || p.clothing & 0x3fff == 80)
-                        .then(|| sixth_men.iter().find(|&&(_, r)| usize::from(r) == record))
-                        .flatten()
-                        .map(|&(t, _)| usize::from(t)),
+                    // A created player playing for a league team wears that
+                    // team's uniform (`FUN_001d84d0`); otherwise outfit code 80
+                    // wears the uniform of the team he joined.
+                    team: uniform_team(setup.teams[team], p.clothing, record, &sixth_men),
                     shorts: libc.as_mut().map_or(0, |l| l.rand()),
                 },
             )?;
@@ -1532,5 +1620,54 @@ mod tests {
             true,
             Some(&looks)
         ));
+    }
+
+    #[test]
+    fn created_player_uniform_uses_league_team_directly_and_sixth_men_for_code_80() {
+        let sixth_men = [(12u16, 234u16)];
+        // League team (< 29): always wears that league team's uniform directly.
+        assert_eq!(uniform_team(1, 0, 234, &[]), Some(1));
+        assert_eq!(uniform_team(5, 0, 234, &sixth_men), Some(5));
+        assert_eq!(uniform_team(28, 54, 999, &sixth_men), Some(28));
+        // Non-league team (>= 29): outfit code 80 uses the sixth-man team joined.
+        assert_eq!(uniform_team(37, 80, 234, &sixth_men), Some(12));
+        assert_eq!(uniform_team(37, 80 | (2 << 14), 234, &sixth_men), Some(12));
+        assert_eq!(uniform_team(37, 54, 234, &sixth_men), None);
+        assert_eq!(uniform_team(37, 80, 235, &sixth_men), None);
+    }
+
+    #[test]
+    fn apply_progression_to_record_updates_cloned_star_only() {
+        let mut base = street_assets::roster_share::blank(234);
+        base.team = db::CREATED_PLAYER_TEAM;
+        base.fields = vec![0; 16];
+        let mut progress = street_sim::story::Story {
+            crew: vec![234],
+            reputation: 33,
+            nickname: true,
+            nickname_id: 7,
+            ..Default::default()
+        };
+
+        let mut cloned = base.clone();
+        apply_progression_to_record(&progress, 234, &mut cloned);
+        assert_eq!(cloned.fields[15], 33);
+        assert_eq!(cloned.fields[6], 7);
+        // Source record remains untouched.
+        assert_eq!(base.fields[15], 0);
+        assert_eq!(base.fields[6], 0);
+
+        // Without earned nickname, field 6 becomes -1.
+        progress.nickname = false;
+        apply_progression_to_record(&progress, 234, &mut cloned);
+        assert_eq!(cloned.fields[6], -1);
+
+        // Non-star record or non-created player is unaffected.
+        let mut other = base.clone();
+        apply_progression_to_record(&progress, 235, &mut other);
+        assert_eq!(other.fields, base.fields);
+        other.team = 1;
+        apply_progression_to_record(&progress, 234, &mut other);
+        assert_eq!(other.fields, base.fields);
     }
 }

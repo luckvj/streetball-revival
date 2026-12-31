@@ -461,6 +461,14 @@ impl Sounds {
         }
     }
 
+    /// Whether at least one song can play in the active Music Experience for
+    /// this match, including Rucker Classic's forced song 12 (`FUN_001a0c48`)
+    /// while the court is not yet owned by the save.
+    fn has_enabled_match_song(&self, court: Option<usize>, rucker_owned: bool) -> bool {
+        self.has_enabled_song()
+            || (self.interactive && court == Some(10) && !rucker_owned && self.songs.len() >= 12)
+    }
+
     /// `DAT_003eb340`: how many songs `pathsong.cfg` registers.
     fn path_songs(&self) -> i32 {
         self.songs.len() as i32
@@ -653,6 +661,8 @@ impl Plugin for AudioPlugin {
             )
             .add_systems(Update, rotate_menu_music.run_if(in_state(Screen::Menu)))
             .init_resource::<Preview>()
+            .add_systems(OnExit(Screen::Menu), clear_preview)
+            .add_systems(OnExit(Screen::Playing), clear_preview)
             .add_systems(Update, preview_menu_song.run_if(in_state(Screen::Menu)))
             .add_systems(Update, preview_match_song.run_if(in_state(Screen::Playing)))
             .add_systems(OnEnter(Screen::Playing), match_audio)
@@ -766,10 +776,14 @@ pub struct Preview(pub Option<PreviewTrack>);
 #[derive(Component)]
 struct PreviewSong;
 
+fn clear_preview(mut preview: ResMut<Preview>) {
+    preview.0 = None;
+}
+
 #[allow(clippy::too_many_arguments)]
 fn preview_menu_song(
     mut commands: Commands,
-    mut disc: ResMut<Disc>,
+    disc: Option<ResMut<Disc>>,
     mut preview: ResMut<Preview>,
     sounds: Res<Sounds>,
     (mut streams, mut path_songs): (
@@ -791,8 +805,13 @@ fn preview_menu_song(
         for entity in &interactive_playing {
             commands.entity(entity).despawn();
         }
+        preview.0 = None;
+        return;
     }
     let Some(track) = preview.0.take() else {
+        return;
+    };
+    let Some(mut disc) = disc else {
         return;
     };
     let vol = Volume::Linear(part_gain(Part::Music, &settings, false));
@@ -877,7 +896,7 @@ fn playlist_song_meta(path: &str, radio: &[String]) -> music::Song {
 #[allow(clippy::too_many_arguments)]
 fn preview_match_song(
     mut commands: Commands,
-    mut disc: ResMut<Disc>,
+    mut disc: Option<ResMut<Disc>>,
     mut preview: ResMut<Preview>,
     mut sounds: ResMut<Sounds>,
     (mut streams, mut path_songs): (
@@ -893,7 +912,10 @@ fn preview_match_song(
     };
     match track {
         PreviewTrack::Playlist(path) => {
-            let Some(main) = whole_song(&mut disc, path) else {
+            let Some(disc) = disc.as_deref_mut() else {
+                return;
+            };
+            let Some(main) = whole_song(disc, path) else {
                 return;
             };
             commands.remove_resource::<crate::song::MusicLink>();
@@ -919,9 +941,12 @@ fn preview_match_song(
             let Some(song) = sounds.songs.get(index).cloned() else {
                 return;
             };
-            sounds.path_song = index as i32 + 1;
-            sounds.current = Some(song.clone());
-            if let Some((path_song, mut link)) = crate::song::load(&mut disc.iso, &song, 0) {
+            let loaded = disc
+                .as_deref_mut()
+                .and_then(|disc| crate::song::load(&mut disc.iso, &song, 0));
+            if let Some((path_song, mut link)) = loaded {
+                sounds.path_song = index as i32 + 1;
+                sounds.current = Some(song.clone());
                 link.opened(sim.as_deref().map_or(0, |s| s.world.tick), true);
                 info!("audio: preview {}", song.title);
                 for entity in &playing {
@@ -929,7 +954,12 @@ fn preview_match_song(
                 }
                 let entity = spawn_song(&mut commands, &mut path_songs, &settings, path_song, link);
                 commands.entity(entity).insert(PreviewSong);
-            } else if let Some(main) = streamed(&mut disc, &song.main()) {
+            } else if let Some(main) = disc
+                .as_deref_mut()
+                .and_then(|disc| streamed(disc, &song.main()))
+            {
+                sounds.path_song = index as i32 + 1;
+                sounds.current = Some(song);
                 commands.remove_resource::<crate::song::MusicLink>();
                 for entity in &playing {
                     commands.entity(entity).despawn();
@@ -1101,6 +1131,7 @@ fn menu_sounds(
             false,
         ))),
         Part::Effect,
+        crate::sfx::MenuSfxBus,
     ));
 }
 
@@ -1377,6 +1408,16 @@ fn next_song(
     *loading = Some((owner, slot, previous));
 }
 
+/// Whether `playlist_music` should swap the current match song entity list
+/// `(sink_empty, is_playlist, is_preview)` for the active `interactive` mode.
+/// An active opposite-mode `PreviewSong` stays playing until it ends.
+fn should_swap_match_song(interactive: bool, playing: &[(bool, bool, bool)]) -> bool {
+    playing.is_empty()
+        || playing.iter().any(|&(empty, playlist, is_preview)| {
+            (!is_preview && playlist == interactive) || ((playlist || is_preview) && empty)
+        })
+}
+
 /// Playlist uses the same full songs as the front end (`FUN_001a0208`).
 /// Switching Music Experience in pause also swaps the active player.
 fn playlist_music(
@@ -1398,7 +1439,8 @@ fn playlist_music(
         With<MatchSong>,
     >,
 ) {
-    if !sounds.has_enabled_song() {
+    let court = court_of(&disc, &setup, save.as_deref());
+    if !sounds.has_enabled_match_song(court.0, court.1) {
         let mut stopped = false;
         for (entity, sink, _, is_preview) in &playing {
             if !is_preview || sink.is_some_and(|s| s.empty()) {
@@ -1412,18 +1454,19 @@ fn playlist_music(
         }
         return;
     }
-    let swap = playing.is_empty()
-        || playing.iter().any(|(_, sink, playlist, _)| {
-            playlist == sounds.interactive || (playlist && sink.is_some_and(|s| s.empty()))
-        });
-    if !swap {
+    let state: Vec<(bool, bool, bool)> = playing
+        .iter()
+        .map(|(_, sink, playlist, is_preview)| {
+            (sink.is_some_and(|s| s.empty()), playlist, is_preview)
+        })
+        .collect();
+    if !should_swap_match_song(sounds.interactive, &state) {
         return;
     }
     for (entity, _, _, _) in &playing {
         commands.entity(entity).despawn();
     }
     commands.remove_resource::<crate::song::MusicLink>();
-    let court = court_of(&disc, &setup, save.as_deref());
     start_song(
         &mut commands,
         &mut disc,
@@ -1623,6 +1666,7 @@ impl SpeechManager {
             }
             self.initialised = true;
         }
+        self.middleware.clear();
         self.players.headers.partition(self.inits);
         if let Some(commentary) = commentary {
             commentary.partition(self.inits);
@@ -1815,6 +1859,9 @@ impl Narration {
     pub fn launch(&mut self, lesson: usize, page: Option<u8>) {
         self.lesson = lesson;
         self.page_due = page.filter(|&p| p != street_sim::school::page::PLAYER_INDICATOR);
+        self.posts.clear();
+        self.intro_waits = false;
+        self.page_waits = false;
         self.posts.push(speech::Lesson::Intro);
     }
 
@@ -2411,14 +2458,22 @@ fn match_sounds(
         .iter()
         .position(|c| c.id.eq_ignore_ascii_case(&setup.court));
     let lineups = actors.as_deref().map_or(&setup.lineups, |a| &a.0);
-    let record = |player: usize| {
+    let record = |player: usize, story: &street_sim::story::Story| {
+        let &rec = lineups.iter().flatten().nth(player)?;
+        let mut p = disc.players.get(rec)?.clone();
+        if !setup.online {
+            crate::setup::apply_progression_to_record(story, rec, &mut p);
+        }
+        Some(p)
+    };
+    let female = |player: usize| {
         lineups
             .iter()
             .flatten()
             .nth(player)
-            .and_then(|&record| disc.players.get(record))
+            .and_then(|&rec| disc.players.get(rec))
+            .map(|p| p.female)
     };
-    let female = |player: usize| record(player).map(|p| p.female);
     let human = [world.teams[0].human, world.teams[1].human];
     // Manager +0x60 from the points to win (profile +0xf0). A trick point
     // or gamebreaker game has none; 21 there is the rewrite's own.
@@ -2456,7 +2511,7 @@ fn match_sounds(
             // (`FUN_001a7bd0`, `FUN_001a7948`), whether or not Playlist
             // silenced the court: fewer than two set +0x74.
             manager.name_words_off =
-                speech::names_off((0..6).filter_map(|k| record(k).map(|p| p.id)));
+                speech::names_off((0..6).filter_map(|k| record(k, &save.story).map(|p| p.id)));
         }
         Some(2) => {
             manager.scripts_ended = 2;
@@ -2485,12 +2540,12 @@ fn match_sounds(
     let busy = manager.commentary_playing;
     let attempt = |save: &mut story::Save, player: usize, skills: &[street_assets::db::Skill]| {
         world.players.get(player)?;
-        let actor = record(player)?;
+        let actor = record(player, &save.story)?;
         let id = pending_action_nickname(
             legend,
             scripted,
             save.story.nickname_pending && !busy,
-            actor,
+            &actor,
             &disc.nicknames,
             skills,
         )?;
@@ -2498,9 +2553,9 @@ fn match_sounds(
         save.store();
         Some(speech::nickname_packet(id, actor.female))
     };
-    let alias = |player: usize, pending: bool| {
-        record(player).map_or(0, |actor| {
-            nickname_word(actor, &disc.nicknames, legend && pending)
+    let alias = |player: usize, story: &street_sim::story::Story| {
+        record(player, story).map_or(0, |actor| {
+            nickname_word(&actor, &disc.nicknames, legend && story.nickname_pending)
         })
     };
     for event in &tick.events {
@@ -2530,11 +2585,7 @@ fn match_sounds(
                     packets.push((p, false));
                 } else if let Some(blocker) = female(player) {
                     packets.push((
-                        speech::block_packet(
-                            alias(player, save.story.nickname_pending),
-                            female(shooter),
-                            blocker,
-                        ),
+                        speech::block_packet(alias(player, &save.story), female(shooter), blocker),
                         false,
                     ));
                 }
@@ -2544,11 +2595,7 @@ fn match_sounds(
             Event::Goaltend { player, shooter } => {
                 if let Some(blocker) = female(player) {
                     packets.push((
-                        speech::block_packet(
-                            alias(player, save.story.nickname_pending),
-                            female(shooter),
-                            blocker,
-                        ),
+                        speech::block_packet(alias(player, &save.story), female(shooter), blocker),
                         false,
                     ));
                 }
@@ -2559,7 +2606,7 @@ fn match_sounds(
                     packets.push((p, false));
                 } else {
                     packets.extend(steal_packets(&mut manager, player, from, |p| {
-                        (alias(p, save.story.nickname_pending), female(p))
+                        (alias(p, &save.story), female(p))
                     }));
                 }
             }
@@ -2568,7 +2615,7 @@ fn match_sounds(
                     packets.push((p, false));
                 } else {
                     packets.extend(steal_packets(&mut manager, player, from, |p| {
-                        (alias(p, save.story.nickname_pending), female(p))
+                        (alias(p, &save.story), female(p))
                     }));
                 }
             }
@@ -2623,7 +2670,7 @@ fn match_sounds(
                     } else if dunk {
                         if let Some(p) = nickname() {
                             packets.push((p, false));
-                        } else if let Some(actor) = record(player) {
+                        } else if let Some(actor) = record(player, &save.story) {
                             // The three identity words (`FUN_001a7800`,
                             // `FUN_001a7948`, `FUN_001a7bd0`): the dunker's
                             // persistent id's Street Legend, Legend and
@@ -2633,7 +2680,7 @@ fn match_sounds(
                                     kind == ShotKind::AlleyOop,
                                     speech::dunker_words(actor.id, manager.name_words_off),
                                     actor.female,
-                                    alias(player, save.story.nickname_pending),
+                                    alias(player, &save.story),
                                     length,
                                 ),
                                 false,
@@ -2643,12 +2690,7 @@ fn match_sounds(
                         packets.push((p, false));
                     } else if let Some(actor) = female(player) {
                         packets.push((
-                            speech::shot_packet(
-                                points,
-                                alias(player, save.story.nickname_pending),
-                                actor,
-                                length,
-                            ),
+                            speech::shot_packet(points, alias(player, &save.story), actor, length),
                             false,
                         ));
                     }
@@ -4398,5 +4440,184 @@ mod rotation_tests {
             .add_systems(Update, next_song);
         app.update();
         assert_eq!(app.world().resource::<Sounds>().path_song, 1);
+    }
+
+    fn empty_iso() -> street_assets::iso::Iso<std::io::Cursor<Vec<u8>>> {
+        let mut buf = vec![0u8; 18 * 2048];
+        let pvd = 16 * 2048;
+        buf[pvd] = 1;
+        buf[pvd + 1..pvd + 6].copy_from_slice(b"CD001");
+        buf[pvd + 156 + 2..pvd + 156 + 6].copy_from_slice(&17u32.to_le_bytes());
+        street_assets::iso::Iso::new(std::io::Cursor::new(buf)).expect("minimal iso")
+    }
+
+    #[test]
+    fn speech_manager_init_clears_stale_middleware_queue_and_runs() {
+        let mut manager = SpeechManager {
+            initialised: true,
+            ..Default::default()
+        };
+        let event = speech::SpeechEvent {
+            id: 4,
+            hold: 200,
+            priority: 500,
+            chance: 100,
+            word_predicates: Vec::new(),
+            repeat: 1,
+            branches: Vec::new(),
+        };
+        assert!(manager.middleware.post(
+            &event,
+            speech::COMMENTARY,
+            0,
+            speech::words_packet(4, &[])
+        ));
+        manager.middleware.posted(4, speech::COMMENTARY);
+        assert!(!manager.middleware.queue.is_empty());
+        assert!(manager.middleware.repeated(&event, speech::COMMENTARY));
+
+        let mut iso = empty_iso();
+        manager.init(&mut iso, None);
+        assert!(manager.middleware.queue.is_empty());
+        assert!(!manager.middleware.repeated(&event, speech::COMMENTARY));
+    }
+
+    #[test]
+    fn playlist_music_preserves_rucker_classic_song_12_and_opposite_mode_previews() {
+        let mut sounds = Sounds {
+            songs: pathsong(15),
+            ..Default::default()
+        };
+        // All Interactive tracks switched off: Rucker Classic (court 10) still
+        // plays forced song 12 when unowned in Interactive mode.
+        sounds.trax(u32::MAX, false, true);
+        assert!(!sounds.has_enabled_song());
+        assert!(sounds.has_enabled_match_song(Some(10), false));
+        assert!(!sounds.has_enabled_match_song(Some(10), true));
+        assert!(!sounds.has_enabled_match_song(Some(0), false));
+        // Playlist mode does not force Interactive song 12.
+        sounds.trax(u32::MAX, false, false);
+        assert!(!sounds.has_enabled_match_song(Some(10), false));
+
+        // Opposite-mode PreviewSong stays playing until finished.
+        assert!(!should_swap_match_song(true, &[(false, true, true)]));
+        assert!(should_swap_match_song(true, &[(true, true, true)]));
+        assert!(!should_swap_match_song(false, &[(false, false, true)]));
+        assert!(should_swap_match_song(false, &[(true, false, true)]));
+        // Non-preview opposite-mode songs still swap immediately.
+        assert!(should_swap_match_song(true, &[(false, true, false)]));
+        assert!(should_swap_match_song(false, &[(false, false, false)]));
+    }
+
+    #[test]
+    fn preview_match_song_keeps_existing_state_when_load_fails() {
+        let mut app = App::new();
+        let songs = pathsong(4);
+        let original = songs[0].clone();
+        let mut sounds = Sounds {
+            songs,
+            path_song: 1,
+            current: Some(original.clone()),
+            ..Default::default()
+        };
+        sounds.trax(0, false, true);
+        app.insert_resource(sounds)
+            .insert_resource(Preview(Some(PreviewTrack::Interactive(2))))
+            .init_resource::<Assets<Streamed>>()
+            .init_resource::<Assets<crate::song::PathSong>>()
+            .init_resource::<AudioSettings>()
+            .add_systems(Update, preview_match_song);
+        app.update();
+        let after = app.world().resource::<Sounds>();
+        assert_eq!(after.path_song, 1);
+        assert_eq!(
+            after.current.as_ref().map(|s| &s.folder),
+            Some(&original.folder)
+        );
+        assert!(app.world().resource::<Preview>().0.is_none());
+    }
+
+    #[test]
+    fn preview_clears_on_screen_exit_and_off_trax_and_narration_launch_resets_waits() {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<Screen>()
+            .init_resource::<Preview>()
+            .add_systems(OnExit(Screen::Menu), clear_preview)
+            .add_systems(OnExit(Screen::Playing), clear_preview);
+        app.world_mut().resource_mut::<Preview>().0 =
+            Some(PreviewTrack::Playlist(music::FRONT_END_SONGS[0]));
+        app.world_mut()
+            .resource_mut::<NextState<Screen>>()
+            .set(Screen::Playing);
+        app.update();
+        assert!(app.world().resource::<Preview>().0.is_none());
+
+        app.world_mut().resource_mut::<Preview>().0 = Some(PreviewTrack::Interactive(0));
+        app.world_mut()
+            .resource_mut::<NextState<Screen>>()
+            .set(Screen::Menu);
+        app.update();
+        assert!(app.world().resource::<Preview>().0.is_none());
+
+        // preview_menu_song clears Preview.0 and despawns InteractivePreview off Trax.
+        let mut menu_app = App::new();
+        let preview_entity = menu_app.world_mut().spawn(InteractivePreview).id();
+        menu_app
+            .insert_resource(Preview(Some(PreviewTrack::Interactive(0))))
+            .init_resource::<Sounds>()
+            .init_resource::<Assets<Streamed>>()
+            .init_resource::<Assets<crate::song::PathSong>>()
+            .init_resource::<AudioSettings>()
+            .init_resource::<crate::menu::Menus>()
+            .add_systems(Update, preview_menu_song);
+        menu_app.update();
+        assert!(menu_app.world().resource::<Preview>().0.is_none());
+        assert!(menu_app.world().get_entity(preview_entity).is_err());
+
+        // Narration::launch clears stale waits and queued posts.
+        let mut narration = Narration::default();
+        narration.launch(3, Some(street_sim::school::page::TURBO));
+        narration.request(speech::Lesson::Intro, true);
+        narration.request(speech::Lesson::Page, true);
+        narration.result(true);
+        assert!(narration.intro_waits);
+        assert!(narration.page_waits);
+        assert!(!narration.posts.is_empty());
+
+        narration.launch(0, None);
+        assert!(!narration.intro_waits);
+        assert!(!narration.page_waits);
+        assert_eq!(narration.posts, vec![speech::Lesson::Intro]);
+        assert_eq!(narration.page_due, None);
+    }
+
+    #[test]
+    fn menu_sounds_bank_fallback_marks_entity_with_menu_sfx_bus() {
+        let mut app = App::new();
+        let mut pcm = Assets::<Pcm>::default();
+        let handle = pcm.add(Pcm {
+            rate: 48_000,
+            channels: 1,
+            samples: Arc::from([0i16; 16]),
+        });
+        let mut sounds = Sounds::default();
+        sounds.decoded.insert(cue::MENU_SELECT, handle);
+        let mut menus = crate::menu::Menus::default();
+        menus.cue = Some(cue::MENU_SELECT);
+        app.insert_resource(sounds)
+            .insert_resource(pcm)
+            .insert_resource(menus)
+            .init_resource::<AudioSettings>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<crate::pads::PadNav>()
+            .add_systems(Update, menu_sounds);
+        app.update();
+        let tagged = app
+            .world_mut()
+            .query_filtered::<Entity, (With<Part>, With<crate::sfx::MenuSfxBus>)>()
+            .iter(app.world())
+            .count();
+        assert_eq!(tagged, 1);
     }
 }

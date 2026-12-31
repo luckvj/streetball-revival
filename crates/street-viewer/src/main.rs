@@ -176,6 +176,9 @@ struct Orbit {
     distance: f32,
 }
 
+/// Display-space sky clear color matching `street_render::screen_fx::display_camera`.
+const CLEAR_COLOR: Color = Color::linear_rgb(0.53, 0.70, 0.86);
+
 fn main() {
     let args = match parse_args() {
         Ok(a) => a,
@@ -241,7 +244,7 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         ))),
         StreetRenderPlugin,
     ))
-    .insert_resource(ClearColor(Color::srgb(0.53, 0.70, 0.86)))
+    .insert_resource(ClearColor(CLEAR_COLOR))
     .insert_resource(GlobalAmbientLight {
         brightness: 400.0,
         ..default()
@@ -342,6 +345,7 @@ fn spawn_camera(mut commands: Commands, view: Res<InitialView>) {
     };
     commands.spawn((
         Camera3d::default(),
+        street_render::screen_fx::display_camera(),
         Projection::Perspective(PerspectiveProjection {
             fov: 50f32.to_radians(),
             near: 0.5,
@@ -399,5 +403,41 @@ fn orbit_camera(
         let speed = o.distance.max(20.0) * time.delta_secs();
         o.focus += step.normalize_or_zero() * speed;
         *transform = orbit_transform(&o);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewer_camera_uses_display_space_and_linear_clear_color() {
+        assert!(matches!(CLEAR_COLOR, Color::LinearRgba(_)));
+        let mut app = App::new();
+        app.insert_resource(InitialView {
+            focus: Vec3::ZERO,
+            yaw_deg: 35.0,
+            pitch_deg: 28.0,
+            distance: 140.0,
+        })
+        .add_systems(Startup, spawn_camera);
+        app.update();
+        let mut q = app.world_mut().query_filtered::<(
+            &bevy::core_pipeline::tonemapping::Tonemapping,
+            &bevy::core_pipeline::tonemapping::DebandDither,
+        ), (
+            With<Camera3d>,
+            With<bevy::camera::Hdr>,
+            With<street_render::screen_fx::DisplaySpace>,
+        )>();
+        let (tonemapping, deband) = q.single(app.world()).expect("display-space viewer camera");
+        assert_eq!(
+            *tonemapping,
+            bevy::core_pipeline::tonemapping::Tonemapping::None
+        );
+        assert_eq!(
+            *deband,
+            bevy::core_pipeline::tonemapping::DebandDither::Disabled
+        );
     }
 }

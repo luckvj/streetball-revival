@@ -61,7 +61,7 @@
 //! Panning: an angle of 0 is straight ahead and grows to the left.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -209,13 +209,39 @@ enum Cmd {
     StopAll,
 }
 
+/// Upper bound on buffered audio commands when no audio consumer drains the bus.
+const MAX_BUS_COMMANDS: usize = 2048;
+/// Upper bound on tracked active voices when no audio consumer reports finishes.
+const MAX_ALIVE_VOICES: usize = 256;
+
 /// The mailbox between the scripts and the audio thread.
 #[derive(Default)]
 struct Bus {
-    commands: Vec<Cmd>,
+    commands: VecDeque<Cmd>,
     /// Voice, milliseconds played.
     progress: Vec<(u32, u32)>,
     finished: Vec<u32>,
+}
+
+impl Bus {
+    fn push(&mut self, cmd: Cmd, mut alive: Option<&mut HashMap<u32, (u32, u32)>>) {
+        if matches!(cmd, Cmd::StopAll) {
+            self.commands.clear();
+            self.commands.push_back(cmd);
+            if let Some(alive) = alive {
+                alive.clear();
+            }
+            return;
+        }
+        while self.commands.len() >= MAX_BUS_COMMANDS {
+            if let Some(Cmd::Start { id, .. }) = self.commands.pop_front()
+                && let Some(alive) = alive.as_deref_mut()
+            {
+                alive.remove(&id);
+            }
+        }
+        self.commands.push_back(cmd);
+    }
 }
 
 /// The match's effects mix, as an audio source.
@@ -591,26 +617,39 @@ impl Mixer for Link<'_> {
         };
         *self.next = self.next.wrapping_add(1).max(1);
         let id = *self.next;
-        self.bus.lock().ok()?.commands.push(Cmd::Start {
-            id,
-            src,
-            rate,
-            params,
-        });
+        self.bus.lock().ok()?.push(
+            Cmd::Start {
+                id,
+                src,
+                rate,
+                params,
+            },
+            Some(self.alive),
+        );
+        while self.alive.len() >= MAX_ALIVE_VOICES {
+            let Some(&oldest) = self
+                .alive
+                .keys()
+                .max_by_key(|&&voice| id.wrapping_sub(voice))
+            else {
+                break;
+            };
+            self.alive.remove(&oldest);
+        }
         self.alive.insert(id, (0, length));
         Some(id)
     }
 
     fn update(&mut self, voice: u32, params: VoiceParams) {
         if let Ok(mut bus) = self.bus.lock() {
-            bus.commands.push(Cmd::Update(voice, params));
+            bus.push(Cmd::Update(voice, params), Some(self.alive));
         }
     }
 
     fn stop(&mut self, voice: u32) {
         self.alive.remove(&voice);
         if let Ok(mut bus) = self.bus.lock() {
-            bus.commands.push(Cmd::Stop(voice));
+            bus.push(Cmd::Stop(voice), Some(self.alive));
         }
     }
 
@@ -848,6 +887,12 @@ impl Plugin for SfxPlugin {
             // transition's sound plays there.
             .add_systems(OnEnter(Screen::Returning), start_return_sfx)
             .add_systems(OnEnter(Screen::Playing), start_playing_menu_sfx)
+            .add_systems(OnExit(Screen::Boot), detach_menu_sfx)
+            .add_systems(OnExit(Screen::Loading), detach_menu_sfx)
+            .add_systems(OnExit(Screen::Menu), detach_menu_sfx)
+            .add_systems(OnExit(Screen::Lobby), detach_menu_sfx)
+            .add_systems(OnExit(Screen::Returning), detach_menu_sfx)
+            .add_systems(OnExit(Screen::Playing), detach_menu_sfx)
             .add_systems(
                 Update,
                 run_menu_sfx.run_if(|s: Res<State<Screen>>| {
@@ -1167,6 +1212,8 @@ fn start_match(
 pub struct MenuSfx {
     fx: Effects,
     bus: SfxBus,
+    /// Whether `bus` has already been handed to an active screen's player.
+    attached: bool,
 }
 
 impl MenuSfx {
@@ -1180,11 +1227,44 @@ impl MenuSfx {
     pub fn transition(&mut self, k: i32) {
         self.fx.fire(&[2, k]);
     }
+
+    /// Detaches the outgoing screen's bus and allocates a fresh mailbox so an
+    /// outgoing `SfxSource` cannot drain commands queued for the next screen.
+    fn detach_bus(&mut self) {
+        if let Ok(mut old) = self.fx.bus.lock() {
+            old.push(Cmd::StopAll, None);
+        }
+        self.fx.alive.clear();
+        let bus = Arc::new(Mutex::new(Bus::default()));
+        self.fx.bus = bus.clone();
+        self.bus = SfxBus(bus);
+        self.attached = false;
+    }
+
+    /// Returns the isolated bus for the entering screen, rotating first if the
+    /// current bus is already attached to another screen.
+    fn take_bus_for_screen(&mut self) -> SfxBus {
+        if self.attached {
+            self.detach_bus();
+        }
+        self.attached = true;
+        self.bus.clone()
+    }
 }
 
 fn load_menu_sfx(mut commands: Commands, mut disc: ResMut<Disc>, settings: Res<AudioSettings>) {
     if let Some((fx, bus)) = Effects::front_end(&mut disc.iso, &settings) {
-        commands.insert_resource(MenuSfx { fx, bus });
+        commands.insert_resource(MenuSfx {
+            fx,
+            bus,
+            attached: false,
+        });
+    }
+}
+
+fn detach_menu_sfx(menu: Option<ResMut<MenuSfx>>) {
+    if let Some(mut menu) = menu {
+        menu.detach_bus();
     }
 }
 
@@ -1193,33 +1273,49 @@ fn load_menu_sfx(mut commands: Commands, mut disc: ResMut<Disc>, settings: Res<A
 #[derive(Component)]
 pub struct MenuSfxBus;
 
-fn start_boot_sfx(commands: Commands, menu: Option<Res<MenuSfx>>, buses: ResMut<Assets<SfxBus>>) {
+fn start_boot_sfx(
+    commands: Commands,
+    menu: Option<ResMut<MenuSfx>>,
+    buses: ResMut<Assets<SfxBus>>,
+) {
     menu_sfx_player(commands, menu, buses, Screen::Boot);
 }
 
 fn start_loading_sfx(
     commands: Commands,
-    menu: Option<Res<MenuSfx>>,
+    menu: Option<ResMut<MenuSfx>>,
     buses: ResMut<Assets<SfxBus>>,
 ) {
     menu_sfx_player(commands, menu, buses, Screen::Loading);
 }
 
-fn start_menu_sfx(commands: Commands, menu: Option<Res<MenuSfx>>, buses: ResMut<Assets<SfxBus>>) {
+fn start_menu_sfx(
+    commands: Commands,
+    menu: Option<ResMut<MenuSfx>>,
+    buses: ResMut<Assets<SfxBus>>,
+) {
     menu_sfx_player(commands, menu, buses, Screen::Menu);
 }
 
-fn start_lobby_sfx(commands: Commands, menu: Option<Res<MenuSfx>>, buses: ResMut<Assets<SfxBus>>) {
+fn start_lobby_sfx(
+    commands: Commands,
+    menu: Option<ResMut<MenuSfx>>,
+    buses: ResMut<Assets<SfxBus>>,
+) {
     menu_sfx_player(commands, menu, buses, Screen::Lobby);
 }
 
-fn start_return_sfx(commands: Commands, menu: Option<Res<MenuSfx>>, buses: ResMut<Assets<SfxBus>>) {
+fn start_return_sfx(
+    commands: Commands,
+    menu: Option<ResMut<MenuSfx>>,
+    buses: ResMut<Assets<SfxBus>>,
+) {
     menu_sfx_player(commands, menu, buses, Screen::Returning);
 }
 
 fn start_playing_menu_sfx(
     commands: Commands,
-    menu: Option<Res<MenuSfx>>,
+    menu: Option<ResMut<MenuSfx>>,
     buses: ResMut<Assets<SfxBus>>,
 ) {
     menu_sfx_player(commands, menu, buses, Screen::Playing);
@@ -1228,13 +1324,14 @@ fn start_playing_menu_sfx(
 /// The front end's sounds' player while `screen` lasts.
 fn menu_sfx_player(
     mut commands: Commands,
-    menu: Option<Res<MenuSfx>>,
+    menu: Option<ResMut<MenuSfx>>,
     mut buses: ResMut<Assets<SfxBus>>,
     screen: Screen,
 ) {
-    let Some(menu) = menu else { return };
+    let Some(mut menu) = menu else { return };
+    let bus = menu.take_bus_for_screen();
     commands.spawn((
-        AudioPlayer(buses.add(menu.bus.clone())),
+        AudioPlayer(buses.add(bus)),
         PlaybackSettings::ONCE.with_volume(Volume::Linear(1.0)),
         crate::audio::Part::Scripted,
         MenuSfxBus,
@@ -1255,10 +1352,11 @@ fn run_menu_sfx(
 }
 
 fn end_match(mut commands: Commands, fx: Option<ResMut<Effects>>) {
-    if let Some(fx) = fx
-        && let Ok(mut bus) = fx.bus.lock()
-    {
-        bus.commands.push(Cmd::StopAll);
+    if let Some(mut fx) = fx {
+        let fx = &mut *fx;
+        if let Ok(mut bus) = fx.bus.lock() {
+            bus.push(Cmd::StopAll, Some(&mut fx.alive));
+        }
     }
     commands.remove_resource::<Effects>();
     commands.remove_resource::<FloorContacts>();
@@ -1401,16 +1499,15 @@ fn run_scripts(
 pub(crate) fn place(camera: &GlobalTransform, at: Vec3) -> (i32, i32) {
     let local = camera.affine().inverse().transform_point3(at);
     let (x, z) = (local.x, -local.z / 4.0);
-    let mut deg = if z.abs() < 1e-6 {
-        90f32.copysign(-x)
+    let deg = if z.abs() < 1e-6 {
+        let d = 90f32.copysign(-x) as i32;
+        if x > 0.0 { d + 360 } else { d }
+    } else if z < 0.0 {
+        ((-x / z).atan().to_degrees() as i32) + 180
     } else {
-        (-x / z).atan().to_degrees()
-    } as i32;
-    if z < 0.0 {
-        deg += 180;
-    } else if x > 0.0 {
-        deg += 360;
-    }
+        let d = (-x / z).atan().to_degrees() as i32;
+        if x > 0.0 { d + 360 } else { d }
+    };
     let angle = (deg * 0xffff / 360) % 0xffff;
     let dist = ((x * x + z * z) as i32).saturating_mul(4).min(1000);
     (angle.max(0), dist.max(0))
@@ -2107,7 +2204,7 @@ pub(crate) fn fire_events(
                 if !w.teams[other].meter_full() {
                     fx.stop_loop(ev::READY_LOOP);
                     if let Some(speech) = speech.as_deref_mut() {
-                        speech.resume(false);
+                        speech.resume(true);
                     }
                 }
             }
@@ -2134,7 +2231,7 @@ pub(crate) fn fire_events(
                 if !w.teams[other].meter_full() {
                     fx.stop_loop(ev::READY_LOOP);
                     if let Some(speech) = speech.as_deref_mut() {
-                        speech.resume(false);
+                        speech.resume(true);
                     }
                 }
                 fx.fire(&[ev::HUD, side(team), 0x10]);
@@ -3096,5 +3193,217 @@ mod tests {
 
         assert_eq!(contact_level(f32::NEG_INFINITY), 1000);
         assert_eq!(contact_level(-1.0), 500);
+    }
+
+    fn empty_effects() -> (Effects, SfxBus) {
+        let map = EventMap {
+            param_actions: Vec::new(),
+            start_actions: Vec::new(),
+            events: Vec::new(),
+            globals: Vec::new(),
+        };
+        let bus = Arc::new(Mutex::new(Bus::default()));
+        let fx = Effects {
+            engine: Engine::new(map, 1),
+            banks: Vec::new(),
+            bus: bus.clone(),
+            alive: HashMap::new(),
+            next: 0,
+            pending: 0.0,
+            loops: HashMap::new(),
+            replaying: false,
+            started: true,
+            court_start_pending: false,
+            shot_clock: i32::MAX,
+            voices: Vec::new(),
+            heavy_shoes: Vec::new(),
+            speakers: Vec::new(),
+            signatures: Vec::new(),
+            clock: 0.0,
+            tipped: false,
+            turns: [0; 2],
+            exertions: 0,
+            reaches: 0,
+            block_flag: false,
+            level2: false,
+            ready_level2: [false; 2],
+            breaking: None,
+            level: 10,
+            percents: &FE_GLOBALS,
+            staged: None,
+        };
+        (fx, SfxBus(bus))
+    }
+
+    #[test]
+    fn meter_dropped_resumes_speech_with_queue_cleared() {
+        let (fx, _bus) = empty_effects();
+        let mut speech = crate::audio::SpeechManager::default();
+        let event = speech::SpeechEvent {
+            id: 4,
+            hold: 200,
+            priority: 500,
+            chance: 100,
+            word_predicates: Vec::new(),
+            repeat: 0,
+            branches: Vec::new(),
+        };
+        assert!(speech.middleware.post(
+            &event,
+            speech::COMMENTARY,
+            0,
+            speech::words_packet(4, &[])
+        ));
+        speech.pause(false);
+        assert!(speech.paused);
+        assert!(!speech.middleware.queue.is_empty());
+
+        let players = (0..6)
+            .map(|k| street_sim::Player::new(k / 3, [0.0, k as f32], 0.0))
+            .collect();
+        let world = street_sim::World::new(
+            street_sim::Hoop::native(),
+            players,
+            street_sim::Rules::default(),
+            1,
+        );
+        let mut app = App::new();
+        app.world_mut()
+            .spawn((SidelineCamera, GlobalTransform::IDENTITY));
+        app.insert_resource(fx)
+            .insert_resource(speech)
+            .insert_resource(Sim {
+                world,
+                inputs: vec![street_sim::Input::default(); 6],
+                call: String::new(),
+                pass_style: vec![street_sim::PassStyle::Normal; 6],
+            })
+            .insert_resource(TickEvents {
+                events: vec![Event::MeterDropped { team: 0 }],
+                replay: false,
+            })
+            .init_resource::<Replay>()
+            .add_systems(Update, fire_events);
+        app.update();
+        let after = app.world().resource::<crate::audio::SpeechManager>();
+        assert!(!after.paused);
+        assert!(
+            after.middleware.queue.is_empty(),
+            "FUN_001ad9d0(manager, 1, 1) clears the speech queue on MeterDropped"
+        );
+    }
+
+    #[test]
+    fn place_avoids_180_degree_flip_for_tiny_negative_z() {
+        let cam = GlobalTransform::IDENTITY;
+        // Camera looks down -Z, so local.z = +4e-7 maps to z = -1e-7 in (-1e-6, 0).
+        let (left_pos, _) = place(&cam, Vec3::new(-10.0, 0.0, -4e-7));
+        let (left_zero, _) = place(&cam, Vec3::new(-10.0, 0.0, 0.0));
+        let (left_neg, _) = place(&cam, Vec3::new(-10.0, 0.0, 4e-7));
+        assert_eq!(left_pos, 90 * 0xffff / 360);
+        assert_eq!(left_zero, left_pos);
+        assert_eq!(left_neg, left_pos);
+
+        let (right_pos, _) = place(&cam, Vec3::new(10.0, 0.0, -4e-7));
+        let (right_zero, _) = place(&cam, Vec3::new(10.0, 0.0, 0.0));
+        let (right_neg, _) = place(&cam, Vec3::new(10.0, 0.0, 4e-7));
+        assert_eq!(right_pos, 270 * 0xffff / 360);
+        assert_eq!(right_zero, right_pos);
+        assert_eq!(right_neg, right_pos);
+
+        assert_eq!(place(&cam, Vec3::new(0.0, 0.0, -10.0)).0, 0);
+        assert_eq!(place(&cam, Vec3::new(0.0, 0.0, 10.0)).0, 180 * 0xffff / 360);
+    }
+
+    #[test]
+    fn bus_commands_and_alive_voices_are_capped_without_audio_consumer() {
+        let mut bus = Bus::default();
+        let mut alive = HashMap::new();
+        for id in 1..=(MAX_BUS_COMMANDS as u32 + 500) {
+            bus.push(
+                Cmd::Start {
+                    id,
+                    src: Src::Pcm {
+                        data: Arc::from([0.0f32; 4]),
+                        channels: 1,
+                        looping: None,
+                    },
+                    rate: RATE,
+                    params: params(0x7fff),
+                },
+                Some(&mut alive),
+            );
+            while alive.len() >= MAX_ALIVE_VOICES {
+                let Some(&oldest) = alive.keys().max_by_key(|&&voice| id.wrapping_sub(voice))
+                else {
+                    break;
+                };
+                alive.remove(&oldest);
+            }
+            alive.insert(id, (0, 100));
+        }
+        assert_eq!(bus.commands.len(), MAX_BUS_COMMANDS);
+        assert!(alive.len() <= MAX_ALIVE_VOICES);
+        assert!(!alive.contains_key(&1));
+        assert!(alive.contains_key(&(MAX_BUS_COMMANDS as u32 + 500)));
+
+        // StopAll clears queued commands and alive voices.
+        bus.push(Cmd::StopAll, Some(&mut alive));
+        assert_eq!(bus.commands.len(), 1);
+        assert!(alive.is_empty());
+    }
+
+    #[test]
+    fn menu_sfx_isolates_per_screen_bus_from_outgoing_source() {
+        let (fx, bus) = empty_effects();
+        let mut menu = MenuSfx {
+            fx,
+            bus,
+            attached: false,
+        };
+        let outgoing_bus = menu.take_bus_for_screen();
+        let mut outgoing_src = SfxSource {
+            bus: outgoing_bus.0.clone(),
+            voices: Vec::new(),
+            block: Vec::new(),
+            at: 0,
+        };
+
+        // Outgoing screen exits -> detaches bus before incoming screen's OnEnter.
+        menu.detach_bus();
+        // Incoming screen queues a sound (e.g. during OnEnter before or after
+        // take_bus_for_screen).
+        menu.fx.bus.lock().unwrap().push(
+            Cmd::Start {
+                id: 99,
+                src: Src::Pcm {
+                    data: Arc::from([0.5f32; 512]),
+                    channels: 1,
+                    looping: None,
+                },
+                rate: RATE,
+                params: params(0x7fff),
+            },
+            Some(&mut menu.fx.alive),
+        );
+        let incoming_bus = menu.take_bus_for_screen();
+        assert!(!Arc::ptr_eq(&outgoing_bus.0, &incoming_bus.0));
+
+        // Outgoing audio thread renders one more block before dropping: it must
+        // NOT drain or swallow the incoming screen's queued command.
+        outgoing_src.render();
+        assert!(outgoing_src.voices.is_empty());
+        assert_eq!(incoming_bus.0.lock().unwrap().commands.len(), 1);
+
+        let mut incoming_src = SfxSource {
+            bus: incoming_bus.0.clone(),
+            voices: Vec::new(),
+            block: Vec::new(),
+            at: 0,
+        };
+        incoming_src.render();
+        assert_eq!(incoming_src.voices.len(), 1);
+        assert_eq!(incoming_src.voices[0].id, 99);
+        assert!(incoming_src.block.iter().any(|&s| s > 0.0));
     }
 }

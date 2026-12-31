@@ -93,6 +93,9 @@ pub struct MusicLink {
     pub(crate) next: bool,
     /// The dunk mix is on (the manager's states 5 and 6).
     mixed: bool,
+    /// A non-staged, non-gamebreaker replay is playing (slots 58 and 59:
+    /// `0x1a5410` / `0x1a54d8`).
+    replaying: bool,
 }
 
 /// A gamebreaker ending more than this long into a song moves on to the
@@ -114,6 +117,7 @@ impl MusicLink {
             breaking: None,
             next: false,
             mixed: false,
+            replaying: false,
         }
     }
 
@@ -172,6 +176,7 @@ impl MusicLink {
             breaking: None,
             next: true,
             mixed: false,
+            replaying: false,
         }
     }
 }
@@ -607,9 +612,34 @@ pub fn cues(
     tick: Res<TickEvents>,
     time: Res<Time<Real>>,
     options: Option<Res<crate::options::Options>>,
+    replay: Option<Res<crate::game::Replay>>,
+    intro: Option<Res<crate::intro::MatchIntro>>,
 ) {
     let Some(mut link) = link else { return };
-    if tick.replay || link.over {
+    if link.over {
+        return;
+    }
+    // Slots 58 and 59 (`0x1a5410`, `0x1a54d8`): a non-staged, non-gamebreaker
+    // replay posts music event 11 (`BREAK`) on start and `MAIN_NOW` (2) on end.
+    let replaying = replay.as_deref().is_some_and(|r| {
+        r.playing.is_some_and(|p| {
+            p.mode != crate::tape::mode::GAMEBREAKER && p.mode != crate::tape::mode::STAGED
+        })
+    }) || intro.as_deref().is_some_and(|i| i.replaying());
+    if replaying != link.replaying {
+        link.replaying = replaying;
+        if !link.next {
+            if replaying {
+                link.mix(false);
+                link.groove = false;
+                link.post(Command::Event(event::BREAK));
+            } else {
+                link.groove = link.started;
+                link.post(Command::Event(event::MAIN_NOW));
+            }
+        }
+    }
+    if tick.replay {
         return;
     }
     let w = &sim.world;
@@ -971,5 +1001,78 @@ mod tests {
         assert!(!after.next);
         assert!(after.is_over());
         assert_eq!(posted(after), [Command::Event(event::END)]);
+    }
+
+    #[test]
+    fn replay_toggle_posts_break_and_main_now_for_non_staged_non_gb_replays() {
+        let mut app = App::new();
+        let mut link = MusicLink::new(Arc::default());
+        link.opened(0, true);
+        let _ = posted(&link);
+        app.insert_resource(link)
+            .insert_resource(Sim {
+                world: world_at(10),
+                inputs: Vec::new(),
+                call: String::new(),
+                pass_style: Vec::new(),
+            })
+            .insert_resource(TickEvents::default())
+            .init_resource::<Time<Real>>()
+            .init_resource::<crate::game::Replay>()
+            .init_resource::<crate::intro::MatchIntro>()
+            .add_systems(Update, cues);
+
+        // Ordinary replay starts -> event::BREAK (11), once.
+        app.world_mut()
+            .resource_mut::<crate::game::Replay>()
+            .playing = Some(crate::game::Playing {
+            mode: crate::tape::mode::SHOT,
+        });
+        app.world_mut().resource_mut::<TickEvents>().replay = true;
+        app.update();
+        assert_eq!(
+            posted(app.world().resource::<MusicLink>()),
+            [Command::Event(event::BREAK)]
+        );
+        app.update();
+        assert!(posted(app.world().resource::<MusicLink>()).is_empty());
+
+        // Ordinary replay ends -> event::MAIN_NOW (2), once.
+        app.world_mut()
+            .resource_mut::<crate::game::Replay>()
+            .playing = None;
+        app.world_mut().resource_mut::<TickEvents>().replay = false;
+        app.update();
+        assert_eq!(
+            posted(app.world().resource::<MusicLink>()),
+            [Command::Event(event::MAIN_NOW)]
+        );
+
+        // Gamebreaker and staged replays do NOT post BREAK or MAIN_NOW.
+        for mode in [crate::tape::mode::GAMEBREAKER, crate::tape::mode::STAGED] {
+            app.world_mut()
+                .resource_mut::<crate::game::Replay>()
+                .playing = Some(crate::game::Playing { mode });
+            app.world_mut().resource_mut::<TickEvents>().replay = true;
+            app.update();
+            assert!(posted(app.world().resource::<MusicLink>()).is_empty());
+            app.world_mut()
+                .resource_mut::<crate::game::Replay>()
+                .playing = None;
+            app.world_mut().resource_mut::<TickEvents>().replay = false;
+            app.update();
+            assert!(posted(app.world().resource::<MusicLink>()).is_empty());
+        }
+
+        // After GameOver, replays do not interrupt the outro.
+        app.world_mut().resource_mut::<MusicLink>().over = true;
+        app.world_mut()
+            .resource_mut::<crate::game::Replay>()
+            .playing = Some(crate::game::Playing {
+            mode: crate::tape::mode::SHOT,
+        });
+        app.world_mut().resource_mut::<TickEvents>().replay = true;
+        app.update();
+        assert!(posted(app.world().resource::<MusicLink>()).is_empty());
     }
 }

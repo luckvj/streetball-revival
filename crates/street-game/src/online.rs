@@ -900,6 +900,7 @@ impl Plugin for OnlinePlugin {
         app.init_resource::<LanFinder>()
             .add_systems(OnEnter(Screen::Lobby), spawn_lobby)
             .add_systems(Update, (browse, find_lan).run_if(in_state(Screen::Menu)))
+            .add_systems(OnEnter(Screen::Returning), shut_online_on_return)
             .add_systems(OnEnter(Screen::Menu), go_offline)
             .add_systems(
                 Update,
@@ -1058,20 +1059,34 @@ fn start_from_menu(
 
 /// Picking for the lobby on the menus: done (the menus set
 /// `online_picked`), or backed out past the first page, back to the
-/// lobby.
+/// lobby. Preserves `ClientEvent::Setup` while still connected so the lobby
+/// handles a setup that arrived during picking.
 fn take_picking_end_reason(
     events: &mut Vec<ClientEvent>,
     original: Option<&crate::roster::Original>,
 ) -> Option<String> {
-    std::mem::take(events).into_iter().find_map(|e| match e {
-        ClientEvent::Closed(r) => Some(closed(r).to_owned()),
-        ClientEvent::TimedOut => Some("Lost the connection to the server.".into()),
-        ClientEvent::Refused(r) => Some(original.map_or_else(
-            || "The server turned the match down.".into(),
-            |o| refusal(r, o),
-        )),
-        _ => None,
-    })
+    let mut reason = None;
+    let mut kept = Vec::new();
+    for e in std::mem::take(events) {
+        match e {
+            ClientEvent::Closed(r) if reason.is_none() => reason = Some(closed(r).to_owned()),
+            ClientEvent::TimedOut if reason.is_none() => {
+                reason = Some("Lost the connection to the server.".into());
+            }
+            ClientEvent::Refused(r) if reason.is_none() => {
+                reason = Some(original.map_or_else(
+                    || "The server turned the match down.".into(),
+                    |o| refusal(r, o),
+                ));
+            }
+            ClientEvent::Setup { .. } => kept.push(e),
+            _ => {}
+        }
+    }
+    if reason.is_none() {
+        *events = kept;
+    }
+    reason
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1081,11 +1096,12 @@ fn back_to_lobby(
     mut menus: ResMut<menu::Menus>,
     mut message: ResMut<menu::Message>,
     mut next: ResMut<NextState<Screen>>,
-    (mut setup, mut disc, save, original): (
+    (mut setup, mut disc, save, original, remote): (
         ResMut<setup::MatchSetup>,
         ResMut<Disc>,
         Res<crate::story::Save>,
         Option<Res<crate::roster::Original>>,
+        Option<Res<crate::net_looks::NetLooks>>,
     ),
 ) {
     let Some(mut online) = online else {
@@ -1099,6 +1115,7 @@ fn back_to_lobby(
         menus.reset_to_online();
         setup.online = false;
         setup.actor_order = false;
+        setup.seats.clear();
         online.stage = crate::lobby::Stage::Sides;
         if let Err(e) = crate::roster::leave_shared(&mut disc, &save.story) {
             warn!("roster: back to this game's own: {e}");
@@ -1108,12 +1125,22 @@ fn back_to_lobby(
         commands.remove_resource::<crate::net_looks::NetLooks>();
         return;
     }
-    mirror_picks(&online, &mut menus, &mut setup, &disc, &save.story);
+    mirror_picks(
+        &online,
+        &mut menus,
+        &mut setup,
+        &disc,
+        &save.story,
+        remote.as_deref(),
+    );
     if menus.online_picked {
         next.set(Screen::Lobby);
     } else if menus.top().0 == menu::Page::Online {
         // Backed out: set a side again.
         menus.online_pick = None;
+        menus.online_picked = false;
+        menus.online_others = [None; 2];
+        setup.seats.clear();
         online.stage = crate::lobby::Stage::Sides;
         next.set(Screen::Lobby);
     }
@@ -1128,6 +1155,7 @@ fn mirror_picks(
     setup: &mut setup::MatchSetup,
     disc: &Disc,
     story: &street_sim::story::Story,
+    remote: Option<&crate::net_looks::NetLooks>,
 ) {
     let Some(client) = online.client.as_ref() else {
         return;
@@ -1153,7 +1181,7 @@ fn mirror_picks(
                 p.team < disc.teams.len()
                     && p.lineup
                         .iter()
-                        .all(|&r| crate::setup::player_allowed(r, disc.players.len(), true, None))
+                        .all(|&r| crate::setup::player_allowed(r, disc.players.len(), true, remote))
             });
         let picked = pick.is_some();
         if let Some(pick) = pick
@@ -1163,6 +1191,42 @@ fn mirror_picks(
         }
         menus.online_others[side] = Some((usize::from(first.seat), picked));
     }
+}
+
+/// Leaving an online match via `Screen::Returning` shuts down the connection
+/// immediately rather than waiting for the return load screen to finish.
+/// `setup.online` stays set until `go_offline` on `Screen::Menu` so
+/// `game::spawn_return` skips the post-game memory card save online.
+fn shut_online_on_return(mut commands: Commands, online: Option<ResMut<Online>>) {
+    let Some(mut online) = online else {
+        return;
+    };
+    let _ = online.shut();
+    commands.remove_resource::<Online>();
+    commands.remove_resource::<crate::net_looks::NetLooks>();
+}
+
+/// Clears online lobby/picking state from `menus` and `setup` when leaving
+/// online play or backing out of picking (preserving offline `setup.seats`).
+fn clear_online_menu_and_seats(
+    setup: &mut setup::MatchSetup,
+    menus: &mut menu::Menus,
+    has_online: bool,
+) {
+    let was_online = has_online
+        || setup.online
+        || menus.online_pick.is_some()
+        || menus.online_picked
+        || menus.online_others.iter().any(Option::is_some);
+    setup.online = false;
+    setup.actor_order = false;
+    if was_online {
+        setup.seats.clear();
+    }
+    menus.online.hosting = false;
+    menus.online_pick = None;
+    menus.online_picked = false;
+    menus.online_others = [None; 2];
 }
 
 /// Leave the match and stop hosting; back to this game's own roster.
@@ -1180,9 +1244,7 @@ fn go_offline(
     {
         return;
     }
-    setup.online = false;
-    setup.actor_order = false;
-    menus.online.hosting = false;
+    clear_online_menu_and_seats(&mut setup, &mut menus, online.is_some());
     if let Err(e) = crate::roster::leave_shared(&mut disc, &save.story) {
         warn!("roster: back to this game's own: {e}");
     }
@@ -1326,6 +1388,104 @@ fn creation(
     Ok(net)
 }
 
+/// Whether `net` matches the full match setup this game sent, including teams,
+/// seat assignments, looks (`extra`), intro hold, and serialized world state.
+fn same_sent_setup(sent: &street_net::MatchSetup, net: &street_net::MatchSetup) -> bool {
+    (
+        &sent.court,
+        sent.teams,
+        &sent.roster,
+        sent.seed,
+        sent.seat_teams,
+        &sent.extra,
+        &sent.roster_data,
+        sent.intro,
+    ) == (
+        &net.court,
+        net.teams,
+        &net.roster,
+        net.seed,
+        net.seat_teams,
+        &net.extra,
+        &net.roster_data,
+        net.intro,
+    ) && sent.world.to_snapshot() == net.world.to_snapshot()
+}
+
+/// Safe player display name for match logs, supporting remote career stars
+/// past `players.len()` via `NetLooks::ballers`.
+fn player_log_name(
+    record: usize,
+    players: &[street_assets::db::Player],
+    looks: Option<&crate::net_looks::NetLooks>,
+) -> String {
+    if let Some(b) = looks.and_then(|l| l.ballers.iter().find(|b| b.record() == record)) {
+        let name = format!("{} {}", b.first_name.trim(), b.last_name.trim())
+            .trim()
+            .to_owned();
+        if !name.is_empty() {
+            return name;
+        }
+    }
+    players
+        .get(record)
+        .map(street_assets::db::Player::name)
+        .unwrap_or_else(|| format!("#{record}"))
+}
+
+/// Display name for a team in the lobby, preferring `NetLooks::teams` (which
+/// carries created team names) over the fallback base team record.
+fn lobby_team_name(
+    side: usize,
+    team_id: u16,
+    looks: Option<&crate::net_looks::NetLooks>,
+    teams: &[street_assets::db::Team],
+) -> String {
+    if let Some((city, nickname)) = looks
+        .and_then(|l| l.teams.get(side))
+        .filter(|(_, name)| !name.is_empty())
+    {
+        return if city.is_empty() {
+            nickname.clone()
+        } else {
+            format!("{city} {nickname}")
+        };
+    }
+    teams
+        .get(usize::from(team_id))
+        .map_or_else(|| "?".into(), street_assets::db::Team::full_name)
+}
+
+/// Validates both composed sides from the lobby before the creator builds the
+/// match, so an invalid remote pick aborts cleanly instead of silently keeping
+/// the host's stale side.
+fn validate_composed_picks(
+    teams: [usize; 2],
+    lineups: [[usize; TEAM_SIZE]; 2],
+    team_count: usize,
+    player_count: usize,
+    remote: Option<&crate::net_looks::NetLooks>,
+) -> Result<(), String> {
+    for side in 0..2 {
+        if teams[side] >= team_count {
+            return Err("A player in the lobby picked a team this disc does not have.".into());
+        }
+        if !lineups[side]
+            .iter()
+            .all(|&r| crate::setup::player_allowed(r, player_count, true, remote))
+        {
+            return Err("A player in the lobby picked a player this disc does not have.".into());
+        }
+    }
+    Ok(())
+}
+
+/// Help text when UPnP failed but STUN found a public address.
+fn closed_router_help(hosting: Option<u16>, public: std::net::SocketAddrV4) -> String {
+    let port = hosting.unwrap_or_else(|| public.port());
+    format!("Your router would not open the game (UPnP). Online friends need UDP {port} forwarded.")
+}
+
 /// The lobby: join, load the server's match if it is not ours, then wait
 /// for everyone to be ready.
 fn lobby(
@@ -1334,10 +1494,11 @@ fn lobby(
     mut menus: ResMut<menu::Menus>,
     mut setup: ResMut<setup::MatchSetup>,
     (mut disc, original): (ResMut<Disc>, Res<crate::roster::Original>),
-    (save, cheats, options): (
+    (save, cheats, options, remote): (
         Res<crate::story::Save>,
         Res<crate::cheats::Settings>,
         Option<Res<crate::options::Options>>,
+        Option<Res<crate::net_looks::NetLooks>>,
     ),
     sim: Option<ResMut<Sim>>,
     (clips, intros_on): (
@@ -1450,7 +1611,14 @@ fn lobby(
             &input,
             &mut next,
             sim.as_deref().map(|s| &s.world),
-            (&mut disc, &original, &save, &cheats, options.as_deref()),
+            (
+                &mut disc,
+                &original,
+                &save,
+                &cheats,
+                options.as_deref(),
+                remote.as_deref(),
+            ),
             intros,
             view,
         ) {
@@ -1469,10 +1637,10 @@ fn lobby(
         };
         // Someone else's match: check its roster and world, and play its
         // roster (`roster.rs`). Ours is the roster this game plays.
-        let ours = online.sent.as_ref().is_some_and(|sent| {
-            (&sent.roster_data, &sent.roster, sent.seed, &sent.court)
-                == (&net.roster_data, &net.roster, net.seed, &net.court)
-        });
+        let ours = online
+            .sent
+            .as_ref()
+            .is_some_and(|sent| same_sent_setup(sent, &net));
         if !ours && let Err(why) = crate::roster::play_shared(&mut disc, &original, &net) {
             return fail(&mut message, &mut next, why);
         }
@@ -1480,8 +1648,8 @@ fn lobby(
             Ok(w) => w,
             Err(why) => return fail(&mut message, &mut next, why),
         };
-        commands.insert_resource(looks);
         if !has_loaded(&online.loaded, online.actors, &want) {
+            commands.insert_resource(looks);
             commands.insert_resource(want);
             next.set(Screen::Loading);
             return;
@@ -1492,12 +1660,12 @@ fn lobby(
                 .lineups
                 .iter()
                 .flatten()
-                .map(|&r| disc.players[r].name())
+                .map(|&r| player_log_name(r, &disc.players, Some(&looks)))
                 .collect();
             info!(
                 "online: {} vs {}: {}",
-                disc.teams[want.teams[0]].full_name(),
-                disc.teams[want.teams[1]].full_name(),
+                lobby_team_name(0, net.teams[0], Some(&looks), &disc.teams),
+                lobby_team_name(1, net.teams[1], Some(&looks), &disc.teams),
                 names.join(", ")
             );
             commands.insert_resource(control_for(client, &net));
@@ -1508,6 +1676,7 @@ fn lobby(
             online.synced = true;
             running.0 = None;
         }
+        commands.insert_resource(looks);
     }
     // `--ready`: whoever made the match waits for someone to play. Through
     // the lobby, everyone is ready once the picked match is loaded.
@@ -1558,15 +1727,12 @@ fn lobby(
     if let Some(net) = client.setup()
         && !net.court.is_empty()
     {
-        let team = |t: u16| {
-            disc.teams
-                .get(usize::from(t))
-                .map_or_else(|| "?".into(), |t| t.full_name())
-        };
+        let decoded = crate::net_looks::NetLooks::decode(&net.extra).ok();
+        let looks = decoded.as_ref().or(remote.as_deref());
         rows.push(format!(
             "{} vs {} at {}",
-            team(net.teams[0]),
-            team(net.teams[1]),
+            lobby_team_name(0, net.teams[0], looks, &disc.teams),
+            lobby_team_name(1, net.teams[1], looks, &disc.teams),
             disc.court_name(&net.court)
         ));
     }
@@ -1610,10 +1776,9 @@ fn lobby(
             Some(crate::reach::Outcome::Open { .. }) => {
                 "Friends type the code under Online, Join With Code. Press Enter when ready.".into()
             }
-            Some(crate::reach::Outcome::Closed { public: Some(_) }) => {
-                "Your router would not open the game (UPnP). Online friends need UDP 7375 forwarded."
-                    .into()
-            }
+            Some(crate::reach::Outcome::Closed {
+                public: Some(public),
+            }) => closed_router_help(online.hosting, public),
             Some(crate::reach::Outcome::Closed { public: None })
             | Some(crate::reach::Outcome::Shared) => {
                 "Only your own network can join this match. Let a friend host instead.".into()
@@ -1666,12 +1831,13 @@ fn decide(
     input: &MenuInput,
     next: &mut NextState<Screen>,
     world: Option<&street_sim::World>,
-    (disc, original, save, cheats, options): (
+    (disc, original, save, cheats, options, remote): (
         &mut Disc,
         &crate::roster::Original,
         &crate::story::Save,
         &crate::cheats::Settings,
         Option<&crate::options::Options>,
+        Option<&crate::net_looks::NetLooks>,
     ),
     intros: Option<&crate::setup::GameClips>,
     view: LobbyView,
@@ -1766,16 +1932,9 @@ fn decide(
         && online.stage == Stage::Picked
         && let Some((teams, lineups)) = lobby::compose(&lobby, &mine, (setup.teams, setup.lineups))
     {
-        for side in 0..2 {
-            let team_ok = teams[side] < disc.teams.len();
-            let lineup_ok = lineups[side]
-                .iter()
-                .all(|&r| crate::setup::player_allowed(r, disc.players.len(), true, None));
-            if team_ok && lineup_ok {
-                setup.teams[side] = teams[side];
-                setup.lineups[side] = lineups[side];
-            }
-        }
+        validate_composed_picks(teams, lineups, disc.teams.len(), disc.players.len(), remote)?;
+        setup.teams = teams;
+        setup.lineups = lineups;
         setup.seats.clear();
         online.stage = Stage::Building;
         next.set(Screen::Loading);
@@ -1967,8 +2126,7 @@ fn watch(
                 info!("online: the match restarts, round {round}");
                 online.rematch = false;
                 online.synced = false;
-                online.smooth.players.clear();
-                online.smooth.ball = [0.0; 3];
+                online.smooth = Smooth::default();
                 next.set(Screen::Lobby);
                 continue;
             }
@@ -2388,5 +2546,244 @@ mod tests {
         assert!(menus.online_pick.is_none());
         assert!(!menus.online.hosting);
         assert_eq!(menus.top().0, menu::Page::Online);
+    }
+
+    #[test]
+    fn take_picking_end_reason_preserves_setup_event_while_connected() {
+        let mut events = vec![
+            ClientEvent::Lobby(Vec::new()),
+            ClientEvent::Setup { version: 3 },
+        ];
+        assert!(take_picking_end_reason(&mut events, None).is_none());
+        assert_eq!(events.len(), 1);
+        assert!(matches!(events[0], ClientEvent::Setup { version: 3 }));
+
+        events.push(ClientEvent::TimedOut);
+        assert!(take_picking_end_reason(&mut events, None).is_some());
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn player_log_name_and_lobby_team_name_and_closed_router_port() {
+        let template = usize::from(street_sim::story::BALLER_RECORDS);
+        let remote_record = template + 10;
+        let baller = street_sim::story::CreatedBaller {
+            slot: 10,
+            first_name: "Street".into(),
+            last_name: "Legend".into(),
+            ..Default::default()
+        };
+        let looks = crate::net_looks::NetLooks {
+            ballers: vec![baller],
+            teams: [
+                ("The".into(), "Rucker Crew".into()),
+                (String::new(), String::new()),
+            ],
+            ..Default::default()
+        };
+        // Out-of-bounds remote career star does not panic.
+        assert_eq!(
+            player_log_name(remote_record, &[], Some(&looks)),
+            "Street Legend"
+        );
+        assert_eq!(
+            player_log_name(remote_record + 1, &[], Some(&looks)),
+            format!("#{}", remote_record + 1)
+        );
+        let local = street_assets::roster_share::blank(0);
+        assert_eq!(
+            player_log_name(0, std::slice::from_ref(&local), None),
+            local.name()
+        );
+
+        let base_team = street_assets::db::Team {
+            index: 0,
+            name: "Philadelphia 76ers".into(),
+            city: "Philadelphia".into(),
+            nickname: "76ers".into(),
+            roster: Vec::new(),
+            logo: 0,
+        };
+        assert_eq!(
+            lobby_team_name(0, 0, Some(&looks), std::slice::from_ref(&base_team)),
+            "The Rucker Crew"
+        );
+        assert_eq!(
+            lobby_team_name(1, 0, Some(&looks), std::slice::from_ref(&base_team)),
+            "Philadelphia 76ers"
+        );
+        assert_eq!(lobby_team_name(1, 99, None, &[base_team]), "?");
+
+        let public = std::net::SocketAddrV4::new([203, 0, 113, 5].into(), 8123);
+        assert!(closed_router_help(Some(9001), public).contains("UDP 9001"));
+        assert!(closed_router_help(None, public).contains("UDP 8123"));
+    }
+
+    #[test]
+    fn same_sent_setup_checks_every_field_and_validate_composed_picks_uses_remote() {
+        let base = street_net::MatchSetup::standard(Default::default(), 7);
+        assert!(same_sent_setup(&base, &base));
+
+        let mut diff_teams = base.clone();
+        diff_teams.teams = [1, 2];
+        assert!(!same_sent_setup(&base, &diff_teams));
+
+        let mut diff_seats = base.clone();
+        diff_seats.seat_teams[0] = 1;
+        assert!(!same_sent_setup(&base, &diff_seats));
+
+        let mut diff_extra = base.clone();
+        diff_extra.extra = vec![1, 2, 3];
+        assert!(!same_sent_setup(&base, &diff_extra));
+
+        let mut diff_intro = base.clone();
+        diff_intro.intro = 120;
+        assert!(!same_sent_setup(&base, &diff_intro));
+
+        let mut diff_world = base.clone();
+        diff_world.world.rules.shot_clock = Some(12.0);
+        assert!(!same_sent_setup(&base, &diff_world));
+
+        // validate_composed_picks rejects invalid team/player and allows remote star via NetLooks.
+        let template = usize::from(street_sim::story::BALLER_RECORDS);
+        let remote_record = template + 10;
+        let baller = street_sim::story::CreatedBaller {
+            slot: 10,
+            ..Default::default()
+        };
+        let looks = crate::net_looks::NetLooks {
+            ballers: vec![baller],
+            ..Default::default()
+        };
+        assert!(
+            validate_composed_picks([0, 99], [[0, 1, 2], [3, 4, 5]], 30, template + 1, None)
+                .is_err()
+        );
+        assert!(
+            validate_composed_picks(
+                [0, 1],
+                [[0, 1, 2], [remote_record, 4, 5]],
+                30,
+                template + 1,
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            validate_composed_picks(
+                [0, 1],
+                [[0, 1, 2], [remote_record, 4, 5]],
+                30,
+                template + 1,
+                Some(&looks)
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn watch_resets_smooth_counters_on_restarted_and_return_shuts_online() {
+        let args = OnlineArgs {
+            server: Some("127.0.0.1:7375".into()),
+            ..OnlineArgs::default()
+        };
+        let mut online = Online::new(&args, None, Arc::new(street_net::Disc::stand_ins())).unwrap();
+        online.rematch = true;
+        online.synced = true;
+        online.smooth = Smooth {
+            players: vec![[1.0, 2.0]],
+            ball: [3.0, 4.0, 5.0],
+            eased: 7,
+            snapped: 2,
+            longest: 4.5,
+            handed: 100,
+            confirmed: 99,
+            held: 5,
+            doubled: 3,
+        };
+        online.events.push(ClientEvent::Restarted { round: 2 });
+
+        let world = street_net::MatchSetup::standard(Default::default(), 1).world;
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<Screen>()
+            .insert_resource(online)
+            .insert_resource(Sim {
+                world,
+                inputs: Vec::new(),
+                call: String::new(),
+                pass_style: Vec::new(),
+            })
+            .init_resource::<menu::Message>()
+            .add_systems(Update, watch);
+        app.update();
+        let after = app.world().resource::<Online>();
+        assert!(!after.rematch);
+        assert!(!after.synced);
+        assert!(after.smooth.players.is_empty());
+        assert_eq!(after.smooth.ball, [0.0; 3]);
+        assert_eq!(after.smooth.eased, 0);
+        assert_eq!(after.smooth.snapped, 0);
+        assert_eq!(after.smooth.longest, 0.0);
+        assert_eq!(after.smooth.handed, 0);
+        assert_eq!(after.smooth.confirmed, 0);
+        assert_eq!(after.smooth.held, 0);
+        assert_eq!(after.smooth.doubled, 0);
+
+        // OnEnter(Screen::Returning) shuts down Online and removes NetLooks.
+        let mut ret_app = App::new();
+        ret_app
+            .add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<Screen>()
+            .insert_resource(
+                Online::new(&args, None, Arc::new(street_net::Disc::stand_ins())).unwrap(),
+            )
+            .insert_resource(crate::net_looks::NetLooks::default())
+            .add_systems(OnEnter(Screen::Returning), shut_online_on_return);
+        ret_app
+            .world_mut()
+            .resource_mut::<NextState<Screen>>()
+            .set(Screen::Returning);
+        ret_app.update();
+        assert!(!ret_app.world().contains_resource::<Online>());
+        assert!(
+            !ret_app
+                .world()
+                .contains_resource::<crate::net_looks::NetLooks>()
+        );
+
+        // clear_online_menu_and_seats clears seats & picking state after online,
+        // while preserving local offline seats.
+        let mut setup = setup::MatchSetup {
+            teams: [0, 1],
+            lineups: [[0, 1, 2], [3, 4, 5]],
+            court: "RUCKER".into(),
+            rules: Default::default(),
+            seed: 1,
+            demo: false,
+            watch: false,
+            seats: vec![(crate::controls::Device::Keyboard, 0)],
+            users: Vec::new(),
+            online: true,
+            actor_order: true,
+        };
+        let mut menus = menu::Menus::default();
+        menus.online.hosting = true;
+        menus.online_pick = Some(crate::lobby::Duties::default());
+        menus.online_picked = true;
+        menus.online_others = [Some((0, true)), Some((1, false))];
+        clear_online_menu_and_seats(&mut setup, &mut menus, true);
+        assert!(!setup.online);
+        assert!(!setup.actor_order);
+        assert!(setup.seats.is_empty());
+        assert!(!menus.online.hosting);
+        assert!(menus.online_pick.is_none());
+        assert!(!menus.online_picked);
+        assert_eq!(menus.online_others, [None; 2]);
+
+        // Offline entry preserves local seats.
+        setup.seats = vec![(crate::controls::Device::Keyboard, 1)];
+        clear_online_menu_and_seats(&mut setup, &mut menus, false);
+        assert_eq!(setup.seats, vec![(crate::controls::Device::Keyboard, 1)]);
     }
 }
