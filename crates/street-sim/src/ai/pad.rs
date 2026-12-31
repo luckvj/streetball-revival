@@ -92,9 +92,9 @@ pub(super) fn stick_of(pad: &Pad) -> [i8; 2] {
 }
 
 /// The pad as the simulation's [`Input`]: the turbo combos keep the
-/// original's mask (the sim's trick slots read L1 0x4000, R1 0x8000, L2
-/// 0x10000, R2 0x20000, `NativeTricks::slot`), so a combo the original
-/// picks plays the same slot here.
+/// original's mask (`0x3d01d0`: L1 0x4000, L2 0x8000, R1 0x10000, R2
+/// 0x20000, `NativeTricks::slot`), so a combo the original picks plays
+/// the same slot here.
 pub(super) fn to_input(ctx: &Ctx, i: usize, pad: &Pad) -> Input {
     let b = pad.buttons;
     let mut out = Input {
@@ -105,8 +105,8 @@ pub(super) fn to_input(ctx: &Ctx, i: usize, pad: &Pad) -> Input {
     let mut held = 0;
     let combos = [
         (bits::L1, button::L1),
-        (bits::L2, button::R1),
-        (bits::R1, button::L2),
+        (bits::L2, button::L2),
+        (bits::R1, button::R1),
         (bits::R2, button::R2),
     ];
     for (bit, key) in combos {

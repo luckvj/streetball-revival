@@ -971,7 +971,7 @@ fn held_turbo_drains_standing_still_as_the_original_does() {
 
 #[test]
 fn trick_moves_fake_out_defenders_they_meet_and_raise_the_multiplier() {
-    // L1 + R1 is slot 5 (`0x43d408`), the ordinary row's trick 16 at
+    // L1 + L2 is slot 5 (`0x43d408`), the ordinary row's trick 16 at
     // value class 2. Its window opens with the blend's end (update 6) and
     // the defender 2 in front meets it (without the disc's bones, within
     // the stand-in reach): Handles 50 fakes him out when `r % 100` is at
@@ -984,7 +984,7 @@ fn trick_moves_fake_out_defenders_they_meet_and_raise_the_multiplier() {
         let mut w = face_off(seed);
         w.players[1].position = [0.0, 2.0];
         w.step(&[
-            buttons(button::TRICK | button::R1 | button::L1),
+            buttons(button::TRICK | button::L1 | button::L2),
             Input::default(),
         ]);
         assert!(matches!(
@@ -1134,7 +1134,7 @@ fn a_trick_alone_meets_nobody() {
     let mut w = face_off(1);
     w.players[1].position = [0.0, 8.0];
     w.step(&[
-        buttons(button::TRICK | button::R1 | button::L1),
+        buttons(button::TRICK | button::L1 | button::L2),
         Input::default(),
     ]);
     for _ in 0..TICK_HZ {
@@ -1925,13 +1925,13 @@ fn the_jump_shots_slot_is_the_first_pair_the_turbos_hold() {
     // the eleven trick masks (the pairs are 5..10 there).
     use crate::player::NativeTricks;
     let (l1, r1, l2, r2) = (button::L1, button::R1, button::L2, button::R2);
-    assert_eq!(NativeTricks::shot_slot(l1 | r1), Some(0));
-    assert_eq!(NativeTricks::shot_slot(l1 | l2), Some(1));
-    assert_eq!(NativeTricks::shot_slot(l2 | r2), Some(5));
+    assert_eq!(NativeTricks::shot_slot(l1 | l2), Some(0));
+    assert_eq!(NativeTricks::shot_slot(l1 | r1), Some(1));
+    assert_eq!(NativeTricks::shot_slot(r1 | r2), Some(5));
     assert_eq!(NativeTricks::shot_slot(l1 | r1 | l2 | r2), Some(0));
-    assert_eq!(NativeTricks::shot_slot(l1 | l2 | r2), Some(1));
+    assert_eq!(NativeTricks::shot_slot(l1 | r1 | r2), Some(1));
     assert_eq!(NativeTricks::shot_slot(l1), None);
-    assert_eq!(NativeTricks::slot(l2 | r2), Some(10));
+    assert_eq!(NativeTricks::slot(r1 | r2), Some(10));
 }
 
 #[test]
@@ -2353,7 +2353,7 @@ fn the_shot_chooser_knows_the_shooter() {
     );
     let mut own = who(3, false);
     own.slots[0] = 21;
-    assert_eq!(pick(own, [10.0, 0.0], away, 1, button::L1 | button::R1), 21);
+    assert_eq!(pick(own, [10.0, 0.0], away, 1, button::L1 | button::L2), 21);
 }
 
 #[test]
@@ -2425,7 +2425,7 @@ fn a_shooters_own_dunk_slots_and_unlocks() {
         .iter()
         .position(|r| r.family == 0 && r.id == 3)
         .unwrap();
-    let slot5 = button::L1 | button::R1;
+    let slot5 = button::L1 | button::L2;
     assert_eq!(
         timing::press_move(&mut w, 0, slot5),
         timing::PressMove::Row {
@@ -3161,7 +3161,7 @@ fn restart_formation_places_all_six_players_and_inbounds_to_possessing_slot_zero
 #[test]
 fn authoritative_self_toss_script69_timeline_matches_native_execution() {
     let mut w = driver([0.0, 0.0], 0.0, 1);
-    // Equip script 69 to slot 10 (L2 + R2)
+    // Equip script 69 to slot 10 (R1 + R2)
     let mut slots = [crate::TrickIdentity {
         slot: 0,
         script: 1,
@@ -3176,8 +3176,8 @@ fn authoritative_self_toss_script69_timeline_matches_native_execution() {
     };
     w.players[0].native_tricks = Some(crate::NativeTricks { slots });
 
-    // Initiate trick with TRICK | L2 | R2
-    let trigger_input = buttons(button::TRICK | button::L2 | button::R2);
+    // Initiate trick with TRICK | R1 | R2
+    let trigger_input = buttons(button::TRICK | button::R1 | button::R2);
     step_all(&mut w, &[(0, trigger_input)], 1);
 
     // Verify player is now in Action::Trick with script 69
@@ -3275,8 +3275,8 @@ fn authoritative_bounce_self_toss_script23_timeline_and_rebound_match_native() {
     };
     w.players[0].native_tricks = Some(crate::NativeTricks { slots });
 
-    // Trigger trick on slot 5 (TRICK | L1 | R1, mask 0xc000)
-    let trigger_input = buttons(button::TRICK | button::L1 | button::R1);
+    // Trigger trick on slot 5 (TRICK | L1 | L2, mask 0xc000)
+    let trigger_input = buttons(button::TRICK | button::L1 | button::L2);
     step_all(&mut w, &[(0, trigger_input)], 1);
 
     assert!(matches!(

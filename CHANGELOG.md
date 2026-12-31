@@ -5,6 +5,12 @@ its version's part.
 
 ## Unreleased
 
+- **Align R1/L2 turbo bit masks with the original executable (`street-sim/src/{player,ai/pad,played_capture,snapshot,tests}.rs`, `street-game/src/{clip,game}.rs`, `docs/TRACE.md`).**
+  Mapped turbo combo masks directly to `0x4000` (L1), `0x8000` (L2), `0x10000`
+  (R1), and `0x20000` (R2) across `NativeTricks::turbo_mask`,
+  `clip::turbo_mask`, `ai::pad::to_input`, `played_capture::sim_buttons`,
+  cross-crate tests, and `docs/TRACE.md` to match `0x3d01d0`/`0x466878`.
+
 - **Fix AI queue retirement, varint/state bounds, handler team guards, and `GoalTend` safety (`street-sim/src/ai/{mod,defence,fastbreak,loose,offence,playbook,plays,spots,team}.rs`).**
   Stopped re-inserting finished front nodes in `run_player`; rejected 5-byte
   varint overflow in `State::decode`; validated `LooseBall::mode`,

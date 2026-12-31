@@ -171,8 +171,8 @@ fn turbo_mask(buttons: u16) -> u32 {
     use street_sim::button;
     [
         (button::L1, 0x4000),
-        (button::R1, 0x8000),
-        (button::L2, 0x10000),
+        (button::L2, 0x8000),
+        (button::R1, 0x10000),
         (button::R2, 0x20000),
     ]
     .into_iter()
@@ -733,7 +733,7 @@ mod tests {
         // Dribbling (a fresh take standing still clears out instead).
         world.players[0].dribble = 1;
         let initiating =
-            street_sim::button::TRICK | street_sim::button::L2 | street_sim::button::R2;
+            street_sim::button::TRICK | street_sim::button::R1 | street_sim::button::R2;
         world.step(&[street_sim::Input::default().with(initiating)]);
         let selected = |world: &street_sim::World| {
             let street_sim::Action::Trick { id: identity, .. } = world.players[0].action else {
@@ -746,7 +746,7 @@ mod tests {
                 .name
         };
         let initial = selected(&world);
-        // L2+R2 is native slot 10, default script 69. Verify against the
+        // R1+R2 is native slot 10, default script 69. Verify against the
         // executable parser rather than a hard-coded animation name.
         let self_toss = &clips.scripts.tricks[69];
         assert!(self_toss.clip_targets.iter().any(|name| name == initial));
@@ -792,7 +792,7 @@ mod tests {
                 &disc,
                 0,
                 kind,
-                street_sim::button::L1 | street_sim::button::R1,
+                street_sim::button::L1 | street_sim::button::L2,
                 row.level as u8 + 1,
                 0,
             )

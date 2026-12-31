@@ -6457,13 +6457,13 @@ impl Chose {
     }
 }
 
-/// The original's held word as the simulation's buttons (L1 0x4000, R1
-/// 0x8000, L2 0x10000, R2 0x20000, L3 0x800).
+/// The original's held word as the simulation's buttons (L1 0x4000, L2
+/// 0x8000, R1 0x10000, R2 0x20000, L3 0x800).
 fn sim_buttons(held: i64) -> u16 {
     [
         (0x4000, button::L1),
-        (0x8000, button::R1),
-        (0x10000, button::L2),
+        (0x8000, button::L2),
+        (0x10000, button::R1),
         (0x20000, button::R2),
         (0x800, button::L3),
     ]

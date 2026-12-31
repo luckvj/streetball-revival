@@ -1988,9 +1988,10 @@ the raw instructions where Ghidra loses the code after `FUN_0030fa50`
   step into the defender 0x4000000 (read by the pick animations, families
   `0x28a..0x28c`, which the sim has none of: the pad keeps the bits and
   the sim reads none), strategy 0x2000000, pocket 0x8000000, cancel
-  0x10000000. The rewrite keeps the combo masks' slot meaning (the
-  sim's `NativeTricks::slot` reads R1 as 0x8000 and L2 as 0x10000, so the
-  pad maps 0x8000 to R1 and 0x10000 to L2).
+  0x10000000. The rewrite matches the original's bit map directly
+  (`NativeTricks::slot`, `clip::turbo_mask`, `ai::pad::to_input`, and
+  `played_capture::sim_buttons` all map L1 0x4000, L2 0x8000, R1
+  0x10000, R2 0x20000, matching `0x3d01d0`/`0x466878`).
 - **Phases** (game+0xf4, `FUN_0013e4c8`/`FUN_0013ee10`): 2 a loose ball
   (ball state 1, or 0 below 6), 3 a shot or rebound, 4 the ball held in
   the back court, 5 in the front court (x ≥ 0 counts as +x), 6 dead, 8/9

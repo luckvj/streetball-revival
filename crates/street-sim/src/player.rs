@@ -84,13 +84,13 @@ impl NativeTricks {
             .position(|&required| mask & required == required)
     }
 
-    /// The held turbos as the original's mask (L1 0x4000, R1 0x8000, L2
+    /// The held turbos as the original's mask (L1 0x4000, L2 0x8000, R1
     /// 0x10000, R2 0x20000).
     fn turbo_mask(buttons: u16) -> u32 {
         [
             (crate::button::L1, 0x4000),
-            (crate::button::R1, 0x8000),
-            (crate::button::L2, 0x10000),
+            (crate::button::L2, 0x8000),
+            (crate::button::R1, 0x10000),
             (crate::button::R2, 0x20000),
         ]
         .into_iter()
@@ -1735,11 +1735,27 @@ mod native_trick_tests {
     #[test]
     fn direct_slot_masks_prioritize_three_and_four_turbos_and_ignore_action_bits() {
         assert_eq!(
+            NativeTricks::slot(button::TRICK | button::L1 | button::L2),
+            Some(5)
+        );
+        assert_eq!(
+            NativeTricks::slot(button::TRICK | button::L1 | button::R1),
+            Some(6)
+        );
+        assert_eq!(
             NativeTricks::slot(button::TRICK | button::L2 | button::R2),
+            Some(9)
+        );
+        assert_eq!(
+            NativeTricks::slot(button::TRICK | button::R1 | button::R2),
             Some(10)
         );
         assert_eq!(
             NativeTricks::slot(button::L1 | button::L2 | button::R2),
+            Some(2)
+        );
+        assert_eq!(
+            NativeTricks::slot(button::L1 | button::R1 | button::R2),
             Some(3)
         );
         assert_eq!(

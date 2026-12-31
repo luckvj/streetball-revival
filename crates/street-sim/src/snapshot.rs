@@ -4119,7 +4119,7 @@ mod tests {
         }
         w.settle_looks();
         let mut expected_rng = w.rng.clone();
-        let initiating = crate::button::TRICK | crate::button::L2 | crate::button::R2;
+        let initiating = crate::button::TRICK | crate::button::R1 | crate::button::R2;
         w.step(&[Input::default().with(initiating)]);
         assert!(matches!(
             w.players[0].action,
@@ -4174,7 +4174,7 @@ mod tests {
         for p in &mut w.players {
             p.dribble = 1;
         }
-        let buttons = crate::button::TRICK | crate::button::L2 | crate::button::R2;
+        let buttons = crate::button::TRICK | crate::button::R1 | crate::button::R2;
         for _ in 0..2 {
             w.step(&[Input::default().with(buttons)]);
             for _ in 0..60 {
@@ -4277,8 +4277,8 @@ mod tests {
         for (slot, mask) in crate::player::TRICK_SLOT_MASKS.into_iter().enumerate() {
             let buttons = [
                 (0x4000, crate::button::L1),
-                (0x8000, crate::button::R1),
-                (0x10000, crate::button::L2),
+                (0x8000, crate::button::L2),
+                (0x10000, crate::button::R1),
                 (0x20000, crate::button::R2),
             ]
             .into_iter()
@@ -4361,7 +4361,7 @@ mod tests {
         let mut w = three_on_three(5);
         w.phase = Phase::Live;
         w.take_ball(0);
-        let initiating = crate::button::TRICK | crate::button::L2 | crate::button::R2;
+        let initiating = crate::button::TRICK | crate::button::R1 | crate::button::R2;
         w.step(&[Input::default().with(initiating)]);
         assert!(matches!(w.players[0].action, Action::Trick { .. }));
         let mut restored = World::from_snapshot(&w.to_snapshot()).unwrap();

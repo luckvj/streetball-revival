@@ -3777,8 +3777,8 @@ mod tests {
             let mask = street_sim::player::TRICK_SLOT_MASKS[slot];
             let buttons = [
                 (0x4000, street_sim::button::L1),
-                (0x8000, street_sim::button::R1),
-                (0x10000, street_sim::button::L2),
+                (0x8000, street_sim::button::L2),
+                (0x10000, street_sim::button::R1),
                 (0x20000, street_sim::button::R2),
             ]
             .into_iter()
